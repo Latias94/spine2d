@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, SkinData, apply_animation};
+use crate::{MixFrom, Skeleton, SkeletonData, SkinData};
 
 const JSON: &str = r#"
 {
@@ -113,12 +112,23 @@ fn json_scale_applies_to_geometry_and_conditionally_to_path_fields() {
     let anim = data.find_animation("anim").unwrap().clone();
     let mut skeleton = Skeleton::new(data);
     skeleton.setup_pose();
-    apply_animation(&anim, &mut skeleton, 1.0, false, 1.0, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        1.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.path_constraints[0].position, 8.0);
-    assert_approx(skeleton.path_constraints[0].spacing, 10.0);
-    assert_approx(skeleton.path_constraints[1].position, 0.50);
-    assert_approx(skeleton.path_constraints[1].spacing, 0.2);
+    assert_approx(skeleton.path_constraints[0].position(), 8.0);
+    assert_approx(skeleton.path_constraints[0].spacing(), 10.0);
+    assert_approx(skeleton.path_constraints[1].position(), 0.50);
+    assert_approx(skeleton.path_constraints[1].spacing(), 0.2);
 }
 
 #[test]
@@ -221,7 +231,7 @@ fn json_attachment_default_colors_match_cpp_constructors() {
 
     let skin = data.find_skin("default").unwrap();
 
-    match skin.attachments[0].get("point").unwrap() {
+    match skin.attachment(0, "point").unwrap() {
         crate::AttachmentData::Point(point) => {
             for (actual, expected) in point
                 .color
@@ -233,7 +243,7 @@ fn json_attachment_default_colors_match_cpp_constructors() {
         }
         other => panic!("expected point, got {other:?}"),
     }
-    match skin.attachments[0].get("path").unwrap() {
+    match skin.attachment(0, "path").unwrap() {
         crate::AttachmentData::Path(path) => {
             for (actual, expected) in path
                 .color
@@ -245,7 +255,7 @@ fn json_attachment_default_colors_match_cpp_constructors() {
         }
         other => panic!("expected path, got {other:?}"),
     }
-    match skin.attachments[0].get("bbox").unwrap() {
+    match skin.attachment(0, "bbox").unwrap() {
         crate::AttachmentData::BoundingBox(bbox) => {
             for (actual, expected) in bbox
                 .color
@@ -257,7 +267,7 @@ fn json_attachment_default_colors_match_cpp_constructors() {
         }
         other => panic!("expected bounding box, got {other:?}"),
     }
-    match skin.attachments[0].get("clip").unwrap() {
+    match skin.attachment(0, "clip").unwrap() {
         crate::AttachmentData::Clipping(clip) => {
             for (actual, expected) in clip
                 .color

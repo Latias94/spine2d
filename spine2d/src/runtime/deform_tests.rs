@@ -1,7 +1,8 @@
-use crate::runtime::MixBlend;
+use std::sync::Arc;
+
 use crate::{
-    AttachmentData, AttachmentFrame, AttachmentTimeline, Skeleton, SkeletonData, apply_animation,
-    apply_attachment, build_draw_list,
+    Animation, AttachmentData, AttachmentFrame, AttachmentTimeline, MixFrom, Skeleton,
+    SkeletonData, Timeline, build_draw_list,
 };
 
 const SKELETON_UNWEIGHTED: &str = r#"
@@ -232,15 +233,26 @@ fn deform_timeline_unweighted_is_applied_to_slot_and_rendered() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("d").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
     assert_approx2(
-        [skeleton.slots[0].deform[0], skeleton.slots[0].deform[1]],
+        [skeleton.slots[0].deform()[0], skeleton.slots[0].deform()[1]],
         [0.0, -1.0],
     );
 
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list(&skeleton);
     assert!(!draw_list.vertices.is_empty());
     assert_approx2(draw_list.vertices[0].position, [0.0, -1.0]);
@@ -252,15 +264,26 @@ fn deform_timeline_weighted_is_applied_as_offsets() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("d").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
     assert_approx2(
-        [skeleton.slots[0].deform[0], skeleton.slots[0].deform[1]],
+        [skeleton.slots[0].deform()[0], skeleton.slots[0].deform()[1]],
         [1.0, 0.0],
     );
 
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list(&skeleton);
     assert!(!draw_list.vertices.is_empty());
     assert_approx2(draw_list.vertices[0].position, [0.0, -1.0]);
@@ -272,19 +295,23 @@ fn deform_timeline_applies_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("d").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    apply_animation(
-        animation,
+    animation.apply(
         &mut skeleton,
         0.0,
+        0.0,
         false,
+        None,
         -0.5,
-        MixBlend::Replace,
+        MixFrom::Current,
+        false,
+        false,
+        false,
     );
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
     assert_approx2(
-        [skeleton.slots[0].deform[0], skeleton.slots[0].deform[1]],
+        [skeleton.slots[0].deform()[0], skeleton.slots[0].deform()[1]],
         [-1.5, -1.0],
     );
 }
@@ -295,17 +322,28 @@ fn deform_timeline_applies_to_linked_mesh_inheriting_parent_deform_from_default_
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("d").unwrap();
 
-    skeleton.set_skin(Some("skinA"));
+    skeleton.set_skin("skinA").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
     assert_approx2(
-        [skeleton.slots[0].deform[0], skeleton.slots[0].deform[1]],
+        [skeleton.slots[0].deform()[0], skeleton.slots[0].deform()[1]],
         [0.0, -1.0],
     );
 
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list(&skeleton);
     assert!(!draw_list.vertices.is_empty());
     assert_approx2(draw_list.vertices[0].position, [0.0, -1.0]);
@@ -318,34 +356,40 @@ fn json_linkedmesh_source_resolves_parent_mesh_and_timeline_attachment() {
 
     let parent = data
         .find_skin("source-skin")
-        .and_then(|skin| skin.get_attachment(0, "parent"))
+        .and_then(|skin| skin.attachment(0, "parent"))
         .expect("source parent mesh");
     let AttachmentData::Mesh(parent) = parent else {
         panic!("source parent should be a mesh");
     };
-    assert_eq!(parent.hull_length, 8);
-    assert_eq!(parent.edges, vec![0, 1, 1, 2]);
+    assert_eq!(parent.geometry.hull_length, 8);
+    assert_eq!(parent.geometry.edges, vec![0, 1, 1, 2]);
     assert_eq!(parent.width, 8.0);
     assert_eq!(parent.height, 6.0);
 
     for attachment_name in ["explicit-child", "path-child"] {
-        let attachment = skin.get_attachment(0, attachment_name).unwrap();
+        let attachment = skin.attachment(0, attachment_name).unwrap();
         let AttachmentData::Mesh(mesh) = attachment else {
             panic!("{attachment_name} should be a mesh");
         };
-        assert_eq!(mesh.timeline_skin, "source-skin");
-        assert_eq!(mesh.timeline_attachment, "parent");
-        assert_eq!(mesh.triangles, vec![0, 1, 2, 2, 3, 0]);
-        assert_eq!(mesh.hull_length, 8, "{attachment_name} hull length");
-        assert_eq!(mesh.edges, vec![0, 1, 1, 2], "{attachment_name} edges");
+        assert_eq!(mesh.timeline_attachment_id, parent.timeline_attachment_id);
+        assert_eq!(mesh.geometry.triangles, vec![0, 1, 2, 2, 3, 0]);
+        assert_eq!(
+            mesh.geometry.hull_length, 8,
+            "{attachment_name} hull length"
+        );
+        assert_eq!(
+            mesh.geometry.edges,
+            vec![0, 1, 1, 2],
+            "{attachment_name} edges"
+        );
         assert_eq!(mesh.width, 8.0, "{attachment_name} width");
         assert_eq!(mesh.height, 6.0, "{attachment_name} height");
     }
 
     let mut skeleton = Skeleton::new(data.clone());
-    skeleton.set_skin(Some("variant"));
+    skeleton.set_skin("variant").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert!(!draw_list.vertices.is_empty());
@@ -358,32 +402,53 @@ fn attachment_switch_between_linked_mesh_and_parent_preserves_deform_when_timeli
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("d").unwrap();
 
-    skeleton.set_skin(Some("skinA"));
+    skeleton.set_skin("skinA").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
-
-    let switch = AttachmentTimeline {
-        slot_index: 0,
-        frames: vec![AttachmentFrame {
-            time: 0.0,
-            name: Some("parent".to_string()),
-        }],
-    };
-    apply_attachment(
-        &switch,
+    animation.apply(
         &mut skeleton,
         0.0,
-        MixBlend::Replace,
-        true,
-        0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
+
+    let switch = Animation::from_timelines(
+        "switch".to_string(),
+        0.0,
+        Animation::DEFAULT_COLOR,
+        vec![Timeline::SlotAttachment(AttachmentTimeline {
+            slot_index: 0,
+            frames: vec![AttachmentFrame {
+                time: 0.0,
+                name: Some(Arc::from("parent")),
+            }],
+        })],
+        Vec::new(),
+        None,
+    );
+    switch.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
         false,
     );
 
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("parent"));
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("parent"));
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
 }
 
 #[test]
@@ -392,11 +457,11 @@ fn deform_timeline_applies_to_cross_slot_linked_mesh_timeline_slots() {
     let animation = data.find_animation("d").unwrap();
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let source = data
         .find_skin("default")
-        .and_then(|skin| skin.get_attachment(0, "source"))
+        .and_then(|skin| skin.attachment(0, "source"))
         .and_then(|attachment| match attachment {
             crate::AttachmentData::Mesh(mesh) => Some(mesh),
             _ => None,
@@ -404,16 +469,27 @@ fn deform_timeline_applies_to_cross_slot_linked_mesh_timeline_slots() {
         .expect("source mesh");
     assert_eq!(source.timeline_slots, vec![1]);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_eq!(skeleton.slots[0].deform.len(), 8);
-    assert_eq!(skeleton.slots[1].deform.len(), 8);
+    assert_eq!(skeleton.slots[0].deform().len(), 8);
+    assert_eq!(skeleton.slots[1].deform().len(), 8);
     assert_approx2(
-        [skeleton.slots[0].deform[0], skeleton.slots[0].deform[1]],
+        [skeleton.slots[0].deform()[0], skeleton.slots[0].deform()[1]],
         [0.0, -1.0],
     );
     assert_approx2(
-        [skeleton.slots[1].deform[0], skeleton.slots[1].deform[1]],
+        [skeleton.slots[1].deform()[0], skeleton.slots[1].deform()[1]],
         [0.0, -1.0],
     );
 }

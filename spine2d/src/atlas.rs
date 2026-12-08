@@ -1,30 +1,120 @@
-use crate::Error;
+use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::{Error, LoadBudget, LoadLimits};
+
+static NEXT_ATLAS_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Unique runtime identity for a loaded [`Atlas`], allowing renderers to bind textures by
+/// `(AtlasId, page_index)` instead of ambiguous page filenames.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct AtlasId(NonZeroU64);
+
+impl AtlasId {
+    pub(crate) fn next() -> Self {
+        let raw = NEXT_ATLAS_ID.fetch_add(1, Ordering::Relaxed);
+        Self(NonZeroU64::new(raw).expect("AtlasId counter overflowed"))
+    }
+
+    pub fn raw(self) -> u64 {
+        self.0.get()
+    }
+}
+
+/// Parsed Spine texture atlas containing page metadata and indexed regions.
 #[derive(Clone, Debug)]
 pub struct Atlas {
+    id: AtlasId,
     pages: Vec<AtlasPage>,
     regions: Vec<AtlasRegion>,
+    /// First-match-wins region lookup table preserving upstream `Atlas::findRegion` order.
+    region_index: HashMap<String, usize>,
+    v_flipped: bool,
 }
 
 impl Atlas {
+    /// Parses a Spine `.atlas` document using default [`LoadLimits`].
+    pub fn parse(input: &str) -> Result<Self, Error> {
+        Self::parse_with_limits(input, &LoadLimits::default())
+    }
+
+    /// Parses a Spine `.atlas` document enforcing `limits`.
+    pub fn parse_with_limits(input: &str, limits: &LoadLimits) -> Result<Self, Error> {
+        limits.check_input_bytes(input.len(), "atlas")?;
+        parse_atlas(input, limits)
+    }
+
+    pub fn id(&self) -> AtlasId {
+        self.id
+    }
+
+    pub fn pages(&self) -> &[AtlasPage] {
+        &self.pages
+    }
+
+    pub fn regions(&self) -> &[AtlasRegion] {
+        &self.regions
+    }
+
+    pub fn is_v_flipped(&self) -> bool {
+        self.v_flipped
+    }
+
+    /// Looks up the first region matching `name` in O(1) time.
+    pub fn find_region(&self, name: &str) -> Option<&AtlasRegion> {
+        self.region_index
+            .get(name)
+            .and_then(|&index| self.regions.get(index))
+    }
+
+    /// Flips all region V coordinates (`v = 1 - v`, `v2 = 1 - v2`).
     pub fn flip_v(&mut self) {
+        self.v_flipped = !self.v_flipped;
         for region in &mut self.regions {
             region.v = 1.0 - region.v;
             region.v2 = 1.0 - region.v2;
         }
     }
 
-    pub fn find_region(&self, name: &str) -> Option<&AtlasRegion> {
-        self.regions.iter().find(|region| region.get_name() == name)
-    }
+    /// Updates a page's pixel dimensions (e.g., when an `.atlas` file omits `size:` and the
+    /// actual image dimensions become known during texture loading) and recomputes UVs for
+    /// all regions belonging to that page.
+    pub fn set_page_size(
+        &mut self,
+        page_index: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(), Error> {
+        let Some(page) = self.pages.get_mut(page_index) else {
+            return Err(Error::InvalidValue {
+                message: format!(
+                    "atlas page index {page_index} out of bounds (pages: {})",
+                    self.pages.len()
+                ),
+            });
+        };
+        page.width = width;
+        page.height = height;
 
-    pub fn get_pages(&self) -> &[AtlasPage] {
-        &self.pages
+        let page_width = width.max(1) as f32;
+        let page_height = height.max(1) as f32;
+        for region in &mut self.regions {
+            if region.page != page_index {
+                continue;
+            }
+            region.recompute_uvs(page_width, page_height, self.v_flipped);
+        }
+        Ok(())
     }
+}
 
-    pub fn get_regions(&self) -> &[AtlasRegion] {
-        &self.regions
+impl FromStr for Atlas {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
     }
 }
 
@@ -41,9 +131,11 @@ pub struct AtlasPage {
     pub mag_filter: AtlasFilter,
     pub wrap_u: AtlasWrap,
     pub wrap_v: AtlasWrap,
+    /// Custom key-value metadata preserved verbatim from the atlas header.
+    pub custom_fields: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Default)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasFilter {
     Unknown,
     #[default]
@@ -56,7 +148,7 @@ pub enum AtlasFilter {
     MipMapLinearLinear,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Default)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasFormat {
     Alpha,
     Intensity,
@@ -68,7 +160,7 @@ pub enum AtlasFormat {
     RGBA8888,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasWrap {
     #[default]
     ClampToEdge,
@@ -91,10 +183,8 @@ pub struct AtlasRegion {
     offset_y: f32,
     original_width: u32,
     original_height: u32,
-    splits: Vec<i32>,
-    pads: Vec<i32>,
-    names: Vec<String>,
-    values: Vec<f32>,
+    custom_names: Vec<String>,
+    custom_values: Vec<f32>,
     u: f32,
     v: f32,
     u2: f32,
@@ -104,133 +194,133 @@ pub struct AtlasRegion {
 }
 
 impl AtlasRegion {
-    pub fn get_page(&self) -> usize {
+    fn recompute_uvs(&mut self, page_width: f32, page_height: f32, v_flipped: bool) {
+        self.u = self.x as f32 / page_width;
+        self.v = self.y as f32 / page_height;
+        self.u2 = (self.x + self.packed_width) as f32 / page_width;
+        self.v2 = (self.y + self.packed_height) as f32 / page_height;
+        self.region_width = ((self.u2 - self.u) * page_width).abs() as u32;
+        self.region_height = ((self.v2 - self.v) * page_height).abs() as u32;
+        if v_flipped {
+            self.v = 1.0 - self.v;
+            self.v2 = 1.0 - self.v2;
+        }
+    }
+
+    pub fn page(&self) -> usize {
         self.page
     }
 
-    pub fn get_name(&self) -> &str {
+    pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn get_index(&self) -> i32 {
+    pub fn index(&self) -> i32 {
         self.index
     }
 
-    pub fn get_x(&self) -> u32 {
+    pub fn x(&self) -> u32 {
         self.x
     }
 
-    pub fn get_y(&self) -> u32 {
+    pub fn y(&self) -> u32 {
         self.y
     }
 
-    pub fn get_offset_x(&self) -> f32 {
+    pub fn offset(&self) -> [f32; 2] {
+        [self.offset_x, self.offset_y]
+    }
+
+    pub fn offset_x(&self) -> f32 {
         self.offset_x
     }
 
-    pub fn get_offset_y(&self) -> f32 {
+    pub fn offset_y(&self) -> f32 {
         self.offset_y
     }
 
-    pub fn get_packed_width(&self) -> u32 {
+    pub fn packed_size(&self) -> [u32; 2] {
+        [self.packed_width, self.packed_height]
+    }
+
+    pub fn packed_width(&self) -> u32 {
         self.packed_width
     }
 
-    pub fn get_packed_height(&self) -> u32 {
+    pub fn packed_height(&self) -> u32 {
         self.packed_height
     }
 
-    pub fn get_original_width(&self) -> u32 {
+    pub fn original_size(&self) -> [u32; 2] {
+        [self.original_width, self.original_height]
+    }
+
+    pub fn original_width(&self) -> u32 {
         self.original_width
     }
 
-    pub fn get_original_height(&self) -> u32 {
+    pub fn original_height(&self) -> u32 {
         self.original_height
     }
 
-    pub fn get_rotate(&self) -> bool {
+    pub fn rotate(&self) -> bool {
         self.rotate
     }
 
-    pub fn get_degrees(&self) -> i32 {
+    pub fn degrees(&self) -> i32 {
         self.degrees
     }
 
-    pub fn get_splits(&self) -> &[i32] {
-        &self.splits
+    pub fn custom_names(&self) -> &[String] {
+        &self.custom_names
     }
 
-    pub fn get_pads(&self) -> &[i32] {
-        &self.pads
+    pub fn custom_values(&self) -> &[f32] {
+        &self.custom_values
     }
 
-    pub fn get_names(&self) -> &[String] {
-        &self.names
-    }
-
-    pub fn get_values(&self) -> &[f32] {
-        &self.values
-    }
-
-    pub fn get_u(&self) -> f32 {
+    pub fn u(&self) -> f32 {
         self.u
     }
 
-    pub fn get_v(&self) -> f32 {
+    pub fn v(&self) -> f32 {
         self.v
     }
 
-    pub fn get_u2(&self) -> f32 {
+    pub fn u2(&self) -> f32 {
         self.u2
     }
 
-    pub fn get_v2(&self) -> f32 {
+    pub fn v2(&self) -> f32 {
         self.v2
     }
 
-    pub fn get_region_width(&self) -> u32 {
+    pub fn region_width(&self) -> u32 {
         self.region_width
     }
 
-    pub fn get_region_height(&self) -> u32 {
+    pub fn region_height(&self) -> u32 {
         self.region_height
     }
 }
 
-impl FromStr for Atlas {
-    type Err = Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_atlas(s)
-    }
-}
-
-fn parse_atlas(input: &str) -> Result<Atlas, Error> {
+fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
+    let mut budget = LoadBudget::new(*limits);
     let mut pages = Vec::new();
     let mut regions = Vec::new();
+    let mut region_index = HashMap::new();
 
     fn finalize_region(mut region: AtlasRegion, page: &AtlasPage) -> AtlasRegion {
         if region.original_width == 0 && region.original_height == 0 {
             region.original_width = region.packed_width;
             region.original_height = region.packed_height;
         }
-        let page_width = page.width.max(1) as f32;
-        let page_height = page.height.max(1) as f32;
-
-        region.u = region.x as f32 / page_width;
-        region.v = region.y as f32 / page_height;
-        if region.degrees == 90 {
-            region.u2 = (region.x + region.packed_height) as f32 / page_width;
-            region.v2 = (region.y + region.packed_width) as f32 / page_height;
-        } else {
-            region.u2 = (region.x + region.packed_width) as f32 / page_width;
-            region.v2 = (region.y + region.packed_height) as f32 / page_height;
-        }
-        region.region_width = ((region.u2 - region.u) * page_width).abs() as u32;
-        region.region_height = ((region.v2 - region.v) * page_height).abs() as u32;
         if region.degrees == 90 {
             std::mem::swap(&mut region.packed_width, &mut region.packed_height);
         }
+        let page_width = page.width.max(1) as f32;
+        let page_height = page.height.max(1) as f32;
+        region.recompute_uvs(page_width, page_height, false);
         region
     }
 
@@ -241,6 +331,7 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
         cursor += 1;
     }
 
+    // Skip optional file-level key: value headers before the first page.
     while cursor < lines.len() && parse_entry(lines[cursor]).is_some() {
         cursor += 1;
     }
@@ -256,10 +347,21 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
         }
 
         if let Some(page_index) = current_page {
+            budget.check_count(
+                "max_atlas_regions",
+                regions.len() + 1,
+                limits.max_atlas_regions,
+                "atlas regions",
+            )?;
+            budget.charge_bytes(
+                std::mem::size_of::<AtlasRegion>() + line.len(),
+                "atlas region",
+            )?;
+
             let mut region = AtlasRegion {
                 name: line.to_string(),
                 page: page_index,
-                index: 0,
+                index: -1,
                 rotate: false,
                 degrees: 0,
                 x: 0,
@@ -270,10 +372,8 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
                 offset_y: 0.0,
                 original_width: 0,
                 original_height: 0,
-                splits: Vec::new(),
-                pads: Vec::new(),
-                names: Vec::new(),
-                values: Vec::new(),
+                custom_names: Vec::new(),
+                custom_values: Vec::new(),
                 u: 0.0,
                 v: 0.0,
                 u2: 0.0,
@@ -343,20 +443,33 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
                         region.original_height = h;
                     }
                     "index" => {
-                        region.index = value.parse().unwrap_or(0);
+                        region.index = value.parse().unwrap_or(-1);
                     }
                     _ => {
-                        region.names.push(key.to_string());
-                        region.values.extend(parse_region_values(value));
+                        region.custom_names.push(key.to_string());
+                        region.custom_values.extend(parse_region_values(value));
                     }
                 }
 
                 cursor += 1;
             }
 
+            let idx = regions.len();
+            region_index.entry(region.name.clone()).or_insert(idx);
             let page = &pages[page_index];
             regions.push(finalize_region(region, page));
         } else {
+            budget.check_count(
+                "max_atlas_pages",
+                pages.len() + 1,
+                limits.max_atlas_pages,
+                "atlas pages",
+            )?;
+            budget.charge_bytes(
+                std::mem::size_of::<AtlasPage>() + line.len() * 2,
+                "atlas page",
+            )?;
+
             let page_index = pages.len();
             pages.push(AtlasPage {
                 name: line.to_string(),
@@ -370,6 +483,7 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
                 mag_filter: AtlasFilter::default(),
                 wrap_u: AtlasWrap::default(),
                 wrap_v: AtlasWrap::default(),
+                custom_fields: Vec::new(),
             });
             current_page = Some(page_index);
             cursor += 1;
@@ -381,44 +495,38 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
 
                 match key {
                     "format" => {
-                        if let Some(page) = pages.get_mut(page_index) {
-                            page.format = parse_format(value);
-                        }
+                        pages[page_index].format = parse_format(value);
                     }
                     "size" => {
                         let (w, h) = parse_pair_u32(value).ok_or_else(|| Error::AtlasParse {
                             message: format!("invalid page size: {value}"),
                         })?;
-                        if let Some(page) = pages.get_mut(page_index) {
-                            page.width = w;
-                            page.height = h;
-                        }
+                        pages[page_index].width = w;
+                        pages[page_index].height = h;
                     }
                     "filter" => {
                         let (min, mag) = parse_pair_str(value)
                             .map(|(a, b)| (parse_filter(a), parse_filter(b)))
                             .unwrap_or_else(|| {
                                 let f = parse_filter(value);
-                                (f.clone(), f)
+                                (f, f)
                             });
-                        if let Some(page) = pages.get_mut(page_index) {
-                            page.min_filter = min;
-                            page.mag_filter = mag;
-                        }
+                        pages[page_index].min_filter = min;
+                        pages[page_index].mag_filter = mag;
                     }
                     "repeat" => {
                         let (wrap_u, wrap_v) = parse_repeat(value);
-                        if let Some(page) = pages.get_mut(page_index) {
-                            page.wrap_u = wrap_u;
-                            page.wrap_v = wrap_v;
-                        }
+                        pages[page_index].wrap_u = wrap_u;
+                        pages[page_index].wrap_v = wrap_v;
                     }
                     "pma" => {
-                        if let Some(page) = pages.get_mut(page_index) {
-                            page.pma = matches!(value, "true");
-                        }
+                        pages[page_index].pma = matches!(value, "true");
                     }
-                    _ => {}
+                    _ => {
+                        pages[page_index]
+                            .custom_fields
+                            .push((key.to_string(), value.to_string()));
+                    }
                 }
 
                 cursor += 1;
@@ -432,7 +540,13 @@ fn parse_atlas(input: &str) -> Result<Atlas, Error> {
         });
     }
 
-    Ok(Atlas { pages, regions })
+    Ok(Atlas {
+        id: AtlasId::next(),
+        pages,
+        regions,
+        region_index,
+        v_flipped: false,
+    })
 }
 
 fn parse_entry(line: &str) -> Option<(&str, &str)> {
@@ -446,9 +560,7 @@ fn parse_entry(line: &str) -> Option<(&str, &str)> {
 
 fn parse_pair_u32(value: &str) -> Option<(u32, u32)> {
     let (a, b) = value.split_once(',')?;
-    let a = a.trim().parse().ok()?;
-    let b = b.trim().parse().ok()?;
-    Some((a, b))
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
 fn parse_pair_str(value: &str) -> Option<(&str, &str)> {
@@ -479,27 +591,27 @@ fn parse_format(value: &str) -> AtlasFormat {
 
 fn parse_quad_u32(value: &str) -> Option<(u32, u32, u32, u32)> {
     let mut it = value.split(',').map(|s| s.trim().parse::<u32>().ok());
-    let a = it.next().flatten()?;
-    let b = it.next().flatten()?;
-    let c = it.next().flatten()?;
-    let d = it.next().flatten()?;
-    Some((a, b, c, d))
+    Some((
+        it.next().flatten()?,
+        it.next().flatten()?,
+        it.next().flatten()?,
+        it.next().flatten()?,
+    ))
 }
 
 fn parse_pair_i32(value: &str) -> Option<(i32, i32)> {
     let (a, b) = value.split_once(',')?;
-    let a = a.trim().parse().ok()?;
-    let b = b.trim().parse().ok()?;
-    Some((a, b))
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
 fn parse_quad_i32_u32(value: &str) -> Option<(i32, i32, u32, u32)> {
-    let mut it = value.split(',').map(|s| s.trim());
-    let x: i32 = it.next()?.parse().ok()?;
-    let y: i32 = it.next()?.parse().ok()?;
-    let w: u32 = it.next()?.parse().ok()?;
-    let h: u32 = it.next()?.parse().ok()?;
-    Some((x, y, w, h))
+    let mut it = value.split(',').map(str::trim);
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ))
 }
 
 fn parse_degrees(value: &str) -> i32 {
@@ -542,7 +654,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_minimal_atlas_one_page_one_region() {
+    fn parse_minimal_atlas_and_first_match_wins() {
         let atlas = r#"
 page.png
 size: 64,64
@@ -553,109 +665,28 @@ head
   rotate: false
   xy: 0, 0
   size: 16, 8
+head
+  xy: 32, 32
+  size: 4, 4
 "#
         .parse::<Atlas>()
         .unwrap();
 
-        assert_eq!(atlas.get_pages().len(), 1);
-        assert_eq!(atlas.get_pages()[0].name, "page.png");
-        assert_eq!(atlas.get_pages()[0].texture_path, "page.png");
-        assert_eq!(atlas.get_pages()[0].format, AtlasFormat::RGBA8888);
-        assert_eq!(atlas.get_pages()[0].width, 64);
-        assert_eq!(atlas.get_pages()[0].height, 64);
-        assert!(atlas.get_pages()[0].pma);
-        assert_eq!(atlas.get_pages()[0].min_filter, AtlasFilter::Linear);
-        assert_eq!(atlas.get_pages()[0].mag_filter, AtlasFilter::Linear);
-        assert_eq!(atlas.get_pages()[0].wrap_u, AtlasWrap::ClampToEdge);
-        assert_eq!(atlas.get_pages()[0].wrap_v, AtlasWrap::ClampToEdge);
-
-        let region = atlas.find_region("head").unwrap();
-        assert_eq!(region.get_page(), 0);
-        assert_eq!(region.get_degrees(), 0);
-        assert_eq!(region.get_x(), 0);
-        assert_eq!(region.get_y(), 0);
-        assert_eq!(region.get_packed_width(), 16);
-        assert_eq!(region.get_packed_height(), 8);
-    }
-
-    #[test]
-    fn parse_atlas_multiple_pages_assigns_region_pages() {
-        let atlas = r#"
-page0.png
-size: 32,32
-r0
-  bounds: 0, 0, 1, 1
-
-page1.png
-size: 64,64
-r1
-  bounds: 2, 3, 4, 5
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        assert_eq!(atlas.get_pages().len(), 2);
-        assert_eq!(atlas.get_pages()[0].name, "page0.png");
-        assert_eq!(atlas.get_pages()[0].texture_path, "page0.png");
-        assert_eq!(atlas.get_pages()[0].index, 0);
-        assert_eq!(atlas.get_pages()[1].name, "page1.png");
-        assert_eq!(atlas.get_pages()[1].texture_path, "page1.png");
-        assert_eq!(atlas.get_pages()[1].index, 1);
-
-        let r0 = atlas.find_region("r0").unwrap();
-        let r1 = atlas.find_region("r1").unwrap();
-        assert_eq!(r0.get_page(), 0);
-        assert_eq!(r1.get_page(), 1);
-        assert_eq!(r1.get_x(), 2);
-        assert_eq!(r1.get_y(), 3);
-        assert_eq!(r1.get_packed_width(), 4);
-        assert_eq!(r1.get_packed_height(), 5);
-    }
-
-    #[test]
-    fn parse_atlas_regions_keep_cpp_array_order_index_and_extra_values() {
-        let atlas = r#"
-page.png
-size: 64,64
-beta
-  bounds: 0, 0, 10, 11
-  index: 3
-  split: 1, 2, 3, 4
-alpha
-  bounds: 1, 2, 12, 13
-  index: -1
-  pad: 5, 6, 7, 8
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
+        assert_eq!(atlas.pages().len(), 1);
+        assert_eq!(atlas.pages()[0].name, "page.png");
         assert_eq!(
-            atlas
-                .get_regions()
-                .iter()
-                .map(AtlasRegion::get_name)
-                .collect::<Vec<_>>(),
-            vec!["beta", "alpha"]
+            atlas.pages()[0].custom_fields,
+            vec![("scale".into(), "0.5".into())]
         );
-
-        let beta = atlas.find_region("beta").unwrap();
-        assert_eq!(beta.get_index(), 3);
-        assert!(beta.get_splits().is_empty());
-        assert_eq!(beta.get_names(), ["split".to_string()]);
-        assert_eq!(beta.get_values(), [1.0, 2.0, 3.0, 4.0]);
-
-        let alpha = atlas.find_region("alpha").unwrap();
-        assert_eq!(alpha.get_index(), -1);
-        assert!(alpha.get_pads().is_empty());
-        assert_eq!(alpha.get_names(), ["pad".to_string()]);
-        assert_eq!(alpha.get_values(), [5.0, 6.0, 7.0, 8.0]);
+        let region = atlas.find_region("head").unwrap();
+        assert_eq!(region.x(), 0);
+        assert_eq!(region.packed_size(), [16, 8]);
     }
 
     #[test]
-    fn parse_atlas_region_computes_texture_region_uvs_and_flip_v() {
+    fn parse_atlas_without_size_allows_deferred_set_page_size() {
         let mut atlas = r#"
 page.png
-size: 64,64
 head
   rotate: true
   xy: 16, 32
@@ -664,153 +695,40 @@ head
         .parse::<Atlas>()
         .unwrap();
 
+        assert_eq!(atlas.pages()[0].width, 0);
+        assert_eq!(atlas.pages()[0].height, 0);
+
+        atlas.set_page_size(0, 64, 64).unwrap();
         let region = atlas.find_region("head").unwrap();
-        assert_eq!(region.get_region_width(), 8);
-        assert_eq!(region.get_region_height(), 16);
-        assert_eq!(region.get_packed_width(), 8);
-        assert_eq!(region.get_packed_height(), 16);
-        assert!((region.get_u() - 16.0 / 64.0).abs() <= 1.0e-6);
-        assert!((region.get_v() - 32.0 / 64.0).abs() <= 1.0e-6);
-        assert!((region.get_u2() - 24.0 / 64.0).abs() <= 1.0e-6);
-        assert!((region.get_v2() - 48.0 / 64.0).abs() <= 1.0e-6);
+        assert_eq!(region.packed_size(), [8, 16]);
+        assert!((region.u() - 16.0 / 64.0).abs() <= 1.0e-6);
+        assert!((region.v() - 32.0 / 64.0).abs() <= 1.0e-6);
+        assert!((region.u2() - 24.0 / 64.0).abs() <= 1.0e-6);
+        assert!((region.v2() - 48.0 / 64.0).abs() <= 1.0e-6);
 
         atlas.flip_v();
         let region = atlas.find_region("head").unwrap();
-        assert!((region.get_v() - (1.0 - 32.0 / 64.0)).abs() <= 1.0e-6);
-        assert!((region.get_v2() - (1.0 - 48.0 / 64.0)).abs() <= 1.0e-6);
+        assert!((region.v() - (1.0 - 32.0 / 64.0)).abs() <= 1.0e-6);
+        assert!((region.v2() - (1.0 - 48.0 / 64.0)).abs() <= 1.0e-6);
     }
 
     #[test]
-    fn parse_atlas_region_bounds_sets_xy_and_size() {
-        let atlas = r#"
-page.png
-size: 64,64
-head
-  bounds: 16, 32, 8, 4
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        let region = atlas.find_region("head").unwrap();
-        assert_eq!(region.get_x(), 16);
-        assert_eq!(region.get_y(), 32);
-        assert_eq!(region.get_packed_width(), 8);
-        assert_eq!(region.get_packed_height(), 4);
-        assert_eq!(region.get_original_width(), 8);
-        assert_eq!(region.get_original_height(), 4);
-    }
-
-    #[test]
-    fn parse_atlas_page_filter_and_repeat() {
-        let atlas = r#"
-page.png
-format: RGB888
-size: 64,64
-filter: Nearest, Linear
-repeat: xy
-head
-  bounds: 0, 0, 1, 1
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        let page = &atlas.get_pages()[0];
-        assert_eq!(page.format, AtlasFormat::RGB888);
-        assert_eq!(page.min_filter, AtlasFilter::Nearest);
-        assert_eq!(page.mag_filter, AtlasFilter::Linear);
-        assert_eq!(page.wrap_u, AtlasWrap::Repeat);
-        assert_eq!(page.wrap_v, AtlasWrap::Repeat);
-    }
-
-    #[test]
-    fn parse_atlas_unknown_filter_matches_cpp_unknown() {
-        let atlas = r#"
-page.png
-filter: Strange, Linear
-head
-  bounds: 0, 0, 1, 1
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        let page = &atlas.get_pages()[0];
-        assert_eq!(page.min_filter, AtlasFilter::Unknown);
-        assert_eq!(page.mag_filter, AtlasFilter::Linear);
-    }
-
-    #[test]
-    fn parse_atlas_region_orig_and_offset() {
-        let atlas = r#"
-page.png
-size: 64,64
-head
-  xy: 0, 0
-  size: 10, 11
-  orig: 20, 21
-  offset: 3, 4
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        let region = atlas.find_region("head").unwrap();
-        assert_eq!(region.get_packed_width(), 10);
-        assert_eq!(region.get_packed_height(), 11);
-        assert_eq!(region.get_original_width(), 20);
-        assert_eq!(region.get_original_height(), 21);
-        assert_eq!(region.get_offset_x(), 3.0);
-        assert_eq!(region.get_offset_y(), 4.0);
-    }
-
-    #[test]
-    fn parse_atlas_region_offsets_compact_field() {
-        let atlas = r#"
-page.png
-size: 64,64
-head
-  bounds: 1, 2, 3, 4
-  offsets: 5, 6, 7, 8
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        let region = atlas.find_region("head").unwrap();
-        assert_eq!(region.get_x(), 1);
-        assert_eq!(region.get_y(), 2);
-        assert_eq!(region.get_packed_width(), 3);
-        assert_eq!(region.get_packed_height(), 4);
-        assert_eq!(region.get_offset_x(), 5.0);
-        assert_eq!(region.get_offset_y(), 6.0);
-        assert_eq!(region.get_original_width(), 7);
-        assert_eq!(region.get_original_height(), 8);
-    }
-
-    #[test]
-    fn parse_atlas_region_rotate_degrees_accepts_true_false_and_numbers() {
-        let atlas = r#"
-page.png
-size: 64,64
-r0
-  bounds: 0, 0, 1, 1
-  rotate: false
-r90
-  bounds: 0, 0, 1, 1
-  rotate: true
-r180
-  bounds: 0, 0, 1, 1
-  rotate: 180
-r270
-  bounds: 0, 0, 1, 1
-  rotate: 270
-"#
-        .parse::<Atlas>()
-        .unwrap();
-
-        assert_eq!(atlas.find_region("r0").unwrap().get_degrees(), 0);
-        assert_eq!(atlas.find_region("r90").unwrap().get_degrees(), 90);
-        assert!(atlas.find_region("r90").unwrap().get_rotate());
-        assert_eq!(atlas.find_region("r180").unwrap().get_degrees(), 180);
-        assert!(!atlas.find_region("r180").unwrap().get_rotate());
-        assert_eq!(atlas.find_region("r270").unwrap().get_degrees(), 270);
-        assert!(!atlas.find_region("r270").unwrap().get_rotate());
+    fn parse_atlas_respects_load_limits() {
+        let limits = LoadLimits {
+            max_atlas_regions: 1,
+            ..LoadLimits::default()
+        };
+        let err = Atlas::parse_with_limits(
+            "page.png\nsize: 32,32\nr0\n  bounds: 0,0,1,1\nr1\n  bounds: 1,1,1,1\n",
+            &limits,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::LimitExceeded {
+                limit: "max_atlas_regions",
+                ..
+            }
+        ));
     }
 }

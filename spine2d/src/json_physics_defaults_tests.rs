@@ -1,5 +1,5 @@
 use crate::{
-    AnimationState, AnimationStateData, PhysicsConstraintTimeline, Skeleton, SkeletonData,
+    AnimationState, AnimationStateData, PhysicsConstraintTimeline, Skeleton, SkeletonData, Timeline,
 };
 
 fn assert_approx_eq(actual: f32, expected: f32) {
@@ -73,10 +73,10 @@ fn json_named_physics_mix_timeline_uses_official_default_value() {
     let animation = data.find_animation("test").expect("test animation");
 
     let mix_timeline = animation
-        .physics_constraint_timelines
+        .timelines()
         .iter()
         .find_map(|timeline| match timeline {
-            PhysicsConstraintTimeline::Mix(timeline) => Some(timeline),
+            Timeline::PhysicsConstraint(PhysicsConstraintTimeline::Mix(timeline)) => Some(timeline),
             _ => None,
         })
         .expect("mix timeline");
@@ -90,10 +90,12 @@ fn json_named_physics_mix_timeline_uses_official_default_value() {
     );
 
     let mass_timeline = animation
-        .physics_constraint_timelines
+        .timelines()
         .iter()
         .find_map(|timeline| match timeline {
-            PhysicsConstraintTimeline::Mass(timeline) => Some(timeline),
+            Timeline::PhysicsConstraint(PhysicsConstraintTimeline::Mass(timeline)) => {
+                Some(timeline)
+            }
             _ => None,
         })
         .expect("mass timeline");
@@ -109,10 +111,10 @@ fn json_named_physics_mix_timeline_uses_official_default_value() {
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
     skeleton.setup_pose();
-    state.set_animation(0, "test", false);
+    state.set_animation(0, "test", false).unwrap();
     state.update(0.5);
     assert!(state.apply(&mut skeleton));
-    assert_approx_eq(skeleton.physics_constraints[0].get_mix(), 0.5);
+    assert_approx_eq(skeleton.physics_constraints[0].mix(), 0.5);
 }
 
 #[test]
@@ -149,10 +151,10 @@ fn json_global_physics_mix_timeline_uses_official_default_value() {
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let animation = data.find_animation("test").expect("test animation");
     let mix_timeline = animation
-        .physics_constraint_timelines
+        .timelines()
         .iter()
         .find_map(|timeline| match timeline {
-            PhysicsConstraintTimeline::Mix(timeline) => Some(timeline),
+            Timeline::PhysicsConstraint(PhysicsConstraintTimeline::Mix(timeline)) => Some(timeline),
             _ => None,
         })
         .expect("global mix timeline");
@@ -170,10 +172,10 @@ fn json_global_physics_mix_timeline_uses_official_default_value() {
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
     skeleton.setup_pose();
-    state.set_animation(0, "test", false);
+    state.set_animation(0, "test", false).unwrap();
     state.update(0.5);
     assert!(state.apply(&mut skeleton));
-    assert_approx_eq(skeleton.physics_constraints[0].get_mix(), 0.5);
+    assert_approx_eq(skeleton.physics_constraints[0].mix(), 0.5);
 }
 
 #[test]
@@ -201,8 +203,15 @@ fn json_unknown_physics_timeline_is_ignored_before_decoding_keys() {
     let data = SkeletonData::from_json_str(json).expect("unknown physics timeline is ignored");
     let animation = data.find_animation("test").expect("test animation");
 
-    assert_approx_eq(animation.get_duration(), 1.0);
-    assert_eq!(animation.physics_constraint_timelines.len(), 1);
+    assert_approx_eq(animation.duration(), 1.0);
+    assert_eq!(
+        animation
+            .timelines()
+            .iter()
+            .filter(|t| matches!(t, Timeline::PhysicsConstraint(_)))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -303,7 +312,7 @@ fn json_bone_and_slot_nonessential_fields_are_preserved() {
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let bone = &data.bones[0];
     assert_eq!(
-        bone.get_color(),
+        bone.color(),
         [
             0x11 as f32 / 255.0,
             0x22 as f32 / 255.0,
@@ -311,11 +320,11 @@ fn json_bone_and_slot_nonessential_fields_are_preserved() {
             0x44 as f32 / 255.0
         ]
     );
-    assert_eq!(bone.get_icon(), "root-icon");
-    assert_eq!(bone.get_icon_size(), 2.5);
-    assert_eq!(bone.get_icon_rotation(), 45.0);
-    assert!(!bone.get_visible());
-    assert!(!data.slots[0].get_visible());
+    assert_eq!(bone.icon(), "root-icon");
+    assert_eq!(bone.icon_size(), 2.5);
+    assert_eq!(bone.icon_rotation(), 45.0);
+    assert!(!bone.visible());
+    assert!(!data.slots[0].visible());
 }
 
 #[test]
@@ -348,7 +357,7 @@ fn json_clipping_flags_parse_convex_and_inverse() {
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let clip = data
         .find_skin("default")
-        .and_then(|skin| skin.get_attachment(0, "clip"))
+        .and_then(|skin| skin.attachment(0, "clip"))
         .and_then(|attachment| match attachment {
             crate::AttachmentData::Clipping(clip) => Some(clip),
             _ => None,

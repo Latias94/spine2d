@@ -262,11 +262,11 @@ def parse_commands_no_loops(body: str, env: Dict[str, float]) -> List[str]:
         ],
     )
     add(
-        r"skeleton\s*\.\s*set_skin\s*\(\s*Some\s*\(\s*\"([^\"]+)\"\s*\)\s*\)",
+        r"skeleton\s*\.\s*set_skin\s*\(\s*(?:Some\s*\(\s*)?\"([^\"]+)\"(?:\s*\))?\s*\)",
         lambda m: ["--set-skin", m.group(1)],
     )
     add(
-        r"skeleton\s*\.\s*set_skin\s*\(\s*None\s*\)",
+        r"skeleton\s*\.\s*(?:set_skin\s*\(\s*None\s*\)|clear_skin\s*\(\s*\))",
         lambda m: ["--set-skin", "none"],
     )
 

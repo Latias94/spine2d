@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{BoneTimeline, Curve, Error, MixFrom, Skeleton, SkeletonData, apply_animation};
+use crate::{BoneTimeline, Curve, Error, MixFrom, Skeleton, SkeletonData, Timeline};
 
 #[test]
 fn json_rotate_timeline_only_reads_official_value_field() {
@@ -24,9 +23,20 @@ fn json_rotate_timeline_only_reads_official_value_field() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_eq!(skeleton.bones[0].rotation, 10.0);
+    assert_eq!(skeleton.bones[0].rotation(), 10.0);
 }
 
 #[test]
@@ -52,11 +62,7 @@ fn json_rejects_nonofficial_camel_case_bone_timeline_names() {
 
     assert!(matches!(
         error,
-        Error::JsonUnknownBoneTimeline {
-            animation,
-            bone,
-            timeline,
-        } if animation == "test" && bone == "root" && timeline == "translateX"
+        Error::JsonParse { message } if message.contains("translateX")
     ));
 }
 
@@ -83,11 +89,7 @@ fn json_rejects_unknown_slot_timeline_names() {
 
     assert!(matches!(
         error,
-        Error::JsonUnknownSlotTimeline {
-            animation,
-            slot,
-            timeline,
-        } if animation == "test" && slot == "slot" && timeline == "future"
+        Error::JsonParse { message } if message.contains("future")
     ));
 }
 
@@ -110,7 +112,7 @@ fn json_ignores_empty_unknown_bone_and_slot_timelines() {
     let data = SkeletonData::from_json_str(json).expect("empty unknown timelines are ignored");
     let animation = data.find_animation("test").expect("test animation");
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }
 
 #[test]
@@ -134,7 +136,7 @@ fn json_omits_empty_bone_timelines() {
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let animation = data.find_animation("test").expect("test animation");
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }
 
 #[test]
@@ -164,7 +166,7 @@ fn json_omits_empty_slot_timelines() {
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let animation = data.find_animation("test").expect("test animation");
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }
 
 #[test]
@@ -185,7 +187,7 @@ fn json_ignores_empty_ik_and_transform_timelines_before_constraint_lookup() {
     let data = SkeletonData::from_json_str(json).expect("empty timelines are ignored");
     let animation = data.find_animation("test").expect("test animation");
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }
 
 #[test]
@@ -218,15 +220,14 @@ fn json_preserves_frame_order_and_uses_each_timeline_last_frame_for_duration() {
 
     let data = SkeletonData::from_json_str(json).expect("parse skeleton json");
     let bone_animation = data.find_animation("bone").expect("bone animation");
-    let BoneTimeline::Rotate(rotate) = &bone_animation.bone_timelines[0] else {
+    let Timeline::Bone(BoneTimeline::Rotate(rotate)) = &bone_animation.timelines()[0] else {
         panic!("expected rotate timeline");
     };
     let event_animation = data.find_animation("events").expect("event animation");
-    let events = event_animation
-        .event_timeline
-        .as_ref()
-        .expect("event timeline")
-        .get_events();
+    let Timeline::Event(event_tl) = &event_animation.timelines()[0] else {
+        panic!("expected event timeline");
+    };
+    let events = event_tl.events();
 
     assert_eq!(
         rotate
@@ -237,14 +238,11 @@ fn json_preserves_frame_order_and_uses_each_timeline_last_frame_for_duration() {
         vec![2.0, 1.0]
     );
     assert_eq!(
-        events
-            .iter()
-            .map(|event| event.get_time())
-            .collect::<Vec<_>>(),
+        events.iter().map(|event| event.time()).collect::<Vec<_>>(),
         vec![4.0, 0.5]
     );
-    assert_eq!(bone_animation.get_duration(), 1.0);
-    assert_eq!(event_animation.get_duration(), 0.5);
+    assert_eq!(bone_animation.duration(), 1.0);
+    assert_eq!(event_animation.duration(), 0.5);
 }
 
 #[test]
@@ -300,7 +298,7 @@ fn json_event_playback_respects_input_order_boundaries() {
     assert_eq!(
         events
             .iter()
-            .map(|event| event.get_data().get_name())
+            .map(|event| event.data().name())
             .collect::<Vec<_>>(),
         vec!["a", "b", "c"]
     );
@@ -334,9 +332,20 @@ fn json_timeline_sampling_uses_official_linear_search() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(animation, &mut skeleton, 1.5, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        1.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_eq!(skeleton.bones[0].rotation, 75.0);
+    assert_eq!(skeleton.bones[0].rotation(), 75.0);
 }
 
 #[test]
@@ -362,7 +371,7 @@ fn json_ignores_last_single_value_curve() {
 
     let data = SkeletonData::from_json_str(json).expect("last curve is not read");
     let animation = data.find_animation("test").expect("test animation");
-    let BoneTimeline::Rotate(rotate) = &animation.bone_timelines[0] else {
+    let Timeline::Bone(BoneTimeline::Rotate(rotate)) = &animation.timelines()[0] else {
         panic!("expected rotate timeline");
     };
 
@@ -393,7 +402,7 @@ fn json_ignores_last_multi_value_curve() {
 
     let data = SkeletonData::from_json_str(json).expect("last curve is not read");
     let animation = data.find_animation("test").expect("test animation");
-    let BoneTimeline::Translate(translate) = &animation.bone_timelines[0] else {
+    let Timeline::Bone(BoneTimeline::Translate(translate)) = &animation.timelines()[0] else {
         panic!("expected translate timeline");
     };
 
@@ -426,7 +435,7 @@ fn json_ignores_single_frame_curve() {
 
     let data = SkeletonData::from_json_str(json).expect("single frame curve is not read");
     let animation = data.find_animation("test").expect("test animation");
-    let BoneTimeline::Rotate(rotate) = &animation.bone_timelines[0] else {
+    let Timeline::Bone(BoneTimeline::Rotate(rotate)) = &animation.timelines()[0] else {
         panic!("expected rotate timeline");
     };
 
@@ -473,7 +482,9 @@ fn json_preserves_deform_order_and_ignores_last_curve() {
 
     let data = SkeletonData::from_json_str(json).expect("last deform curve is not read");
     let animation = data.find_animation("test").expect("test animation");
-    let timeline = &animation.deform_timelines[0];
+    let Timeline::Deform(timeline) = &animation.timelines()[0] else {
+        panic!("expected deform timeline");
+    };
 
     assert_eq!(
         timeline
@@ -485,7 +496,7 @@ fn json_preserves_deform_order_and_ignores_last_curve() {
     );
     assert_eq!(timeline.frames[0].curve, Curve::Stepped);
     assert_eq!(timeline.frames[1].curve, Curve::Linear);
-    assert_eq!(animation.get_duration(), 1.0);
+    assert_eq!(animation.duration(), 1.0);
 }
 
 #[test]
@@ -512,7 +523,9 @@ fn json_preserves_rgba2_order_and_ignores_last_curve() {
 
     let data = SkeletonData::from_json_str(json).expect("last rgba2 curve is not read");
     let animation = data.find_animation("test").expect("test animation");
-    let timeline = &animation.slot_rgba2_timelines[0];
+    let Timeline::SlotRgba2(timeline) = &animation.timelines()[0] else {
+        panic!("expected rgba2 timeline");
+    };
 
     assert_eq!(
         timeline
@@ -524,7 +537,7 @@ fn json_preserves_rgba2_order_and_ignores_last_curve() {
     );
     assert_eq!(timeline.frames[0].curve, [Curve::Stepped; 7]);
     assert_eq!(timeline.frames[1].curve, [Curve::Linear; 7]);
-    assert_eq!(animation.get_duration(), 1.0);
+    assert_eq!(animation.duration(), 1.0);
 }
 
 #[test]

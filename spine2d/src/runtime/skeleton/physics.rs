@@ -1,32 +1,53 @@
+use crate::{PhysicsConstraintData, ScaleYMode};
+
+use super::posed::Posed;
 use super::{Bone, Skeleton};
 
-/// Determines how physics and other non-deterministic updates are applied.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+/// Determines how physics constraints are processed during `update_world_transform_with_physics`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 pub enum Physics {
-    /// Physics are not updated or applied.
+    /// Physics are neither updated nor applied.
     None,
-    /// Physics are reset to the current pose.
+    /// Physics state is reset to the current bone pose, then updated.
     Reset,
-    /// Physics are updated and the pose from physics is applied.
+    /// Physics state is stepped forward and applied.
+    #[default]
     Update,
-    /// Physics are not updated but the pose from physics is applied.
+    /// Physics state is not stepped, but existing offsets are applied.
     Pose,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PhysicsConstraintPose {
+    pub inertia: f32,
+    pub strength: f32,
+    pub damping: f32,
+    pub mass_inverse: f32,
+    pub wind: f32,
+    pub gravity: f32,
+    pub mix: f32,
+}
+
+impl PhysicsConstraintPose {
+    pub(crate) fn from_data(data: &PhysicsConstraintData) -> Self {
+        Self {
+            inertia: data.inertia,
+            strength: data.strength,
+            damping: data.damping,
+            mass_inverse: data.mass_inverse,
+            wind: data.wind,
+            gravity: data.gravity,
+            mix: data.mix,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct PhysicsConstraint {
     pub(crate) data_index: usize,
     pub(crate) bone: usize,
-
-    pub(crate) inertia: f32,
-    pub(crate) strength: f32,
-    pub(crate) damping: f32,
-    pub(crate) mass_inverse: f32,
-    pub(crate) wind: f32,
-    pub(crate) gravity: f32,
-    pub(crate) mix: f32,
-    pub(crate) scale_y_mode: crate::ScaleYMode,
-
+    pub(crate) pose: Posed<PhysicsConstraintPose>,
+    pub(crate) scale_y_mode: ScaleYMode,
     pub(crate) reset: bool,
     pub(crate) ux: f32,
     pub(crate) uy: f32,
@@ -46,18 +67,48 @@ pub struct PhysicsConstraint {
     pub(crate) scale_offset: f32,
     pub(crate) scale_lag: f32,
     pub(crate) scale_velocity: f32,
-
     pub(crate) active: bool,
     pub(crate) remaining: f32,
     pub(crate) last_time: f32,
 }
 
 impl PhysicsConstraint {
-    pub fn get_data<'a>(&self, skeleton: &'a Skeleton) -> &'a crate::PhysicsConstraintData {
+    pub(crate) fn from_data(data_index: usize, data: &PhysicsConstraintData) -> Self {
+        Self {
+            data_index,
+            bone: data.bone,
+            pose: Posed::new(PhysicsConstraintPose::from_data(data)),
+            scale_y_mode: data.scale_y_mode,
+            reset: true,
+            ux: 0.0,
+            uy: 0.0,
+            cx: 0.0,
+            cy: 0.0,
+            tx: 0.0,
+            ty: 0.0,
+            x_offset: 0.0,
+            x_lag: 0.0,
+            x_velocity: 0.0,
+            y_offset: 0.0,
+            y_lag: 0.0,
+            y_velocity: 0.0,
+            rotate_offset: 0.0,
+            rotate_lag: 0.0,
+            rotate_velocity: 0.0,
+            scale_offset: 0.0,
+            scale_lag: 0.0,
+            scale_velocity: 0.0,
+            active: false,
+            remaining: 0.0,
+            last_time: 0.0,
+        }
+    }
+
+    pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a PhysicsConstraintData {
         &skeleton.data.physics_constraints[self.data_index]
     }
 
-    pub fn get_bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
+    pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.bone]
     }
 
@@ -65,68 +116,99 @@ impl PhysicsConstraint {
         self.bone = bone.data_index;
     }
 
-    pub fn get_inertia(&self) -> f32 {
-        self.inertia
+    pub fn pose(&self) -> &PhysicsConstraintPose {
+        self.pose.raw()
     }
 
-    pub fn set_inertia(&mut self, inertia: f32) {
-        self.inertia = inertia;
+    pub fn pose_mut(&mut self) -> &mut PhysicsConstraintPose {
+        self.pose.raw_mut()
     }
 
-    pub fn get_strength(&self) -> f32 {
-        self.strength
+    pub fn applied(&self) -> &PhysicsConstraintPose {
+        self.pose.applied()
     }
 
-    pub fn set_strength(&mut self, strength: f32) {
-        self.strength = strength;
+    pub fn applied_mut(&mut self) -> &mut PhysicsConstraintPose {
+        self.pose.applied_mut()
     }
 
-    pub fn get_damping(&self) -> f32 {
-        self.damping
+    #[inline]
+    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> &mut PhysicsConstraintPose {
+        self.pose.get_mut(applied_pose)
     }
 
-    pub fn set_damping(&mut self, damping: f32) {
-        self.damping = damping;
+    #[inline]
+    pub(crate) fn set_pose_constrained(&mut self, constrained: bool) {
+        self.pose.set_constrained(constrained);
     }
 
-    pub fn get_mass_inverse(&self) -> f32 {
-        self.mass_inverse
+    #[inline]
+    pub(crate) fn reset_constrained_pose(&mut self) {
+        self.pose.reset_constrained();
     }
 
-    pub fn set_mass_inverse(&mut self, mass_inverse: f32) {
-        self.mass_inverse = mass_inverse;
+    pub fn inertia(&self) -> f32 {
+        self.pose.raw().inertia
     }
 
-    pub fn get_wind(&self) -> f32 {
-        self.wind
+    pub fn set_inertia(&mut self, v: f32) {
+        self.pose.raw_mut().inertia = v;
     }
 
-    pub fn set_wind(&mut self, wind: f32) {
-        self.wind = wind;
+    pub fn strength(&self) -> f32 {
+        self.pose.raw().strength
     }
 
-    pub fn get_gravity(&self) -> f32 {
-        self.gravity
+    pub fn set_strength(&mut self, v: f32) {
+        self.pose.raw_mut().strength = v;
     }
 
-    pub fn set_gravity(&mut self, gravity: f32) {
-        self.gravity = gravity;
+    pub fn damping(&self) -> f32 {
+        self.pose.raw().damping
     }
 
-    pub fn get_mix(&self) -> f32 {
-        self.mix
+    pub fn set_damping(&mut self, v: f32) {
+        self.pose.raw_mut().damping = v;
     }
 
-    pub fn set_mix(&mut self, mix: f32) {
-        self.mix = mix;
+    pub fn mass_inverse(&self) -> f32 {
+        self.pose.raw().mass_inverse
     }
 
-    pub fn get_scale_y_mode(&self) -> crate::ScaleYMode {
+    pub fn set_mass_inverse(&mut self, v: f32) {
+        self.pose.raw_mut().mass_inverse = v;
+    }
+
+    pub fn wind(&self) -> f32 {
+        self.pose.raw().wind
+    }
+
+    pub fn set_wind(&mut self, v: f32) {
+        self.pose.raw_mut().wind = v;
+    }
+
+    pub fn gravity(&self) -> f32 {
+        self.pose.raw().gravity
+    }
+
+    pub fn set_gravity(&mut self, v: f32) {
+        self.pose.raw_mut().gravity = v;
+    }
+
+    pub fn mix(&self) -> f32 {
+        self.pose.raw().mix
+    }
+
+    pub fn set_mix(&mut self, v: f32) {
+        self.pose.raw_mut().mix = v;
+    }
+
+    pub fn scale_y_mode(&self) -> ScaleYMode {
         self.scale_y_mode
     }
 
-    pub fn set_scale_y_mode(&mut self, scale_y_mode: crate::ScaleYMode) {
-        self.scale_y_mode = scale_y_mode;
+    pub fn set_scale_y_mode(&mut self, v: ScaleYMode) {
+        self.scale_y_mode = v;
     }
 
     pub fn is_active(&self) -> bool {
@@ -137,8 +219,6 @@ impl PhysicsConstraint {
         self.active = active;
     }
 
-    /// Translates the physics state so the next update reacts as if the constrained bone moved
-    /// by an additional amount in world space.
     pub fn translate(&mut self, x: f32, y: f32) {
         self.ux -= x;
         self.uy -= y;
@@ -146,7 +226,6 @@ impl PhysicsConstraint {
         self.cy -= y;
     }
 
-    /// Rotates the physics state around a world-space point.
     pub fn rotate(&mut self, x: f32, y: f32, degrees: f32) {
         let r = degrees.to_radians();
         let cos = r.cos();
@@ -179,57 +258,101 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
     const PI_2: f32 = std::f32::consts::PI * 2.0;
     const INV_PI_2: f32 = 1.0 / PI_2;
 
-    let Some(constraint) = skeleton.physics_constraints.get_mut(constraint_index) else {
-        return false;
-    };
-    if !constraint.active {
-        return false;
-    }
-    let mix = constraint.mix;
-    if mix == 0.0 {
+    if matches!(physics, Physics::None) {
         return false;
     }
 
-    let Some(data) = skeleton.data.physics_constraints.get(constraint.data_index) else {
-        return false;
+    let (data_index, bone_index, pose, scale_y_mode) = {
+        let Some(c) = skeleton.physics_constraints.get(constraint_index) else {
+            return false;
+        };
+        if !c.active {
+            return false;
+        }
+        let pose = *c.applied();
+        if pose.mix == 0.0 {
+            return false;
+        }
+        (c.data_index, c.bone, pose, c.scale_y_mode)
     };
-    let bone_index = constraint.bone;
+
     if bone_index >= skeleton.bones.len() {
         return false;
     }
 
-    let x = data.x > 0.0;
-    let y = data.y > 0.0;
-    let rotate_or_shear_x = data.rotate > 0.0 || data.shear_x > 0.0;
-    let scale_x = data.scale_x > 0.0;
+    let (
+        data_x,
+        data_y,
+        data_rotate,
+        data_shear_x,
+        data_scale_x,
+        data_limit,
+        data_step,
+        l,
+        reference_scale,
+    ) = {
+        let Some(data) = skeleton.data.physics_constraints.get(data_index) else {
+            return false;
+        };
+        if !data.step.is_finite() || data.step <= 0.0 {
+            return false;
+        }
+        let l = skeleton
+            .data
+            .bones
+            .get(bone_index)
+            .map_or(0.0, |b| b.length);
+        (
+            data.x,
+            data.y,
+            data.rotate,
+            data.shear_x,
+            data.scale_x,
+            data.limit,
+            data.step,
+            l,
+            skeleton.data.reference_scale,
+        )
+    };
 
-    let l = skeleton
-        .data
-        .bones
-        .get(bone_index)
-        .map(|b| b.length)
-        .unwrap_or(0.0);
+    // Upstream U1 (`b1324d8d8`): call `modifyWorld` right after `Physics::None` check and BEFORE
+    // mutating world transform.
+    skeleton.bone_modify_world(bone_index);
+
+    let x = data_x > 0.0;
+    let y = data_y > 0.0;
+    let rotate_or_shear_x = data_rotate > 0.0 || data_shear_x > 0.0;
+    let scale_x = data_scale_x > 0.0;
+    let mix = pose.mix;
+    let skel_time = skeleton.time;
+    let skel_scale_x = skeleton.scale_x;
+    let skel_scale_y = skeleton.effective_scale_y();
+    let y_down_sign = if skeleton.is_y_down() { -1.0 } else { 1.0 };
+    let skel_wind_x = skeleton.wind_x;
+    let skel_wind_y = skeleton.wind_y;
+    let skel_gravity_x = skeleton.gravity_x;
+    let skel_gravity_y = skeleton.gravity_y;
+
+    let constraint = &mut skeleton.physics_constraints[constraint_index];
+    let bone = &mut skeleton.bones[bone_index];
 
     let mut z = 0.0f32;
-
     let mut physics_mode = physics;
     if matches!(physics_mode, Physics::Reset) {
-        constraint.reset_with_time(skeleton.time);
+        constraint.reset_with_time(skel_time);
         physics_mode = Physics::Update;
     }
 
     match physics_mode {
-        Physics::None => return false,
+        Physics::None | Physics::Reset => return false,
         Physics::Update => {
-            let delta = (skeleton.time - constraint.last_time).max(0.0);
+            let delta = (skel_time - constraint.last_time).max(0.0);
             let aa = constraint.remaining;
             constraint.remaining += delta;
-            constraint.last_time = skeleton.time;
+            constraint.last_time = skel_time;
 
-            let (mut bx, mut by) = {
-                let bone = &skeleton.bones[bone_index];
-                (bone.world_x, bone.world_y)
-            };
+            let mut bx = bone.world_x;
+            let mut by = bone.world_y;
 
             if constraint.reset {
                 constraint.reset = false;
@@ -237,41 +360,27 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                 constraint.uy = by;
             } else {
                 let remaining0 = constraint.remaining;
-                let inertia = constraint.inertia;
-                let step = data.step;
-                let reference_scale = skeleton.data.reference_scale;
+                let inertia = pose.inertia;
+                let step = data_step;
 
-                let mut qx = data.limit * delta;
-                let qy = qx * skeleton.scale_y.abs();
-                qx *= skeleton.scale_x.abs();
+                let mut qx = data_limit * delta;
+                let qy = qx * skel_scale_y.abs();
+                qx *= skel_scale_x.abs();
 
                 let mut d = -1.0f32;
                 let mut m = 0.0f32;
                 let mut e = 0.0f32;
 
-                // X/Y translation.
                 let mut a = remaining0;
                 if x || y {
                     if x {
                         let u = (constraint.ux - bx) * inertia;
-                        constraint.x_offset += if u > qx {
-                            qx
-                        } else if u < -qx {
-                            -qx
-                        } else {
-                            u
-                        };
+                        constraint.x_offset += u.clamp(-qx, qx);
                         constraint.ux = bx;
                     }
                     if y {
                         let u = (constraint.uy - by) * inertia;
-                        constraint.y_offset += if u > qy {
-                            qy
-                        } else if u < -qy {
-                            -qy
-                        } else {
-                            u
-                        };
+                        constraint.y_offset += u.clamp(-qy, qy);
                         constraint.uy = by;
                     }
 
@@ -279,14 +388,14 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                         let xs = constraint.x_offset;
                         let ys = constraint.y_offset;
 
-                        d = constraint.damping.powf(60.0 * step);
-                        m = step * constraint.mass_inverse;
-                        e = constraint.strength;
+                        d = pose.damping.powf(60.0 * step);
+                        m = step * pose.mass_inverse;
+                        e = pose.strength;
 
-                        let w = reference_scale * constraint.wind;
-                        let g = reference_scale * constraint.gravity;
-                        let ax = (w * skeleton.wind_x + g * skeleton.gravity_x) * skeleton.scale_x;
-                        let ay = (w * skeleton.wind_y + g * skeleton.gravity_y) * skeleton.scale_y;
+                        let w = reference_scale * pose.wind;
+                        let g = reference_scale * pose.gravity;
+                        let ax = (w * skel_wind_x + g * skel_gravity_x) * skel_scale_x;
+                        let ay = (w * skel_wind_y + g * skel_gravity_y) * skel_scale_y;
 
                         while a >= step {
                             if x {
@@ -306,43 +415,29 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                         constraint.y_lag = constraint.y_offset - ys;
                     }
 
+                    z = (1.0 - a / step).max(0.0);
                     if x {
-                        z = (1.0 - a / step).max(0.0);
-                        bx += (constraint.x_offset - constraint.x_lag * z) * mix * data.x;
+                        bx += (constraint.x_offset - constraint.x_lag * z) * mix * data_x;
                     }
                     if y {
-                        z = (1.0 - a / step).max(0.0);
-                        by += (constraint.y_offset - constraint.y_lag * z) * mix * data.y;
+                        by += (constraint.y_offset - constraint.y_lag * z) * mix * data_y;
                     }
                 }
 
-                // Rotation/shear/scale.
                 if rotate_or_shear_x || scale_x {
-                    let (bone_a, bone_c) = {
-                        let bone = &skeleton.bones[bone_index];
-                        (bone.a, bone.c)
-                    };
+                    let bone_a = bone.a;
+                    let bone_c = bone.c;
                     let ca = bone_c.atan2(bone_a);
 
                     let mut ccos;
                     let mut ssin;
                     let mut mr = 0.0f32;
 
-                    let mut dx = constraint.cx - bx;
-                    let mut dy = constraint.cy - by;
-                    if dx > qx {
-                        dx = qx;
-                    } else if dx < -qx {
-                        dx = -qx;
-                    }
-                    if dy > qy {
-                        dy = qy;
-                    } else if dy < -qy {
-                        dy = -qy;
-                    }
+                    let dx = (constraint.cx - bx).clamp(-qx, qx);
+                    let dy = (constraint.cy - by).clamp(-qy, qy);
 
                     if rotate_or_shear_x {
-                        mr = (data.rotate + data.shear_x) * mix;
+                        mr = (data_rotate + data_shear_x) * mix;
                         let z0 = constraint.rotate_lag * (1.0 - aa / step).max(0.0);
                         let r = (dy + constraint.ty).atan2(dx + constraint.tx)
                             - ca
@@ -373,15 +468,15 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                     let mut a = remaining0;
                     if a >= step {
                         if d < 0.0 {
-                            d = constraint.damping.powf(60.0 * step);
-                            m = step * constraint.mass_inverse;
-                            e = constraint.strength;
+                            d = pose.damping.powf(60.0 * step);
+                            m = step * pose.mass_inverse;
+                            e = pose.strength;
                         }
 
-                        let ax = constraint.wind * skeleton.wind_x
-                            + constraint.gravity * skeleton.gravity_x;
-                        let ay = constraint.wind * skeleton.wind_y
-                            + constraint.gravity * skeleton.gravity_y;
+                        let ax = pose.wind * skel_wind_x + pose.gravity * skel_gravity_x;
+                        // Upstream U4 (`d6e239975`): Y-down negates rotational/scale Y force.
+                        let ay =
+                            (pose.wind * skel_wind_y + pose.gravity * skel_gravity_y) * y_down_sign;
                         let h = if reference_scale.abs() > 1.0e-12 {
                             l / reference_scale
                         } else {
@@ -424,93 +519,86 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                     constraint.remaining = a;
                 }
 
-                {
-                    let bone = &mut skeleton.bones[bone_index];
-                    bone.world_x = bx;
-                    bone.world_y = by;
-                }
+                bone.world_x = bx;
+                bone.world_y = by;
             }
 
-            constraint.cx = skeleton.bones[bone_index].world_x;
-            constraint.cy = skeleton.bones[bone_index].world_y;
+            constraint.cx = bone.world_x;
+            constraint.cy = bone.world_y;
         }
         Physics::Pose => {
-            z = (1.0 - constraint.remaining / data.step).max(0.0);
+            z = (1.0 - constraint.remaining / data_step).max(0.0);
             if x {
-                skeleton.bones[bone_index].world_x +=
-                    (constraint.x_offset - constraint.x_lag * z) * mix * data.x;
+                bone.world_x += (constraint.x_offset - constraint.x_lag * z) * mix * data_x;
             }
             if y {
-                skeleton.bones[bone_index].world_y +=
-                    (constraint.y_offset - constraint.y_lag * z) * mix * data.y;
+                bone.world_y += (constraint.y_offset - constraint.y_lag * z) * mix * data_y;
             }
         }
-        Physics::Reset => unreachable!(),
     }
 
     if rotate_or_shear_x {
         let mut o = (constraint.rotate_offset - constraint.rotate_lag * z) * mix;
-        if data.shear_x > 0.0 {
+        if data_shear_x > 0.0 {
             let mut r = 0.0;
-            if data.rotate > 0.0 {
-                r = o * data.rotate;
+            if data_rotate > 0.0 {
+                r = o * data_rotate;
                 let s = r.sin();
                 let c = r.cos();
-                let b = skeleton.bones[bone_index].b;
-                let d = skeleton.bones[bone_index].d;
-                skeleton.bones[bone_index].b = c * b - s * d;
-                skeleton.bones[bone_index].d = s * b + c * d;
+                let b = bone.b;
+                let d = bone.d;
+                bone.b = c * b - s * d;
+                bone.d = s * b + c * d;
             }
-            r += o * data.shear_x;
+            r += o * data_shear_x;
             let s = r.sin();
             let c = r.cos();
-            let a = skeleton.bones[bone_index].a;
-            let c0 = skeleton.bones[bone_index].c;
-            skeleton.bones[bone_index].a = c * a - s * c0;
-            skeleton.bones[bone_index].c = s * a + c * c0;
+            let a = bone.a;
+            let c0 = bone.c;
+            bone.a = c * a - s * c0;
+            bone.c = s * a + c * c0;
         } else {
-            o *= data.rotate;
+            o *= data_rotate;
             let s = o.sin();
             let c = o.cos();
-            let a = skeleton.bones[bone_index].a;
-            let c0 = skeleton.bones[bone_index].c;
-            skeleton.bones[bone_index].a = c * a - s * c0;
-            skeleton.bones[bone_index].c = s * a + c * c0;
-            let b = skeleton.bones[bone_index].b;
-            let d = skeleton.bones[bone_index].d;
-            skeleton.bones[bone_index].b = c * b - s * d;
-            skeleton.bones[bone_index].d = s * b + c * d;
+            let a = bone.a;
+            let c0 = bone.c;
+            bone.a = c * a - s * c0;
+            bone.c = s * a + c * c0;
+            let b = bone.b;
+            let d = bone.d;
+            bone.b = c * b - s * d;
+            bone.d = s * b + c * d;
         }
     }
 
     if scale_x {
-        let s = 1.0 + (constraint.scale_offset - constraint.scale_lag * z) * mix * data.scale_x;
-        skeleton.bones[bone_index].a *= s;
-        skeleton.bones[bone_index].c *= s;
-        match constraint.scale_y_mode {
-            crate::ScaleYMode::Uniform => {
-                skeleton.bones[bone_index].b *= s;
-                skeleton.bones[bone_index].d *= s;
+        let s = 1.0 + (constraint.scale_offset - constraint.scale_lag * z) * mix * data_scale_x;
+        bone.a *= s;
+        bone.c *= s;
+        match scale_y_mode {
+            ScaleYMode::Uniform => {
+                bone.b *= s;
+                bone.d *= s;
             }
-            crate::ScaleYMode::Volume => {
+            ScaleYMode::Volume => {
                 let sy = s.abs();
                 let sy = if sy >= 0.7 {
                     1.0 / sy
                 } else {
                     4.0 - 3.67347 * sy
                 };
-                skeleton.bones[bone_index].b *= sy;
-                skeleton.bones[bone_index].d *= sy;
+                bone.b *= sy;
+                bone.d *= sy;
             }
-            crate::ScaleYMode::None => {}
+            ScaleYMode::None => {}
         }
     }
 
     if !matches!(physics_mode, Physics::Pose) {
-        constraint.tx = l * skeleton.bones[bone_index].a;
-        constraint.ty = l * skeleton.bones[bone_index].c;
+        constraint.tx = l * bone.a;
+        constraint.ty = l * bone.c;
     }
 
-    skeleton.bone_modify_world(bone_index);
     true
 }

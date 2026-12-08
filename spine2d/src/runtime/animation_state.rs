@@ -1,50 +1,29 @@
-use super::animation::{
-    ANIMATION_STATE_SETUP, MixFrom, MixInterpolation, RotateTimelineState, StateTimelineApply,
-    apply_state_timeline,
-};
-use crate::model::TimelineKind;
-use crate::runtime::{MixBlend, MixDirection};
-use crate::{Animation, Event, Skeleton, SkeletonData};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
 
-const EMPTY_ANIMATION_ID: u64 = u64::MAX;
+use crate::{Animation, BoneTimeline, Error, Event, Skeleton, SkeletonData, Timeline};
+
+use super::animation::{
+    ANIMATION_STATE_SETUP, MixFrom, MixInterpolation, apply_attachment_state_timeline,
+    apply_rotate_mixed, apply_timeline, collect_animation_events_reverse,
+};
+
 const EMPTY_ANIMATION_NAME: &str = "<empty>";
 static NEXT_STATE_ID: AtomicU64 = AtomicU64::new(1);
 
-fn empty_animation() -> Animation {
-    Animation {
-        name: EMPTY_ANIMATION_NAME.to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    }
+fn empty_animation() -> Arc<Animation> {
+    static EMPTY: OnceLock<Arc<Animation>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Animation::new(EMPTY_ANIMATION_NAME))))
 }
 
-fn animation_identity(animation: &Animation) -> u64 {
-    animation as *const Animation as usize as u64
+fn validate_mix_duration(value: f32) -> Result<(), Error> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(Error::InvalidMixDuration { value });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,11 +44,14 @@ struct EntrySlot {
     entry: Option<TrackEntry>,
 }
 
+/// Mix-duration configuration shared across [`AnimationState`] instances.
+///
+/// Lookups by animation name are O(1) with zero heap allocations.
 #[derive(Clone, Debug)]
 pub struct AnimationStateData {
     skeleton_data: Arc<SkeletonData>,
     default_mix: f32,
-    mixes: HashMap<(String, String), f32>,
+    mixes: HashMap<String, HashMap<String, f32>>,
 }
 
 impl AnimationStateData {
@@ -81,50 +63,51 @@ impl AnimationStateData {
         }
     }
 
-    pub fn get_skeleton_data(&mut self) -> &mut SkeletonData {
-        Arc::make_mut(&mut self.skeleton_data)
+    pub fn skeleton_data(&self) -> &Arc<SkeletonData> {
+        &self.skeleton_data
     }
 
-    pub fn get_default_mix(&self) -> f32 {
+    pub fn default_mix(&self) -> f32 {
         self.default_mix
     }
 
-    pub fn set_default_mix(&mut self, duration: f32) {
+    pub fn set_default_mix(&mut self, duration: f32) -> Result<(), Error> {
+        validate_mix_duration(duration)?;
         self.default_mix = duration;
+        Ok(())
     }
 
-    pub fn set_mix(&mut self, from: impl MixKeyInput, to: impl MixKeyInput, duration: f32) {
-        let from = from.into_mix_key(self.skeleton_data.as_ref());
-        let to = to.into_mix_key(self.skeleton_data.as_ref());
-        self.mixes.insert((from, to), duration);
+    pub fn set_mix(
+        &mut self,
+        from: impl MixKeyInput,
+        to: impl MixKeyInput,
+        duration: f32,
+    ) -> Result<(), Error> {
+        validate_mix_duration(duration)?;
+        let from_name = from.resolve_mix_key(self.skeleton_data.as_ref())?;
+        let to_name = to.resolve_mix_key(self.skeleton_data.as_ref())?;
+        self.mixes
+            .entry(from_name)
+            .or_default()
+            .insert(to_name, duration);
+        Ok(())
     }
 
-    pub fn get_mix(&self, from: &Animation, to: &Animation) -> f32 {
-        self.mix_duration(&from.name, &to.name)
+    pub fn mix(&self, from: &Animation, to: &Animation) -> f32 {
+        self.mix_by_name(from.name(), to.name())
+    }
+
+    pub fn mix_by_name(&self, from: &str, to: &str) -> f32 {
+        self.mixes
+            .get(from)
+            .and_then(|inner| inner.get(to))
+            .copied()
+            .unwrap_or(self.default_mix)
     }
 
     pub fn clear(&mut self) {
         self.default_mix = 0.0;
         self.mixes.clear();
-    }
-
-    fn mix_duration(&self, from: &str, to: &str) -> f32 {
-        self.mixes
-            .get(&(from.to_string(), to.to_string()))
-            .copied()
-            .unwrap_or(self.default_mix)
-    }
-}
-
-impl AnimationState {
-    fn mix_duration_from_last(&self, last: Option<EntryId>, animation_name: &str) -> f32 {
-        last.and_then(|last| {
-            self.entry(last).map(|last_ref| {
-                self.data
-                    .mix_duration(last_ref.animation.name.as_str(), animation_name)
-            })
-        })
-        .unwrap_or(0.0)
     }
 }
 
@@ -137,87 +120,133 @@ impl sealed::Sealed for &String {}
 impl sealed::Sealed for String {}
 impl sealed::Sealed for &Animation {}
 impl sealed::Sealed for Animation {}
+impl sealed::Sealed for &Arc<Animation> {}
+impl sealed::Sealed for Arc<Animation> {}
 
 #[doc(hidden)]
 pub trait MixKeyInput: sealed::Sealed {
-    fn into_mix_key(self, skeleton_data: &SkeletonData) -> String;
+    fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error>;
 }
 
 impl MixKeyInput for &str {
-    fn into_mix_key(self, skeleton_data: &SkeletonData) -> String {
-        assert!(
-            skeleton_data.find_animation(self).is_some(),
-            "unknown animation: {self}"
-        );
-        self.to_string()
+    fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error> {
+        if skeleton_data.find_animation(self).is_none() {
+            return Err(Error::UnknownAnimation {
+                name: self.to_string(),
+            });
+        }
+        Ok(self.to_string())
     }
 }
 
 impl MixKeyInput for &String {
-    fn into_mix_key(self, skeleton_data: &SkeletonData) -> String {
-        self.as_str().into_mix_key(skeleton_data)
+    fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error> {
+        self.as_str().resolve_mix_key(skeleton_data)
     }
 }
 
 impl MixKeyInput for &Animation {
-    fn into_mix_key(self, _skeleton_data: &SkeletonData) -> String {
-        self.name.clone()
+    fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error> {
+        if let Some(id) = self.skeleton_data_id()
+            && id != skeleton_data.id()
+        {
+            return Err(Error::SkeletonDataMismatch {
+                context: "AnimationStateData::set_mix",
+            });
+        }
+        Ok(self.name().to_string())
+    }
+}
+
+impl MixKeyInput for &Arc<Animation> {
+    fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error> {
+        self.as_ref().resolve_mix_key(skeleton_data)
     }
 }
 
 #[doc(hidden)]
 pub trait AnimationInput: sealed::Sealed {
-    fn into_animation(self, state: &AnimationState) -> (u64, Animation);
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error>;
 }
 
 impl AnimationInput for &str {
-    fn into_animation(self, state: &AnimationState) -> (u64, Animation) {
-        state.resolve_animation_name(self)
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        state
+            .data
+            .skeleton_data
+            .find_animation(self)
+            .map(Arc::clone)
+            .ok_or_else(|| Error::UnknownAnimation {
+                name: self.to_string(),
+            })
     }
 }
 
 impl AnimationInput for &String {
-    fn into_animation(self, state: &AnimationState) -> (u64, Animation) {
-        self.as_str().into_animation(state)
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        self.as_str().resolve_animation(state)
     }
 }
 
 impl AnimationInput for String {
-    fn into_animation(self, state: &AnimationState) -> (u64, Animation) {
-        self.as_str().into_animation(state)
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        self.as_str().resolve_animation(state)
     }
 }
 
-impl AnimationInput for &Animation {
-    fn into_animation(self, _state: &AnimationState) -> (u64, Animation) {
-        (animation_identity(self), self.clone())
+impl AnimationInput for &Arc<Animation> {
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        validate_animation_data_id(self, &state.data.skeleton_data)?;
+        Ok(Arc::clone(self))
+    }
+}
+
+impl AnimationInput for Arc<Animation> {
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        validate_animation_data_id(&self, &state.data.skeleton_data)?;
+        Ok(self)
     }
 }
 
 impl AnimationInput for Animation {
-    fn into_animation(self, _state: &AnimationState) -> (u64, Animation) {
-        (animation_identity(&self), self)
+    fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error> {
+        validate_animation_data_id(&self, &state.data.skeleton_data)?;
+        Ok(Arc::new(self))
     }
+}
+
+fn validate_animation_data_id(
+    animation: &Animation,
+    skeleton_data: &SkeletonData,
+) -> Result<(), Error> {
+    if let Some(id) = animation.skeleton_data_id()
+        && id != skeleton_data.id()
+    {
+        return Err(Error::SkeletonDataMismatch {
+            context: "AnimationState animation binding",
+        });
+    }
+    Ok(())
 }
 
 pub struct TrackEntry {
     track_index: usize,
-    animation_identity: u64,
-    animation: Animation,
+    animation: Arc<Animation>,
     looped: bool,
     additive: bool,
     reverse: bool,
     shortest_rotation: bool,
+    mixed_out: bool,
 
     animation_start: f32,
     animation_end: f32,
     mix_duration: f32,
     mix_time: f32,
     mix_interpolation: MixInterpolation,
-    keep_hold: bool,
     previous: Option<EntryId>,
     next: Option<EntryId>,
     mixing_from: Option<EntryId>,
+    mixing_to: Option<EntryId>,
     delay: f32,
     track_time: f32,
     track_end: f32,
@@ -230,7 +259,6 @@ pub struct TrackEntry {
 
     alpha: f32,
     total_alpha: f32,
-    mixing_to: Option<EntryId>,
     alpha_attachment_threshold: f32,
     mix_attachment_threshold: f32,
     mix_draw_order_threshold: f32,
@@ -247,58 +275,48 @@ impl std::fmt::Debug for TrackEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TrackEntry")
             .field("track_index", &self.track_index)
-            .field("animation_identity", &self.animation_identity)
-            .field("animation", &self.animation)
+            .field("animation", &self.animation.name())
             .field("looped", &self.looped)
             .field("additive", &self.additive)
             .field("reverse", &self.reverse)
             .field("shortest_rotation", &self.shortest_rotation)
+            .field("mixed_out", &self.mixed_out)
             .field("animation_start", &self.animation_start)
             .field("animation_end", &self.animation_end)
             .field("mix_duration", &self.mix_duration)
             .field("mix_time", &self.mix_time)
-            .field("previous", &self.previous)
-            .field("next", &self.next)
-            .field("mixing_from", &self.mixing_from)
             .field("delay", &self.delay)
             .field("track_time", &self.track_time)
             .field("track_end", &self.track_end)
             .field("time_scale", &self.time_scale)
-            .field("animation_last_time", &self.animation_last_time)
-            .field("track_last_time", &self.track_last_time)
-            .field("event_threshold", &self.event_threshold)
+            .field("alpha", &self.alpha)
             .finish()
     }
 }
 
 impl TrackEntry {
-    fn new(
-        track_index: usize,
-        animation_identity: u64,
-        animation: &Animation,
-        looped: bool,
-    ) -> Self {
-        let track_end = f32::MAX;
+    fn new(track_index: usize, animation: Arc<Animation>, looped: bool) -> Self {
+        let animation_end = animation.duration();
         Self {
             track_index,
-            animation_identity,
-            animation: animation.clone(),
+            animation,
             looped,
             additive: false,
             reverse: false,
             shortest_rotation: false,
+            mixed_out: false,
             animation_start: 0.0,
-            animation_end: animation.duration,
+            animation_end,
             mix_duration: 0.0,
             mix_time: 0.0,
             mix_interpolation: MixInterpolation::default(),
-            keep_hold: false,
             previous: None,
             next: None,
             mixing_from: None,
+            mixing_to: None,
             delay: 0.0,
             track_time: 0.0,
-            track_end,
+            track_end: f32::MAX,
             time_scale: 1.0,
             animation_last_time: -1.0,
             track_last_time: -1.0,
@@ -306,7 +324,6 @@ impl TrackEntry {
             next_track_last_time: -1.0,
             alpha: 1.0,
             total_alpha: 0.0,
-            mixing_to: None,
             alpha_attachment_threshold: 0.0,
             mix_attachment_threshold: 0.0,
             mix_draw_order_threshold: 0.0,
@@ -318,19 +335,23 @@ impl TrackEntry {
         }
     }
 
-    pub fn get_track_index(&self) -> usize {
+    pub fn track_index(&self) -> usize {
         self.track_index
     }
 
-    pub fn get_animation(&self) -> &Animation {
+    pub fn animation(&self) -> &Animation {
+        self.animation.as_ref()
+    }
+
+    pub fn animation_arc(&self) -> &Arc<Animation> {
         &self.animation
     }
 
-    pub fn get_loop(&self) -> bool {
+    pub fn looped(&self) -> bool {
         self.looped
     }
 
-    pub fn get_additive(&self) -> bool {
+    pub fn additive(&self) -> bool {
         self.additive
     }
 
@@ -343,78 +364,82 @@ impl TrackEntry {
     }
 
     pub fn is_empty_animation(&self) -> bool {
-        self.animation_identity == EMPTY_ANIMATION_ID
+        Arc::ptr_eq(&self.animation, &empty_animation())
     }
 
-    pub fn get_reverse(&self) -> bool {
+    pub fn reverse(&self) -> bool {
         self.reverse
     }
 
-    pub fn get_shortest_rotation(&self) -> bool {
+    pub fn shortest_rotation(&self) -> bool {
         self.shortest_rotation
     }
 
-    pub fn get_animation_start(&self) -> f32 {
+    pub fn animation_start(&self) -> f32 {
         self.animation_start
     }
 
-    pub fn get_animation_end(&self) -> f32 {
+    pub fn animation_end(&self) -> f32 {
         self.animation_end
     }
 
-    pub fn get_animation_last(&self) -> f32 {
+    pub fn animation_last(&self) -> f32 {
         self.animation_last_time
     }
 
-    pub fn get_delay(&self) -> f32 {
+    pub fn delay(&self) -> f32 {
         self.delay
     }
 
-    pub fn get_track_time(&self) -> f32 {
+    pub fn track_time(&self) -> f32 {
         self.track_time
     }
 
-    pub fn get_track_end(&self) -> f32 {
+    pub fn track_last(&self) -> f32 {
+        self.track_last_time
+    }
+
+    pub fn track_end(&self) -> f32 {
         self.track_end
     }
 
-    pub fn get_time_scale(&self) -> f32 {
+    pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
-    pub fn get_mix_duration(&self) -> f32 {
+    pub fn mix_duration(&self) -> f32 {
         self.mix_duration
     }
 
-    pub fn get_mix_time(&self) -> f32 {
+    pub fn mix_time(&self) -> f32 {
         self.mix_time
     }
 
-    pub fn get_mix_interpolation(&self) -> MixInterpolation {
+    pub fn mix_interpolation(&self) -> MixInterpolation {
         self.mix_interpolation
     }
 
-    pub fn get_alpha(&self) -> f32 {
+    pub fn alpha(&self) -> f32 {
         self.alpha
     }
 
-    pub fn get_alpha_attachment_threshold(&self) -> f32 {
+    pub fn alpha_attachment_threshold(&self) -> f32 {
         self.alpha_attachment_threshold
     }
 
-    pub fn get_mix_attachment_threshold(&self) -> f32 {
+    pub fn mix_attachment_threshold(&self) -> f32 {
         self.mix_attachment_threshold
     }
 
-    pub fn get_mix_draw_order_threshold(&self) -> f32 {
+    pub fn mix_draw_order_threshold(&self) -> f32 {
         self.mix_draw_order_threshold
     }
 
-    pub fn get_event_threshold(&self) -> f32 {
+    pub fn event_threshold(&self) -> f32 {
         self.event_threshold
     }
 
-    pub fn get_animation_time(&self) -> f32 {
+    pub fn animation_time(&self) -> f32 {
         if self.looped {
             let duration = self.animation_end - self.animation_start;
             if duration == 0.0 {
@@ -426,7 +451,7 @@ impl TrackEntry {
         }
     }
 
-    pub fn get_track_complete(&self) -> f32 {
+    pub fn track_complete(&self) -> f32 {
         let duration = self.animation_end - self.animation_start;
         if duration != 0.0 {
             if self.looped {
@@ -443,21 +468,18 @@ impl TrackEntry {
         if self.mix_duration == 0.0 {
             return 1.0;
         }
-
         let mix = self.mix_time / self.mix_duration;
         if mix >= 1.0 {
             return 1.0;
         }
-
         if self.mix_interpolation == MixInterpolation::Linear {
             return mix;
         }
-
         self.mix_interpolation.apply(mix).clamp(0.0, 1.0)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrackEntryHandle {
     state_id: u64,
     id: EntryId,
@@ -468,43 +490,35 @@ impl TrackEntryHandle {
         state.entry_for_handle(*self)
     }
 
-    pub fn get_animation_state<'a>(&self, state: &'a AnimationState) -> Option<&'a AnimationState> {
-        if self.state_id == state.state_id {
-            Some(state)
-        } else {
-            None
-        }
-    }
-
-    pub fn get_mixing_from(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
+    pub fn mixing_from(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
-            .and_then(|entry| entry.mixing_from)
-            .filter(|id| state.entry(*id).is_some())
+            .and_then(|e| e.mixing_from)
+            .filter(|&id| state.entry(id).is_some())
             .map(|id| state.handle(id))
     }
 
-    pub fn get_mixing_to(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
+    pub fn mixing_to(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
-            .and_then(|entry| entry.mixing_to)
-            .filter(|id| state.entry(*id).is_some())
+            .and_then(|e| e.mixing_to)
+            .filter(|&id| state.entry(id).is_some())
             .map(|id| state.handle(id))
     }
 
-    pub fn get_previous(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
+    pub fn previous(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
-            .and_then(|entry| entry.previous)
-            .filter(|id| state.entry(*id).is_some())
+            .and_then(|e| e.previous)
+            .filter(|&id| state.entry(id).is_some())
             .map(|id| state.handle(id))
     }
 
-    pub fn get_next(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
+    pub fn next(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
-            .and_then(|entry| entry.next)
-            .filter(|id| state.entry(*id).is_some())
+            .and_then(|e| e.next)
+            .filter(|&id| state.entry(id).is_some())
             .map(|id| state.handle(id))
     }
 
@@ -513,7 +527,7 @@ impl TrackEntryHandle {
             return false;
         };
         let Some(next) = self
-            .get_next(state)
+            .next(state)
             .and_then(|handle| state.entry_for_handle(handle))
         else {
             return false;
@@ -525,10 +539,9 @@ impl TrackEntryHandle {
         if self.state_id != state.state_id {
             return;
         }
-        let Some(entry) = state.entry_mut(self.id) else {
-            return;
-        };
-        f(entry);
+        if let Some(entry) = state.entry_mut(self.id) {
+            f(entry);
+        }
     }
 
     pub fn set_listener<L: TrackEntryListener + 'static>(
@@ -541,17 +554,29 @@ impl TrackEntryHandle {
         });
     }
 
+    pub fn clear_listener(&self, state: &mut AnimationState) {
+        self.with_entry_mut(state, |entry| {
+            entry.listener = None;
+        });
+    }
+
     pub fn set_track_end(&self, state: &mut AnimationState, track_end: f32) {
         self.with_entry_mut(state, |entry| {
             entry.track_end = track_end;
         });
     }
 
-    pub fn set_animation(&self, state: &mut AnimationState, animation: &Animation) {
+    pub fn set_animation(
+        &self,
+        state: &mut AnimationState,
+        animation: Arc<Animation>,
+    ) -> Result<(), Error> {
+        validate_animation_data_id(&animation, &state.data.skeleton_data)?;
         self.with_entry_mut(state, |entry| {
-            entry.animation_identity = animation_identity(animation);
-            entry.animation = animation.clone();
+            entry.animation = animation;
         });
+        state.animations_changed = true;
+        Ok(())
     }
 
     pub fn set_delay(&self, state: &mut AnimationState, delay: f32) {
@@ -585,28 +610,34 @@ impl TrackEntryHandle {
         self.with_entry_mut(state, |entry| {
             entry.additive = additive;
         });
+        state.animations_changed = true;
     }
 
-    pub fn set_mix_duration(&self, state: &mut AnimationState, mix_duration: f32) {
+    pub fn set_mix_duration(
+        &self,
+        state: &mut AnimationState,
+        mix_duration: f32,
+    ) -> Result<(), Error> {
+        validate_mix_duration(mix_duration)?;
         self.with_entry_mut(state, |entry| {
             entry.mix_duration = mix_duration;
         });
+        Ok(())
     }
 
-    /// Sets both the mix duration and delay for this track entry.
-    ///
-    /// Mirrors the official runtimes' `TrackEntry::setMixDuration(float, float)`.
+    /// Mirrors upstream `TrackEntry::setMixDuration(float, float)`.
     pub fn set_mix_duration_with_delay(
         &self,
         state: &mut AnimationState,
         mix_duration: f32,
         delay: f32,
-    ) {
+    ) -> Result<(), Error> {
+        validate_mix_duration(mix_duration)?;
         let previous_track_complete = state
             .entry_for_handle(*self)
             .and_then(|entry| entry.previous)
-            .and_then(|previous| state.entry(previous))
-            .map(|entry| entry.get_track_complete());
+            .and_then(|prev| state.entry(prev))
+            .map(TrackEntry::track_complete);
         let resolved_delay = if delay <= 0.0 {
             previous_track_complete
                 .map(|track_complete| (delay + track_complete - mix_duration).max(0.0))
@@ -614,11 +645,11 @@ impl TrackEntryHandle {
         } else {
             delay
         };
-
         self.with_entry_mut(state, |entry| {
             entry.mix_duration = mix_duration;
             entry.delay = resolved_delay;
         });
+        Ok(())
     }
 
     pub fn set_mix_time(&self, state: &mut AnimationState, mix_time: f32) {
@@ -715,7 +746,26 @@ pub enum AnimationStateEvent {
     Event(Event),
 }
 
-pub trait TrackEntryListener {
+/// Owned event snapshot emitted by [`AnimationState::update_with_events`] and
+/// [`AnimationState::apply_with_events`].
+///
+/// Captures `track_index` and `Arc<Animation>` at dispatch time (before `Dispose` frees the
+/// entry slot) with zero extra heap allocation for the animation name.
+#[derive(Clone, Debug)]
+pub struct AnimationEventRecord {
+    pub track_index: usize,
+    pub animation: Arc<Animation>,
+    pub entry: TrackEntryHandle,
+    pub event: AnimationStateEvent,
+}
+
+impl AnimationEventRecord {
+    pub fn animation_name(&self) -> &str {
+        self.animation.name()
+    }
+}
+
+pub trait TrackEntryListener: Send + Sync {
     fn on_event(
         &mut self,
         state: &mut AnimationState,
@@ -724,13 +774,41 @@ pub trait TrackEntryListener {
     );
 }
 
-pub trait AnimationStateListener {
+impl<F> TrackEntryListener for F
+where
+    F: FnMut(&mut AnimationState, TrackEntryHandle, &AnimationStateEvent) + Send + Sync,
+{
+    fn on_event(
+        &mut self,
+        state: &mut AnimationState,
+        entry: TrackEntryHandle,
+        event: &AnimationStateEvent,
+    ) {
+        self(state, entry, event);
+    }
+}
+
+pub trait AnimationStateListener: Send + Sync {
     fn on_event(
         &mut self,
         state: &mut AnimationState,
         entry: TrackEntryHandle,
         event: &AnimationStateEvent,
     );
+}
+
+impl<F> AnimationStateListener for F
+where
+    F: FnMut(&mut AnimationState, TrackEntryHandle, &AnimationStateEvent) + Send + Sync,
+{
+    fn on_event(
+        &mut self,
+        state: &mut AnimationState,
+        entry: TrackEntryHandle,
+        event: &AnimationStateEvent,
+    ) {
+        self(state, entry, event);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -745,6 +823,7 @@ struct Track {
     queue: VecDeque<EntryId>,
 }
 
+/// Multi-track Spine 4.3 animation mixer (`Send + Sync`, zero steady-state allocations).
 pub struct AnimationState {
     state_id: u64,
     data: AnimationStateData,
@@ -752,6 +831,9 @@ pub struct AnimationState {
     entries: Vec<EntrySlot>,
     free_list: Vec<usize>,
     event_queue: VecDeque<QueuedEvent>,
+    pending_events: VecDeque<QueuedEvent>,
+    events_scratch: Vec<Event>,
+    chain_scratch: Vec<EntryId>,
     time_scale: f32,
     listener: Option<Box<dyn AnimationStateListener>>,
     pub(crate) drain_disabled: bool,
@@ -769,7 +851,10 @@ impl AnimationState {
             tracks: Vec::new(),
             entries: Vec::new(),
             free_list: Vec::new(),
-            event_queue: VecDeque::new(),
+            event_queue: VecDeque::with_capacity(8),
+            pending_events: VecDeque::with_capacity(8),
+            events_scratch: Vec::new(),
+            chain_scratch: Vec::new(),
             time_scale: 1.0,
             listener: None,
             drain_disabled: false,
@@ -784,12 +869,14 @@ impl AnimationState {
         self.listener = Some(Box::new(listener));
     }
 
-    /// Disables draining the event queue until `enable_queue()` is called.
+    pub fn clear_listener(&mut self) {
+        self.listener = None;
+    }
+
     pub fn disable_queue(&mut self) {
         self.drain_disabled = true;
     }
 
-    /// Re-enables draining the event queue.
     pub fn enable_queue(&mut self) {
         self.drain_disabled = false;
     }
@@ -798,7 +885,7 @@ impl AnimationState {
         self.manual_track_entry_disposal = manual;
     }
 
-    pub fn get_manual_track_entry_disposal(&self) -> bool {
+    pub fn manual_track_entry_disposal(&self) -> bool {
         self.manual_track_entry_disposal
     }
 
@@ -808,7 +895,7 @@ impl AnimationState {
         }
     }
 
-    pub fn get_time_scale(&self) -> f32 {
+    pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
@@ -816,15 +903,30 @@ impl AnimationState {
         self.time_scale = time_scale;
     }
 
-    pub fn get_data(&mut self) -> &mut AnimationStateData {
+    pub fn data(&self) -> &AnimationStateData {
+        &self.data
+    }
+
+    pub fn data_mut(&mut self) -> &mut AnimationStateData {
         &mut self.data
     }
 
-    pub fn get_tracks(&self) -> Vec<Option<TrackEntryHandle>> {
-        self.tracks
-            .iter()
-            .map(|track| track.current.map(|id| self.handle(id)))
-            .collect()
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    pub fn track(&self, track_index: usize) -> Option<TrackEntryHandle> {
+        let id = self.tracks.get(track_index)?.current?;
+        self.entry(id)?;
+        Some(self.handle(id))
+    }
+
+    pub fn tracks(&self) -> impl ExactSizeIterator<Item = Option<TrackEntryHandle>> + '_ {
+        self.tracks.iter().map(|t| {
+            t.current
+                .filter(|&id| self.entry(id).is_some())
+                .map(|id| self.handle(id))
+        })
     }
 
     fn handle(&self, id: EntryId) -> TrackEntryHandle {
@@ -841,25 +943,35 @@ impl AnimationState {
         self.entry(handle.id)
     }
 
-    fn compute_mix_from(&mut self, track_id: EntryId, kind: TimelineKind, ids: &[u64]) -> MixFrom {
+    fn mix_duration_from_last(&self, last: Option<EntryId>, animation_name: &str) -> f32 {
+        last.and_then(|last_id| {
+            self.entry(last_id).map(|last_ref| {
+                self.data
+                    .mix_by_name(last_ref.animation.name(), animation_name)
+            })
+        })
+        .unwrap_or(0.0)
+    }
+
+    fn compute_mix_from(&mut self, track_id: EntryId, timeline: &Timeline, ids: &[u64]) -> MixFrom {
         let mut mix_from = MixFrom::Setup;
-        for (i, id) in ids.iter().copied().enumerate() {
+        for (i, &id) in ids.iter().enumerate() {
             match self.property_ids.get(&id).copied() {
                 None => {
                     self.property_ids.insert(id, track_id);
                 }
                 Some(owner) if owner == track_id => mix_from = MixFrom::First,
                 Some(_) => {
-                    for id in ids.iter().skip(i + 1).copied() {
-                        self.property_ids.entry(id).or_insert(track_id);
+                    for &rest_id in ids.iter().skip(i + 1) {
+                        self.property_ids.entry(rest_id).or_insert(track_id);
                     }
                     return MixFrom::Current;
                 }
             }
         }
 
-        if matches!(kind, TimelineKind::DrawOrderFolder(_)) {
-            let draw_order_id = crate::model::draw_order_property_id();
+        if matches!(timeline, Timeline::DrawOrderFolder(_)) {
+            let draw_order_id = crate::draw_order_property_id();
             if let Some(owner) = self.property_ids.get(&draw_order_id).copied() {
                 return if owner == track_id {
                     MixFrom::First
@@ -875,104 +987,99 @@ impl AnimationState {
     fn animations_changed(&mut self) {
         self.animations_changed = false;
 
-        let current_ids = self
-            .tracks
-            .iter()
-            .filter_map(|t| t.current)
-            .collect::<Vec<_>>();
-        for track_id in current_ids {
+        let tracks_len = self.tracks.len();
+        for track_idx in 0..tracks_len {
+            let Some(track_id) = self.tracks[track_idx].current else {
+                continue;
+            };
+            // Upstream #3184 (1ad4e94bc): skip entries with delay > 0!
+            if self.entry(track_id).is_none_or(|e| e.delay > 0.0) {
+                continue;
+            }
+
             let mut entry_id = track_id;
             while let Some(from) = self.entry(entry_id).and_then(|e| e.mixing_from) {
                 entry_id = from;
             }
 
-            let mut chain = Vec::new();
+            self.chain_scratch.clear();
             let mut cur = Some(entry_id);
             while let Some(id) = cur {
-                chain.push(id);
+                self.chain_scratch.push(id);
                 cur = self.entry(id).and_then(|e| e.mixing_to);
             }
 
-            for id in chain {
+            let chain = std::mem::take(&mut self.chain_scratch);
+            for &id in &chain {
                 self.compute_hold(id, track_id);
             }
+            self.chain_scratch = chain;
         }
 
         self.property_ids.clear();
     }
 
     fn compute_hold(&mut self, entry_id: EntryId, track_id: EntryId) {
-        let (animation, to_id, entry_additive, keep_hold, previous_timeline_mode) =
-            match self.entry(entry_id) {
+        let (animation, to_id, entry_additive, mut timeline_mode, mut timeline_hold_mix) =
+            match self.entry_mut(entry_id) {
                 Some(entry) => (
-                    entry.animation.clone(),
+                    Arc::clone(&entry.animation),
                     entry.mixing_to,
                     entry.additive,
-                    entry.keep_hold,
-                    entry.timeline_mode.clone(),
+                    std::mem::take(&mut entry.timeline_mode),
+                    std::mem::take(&mut entry.timeline_hold_mix),
                 ),
                 None => return,
             };
-        let kinds = animation.timeline_order().to_vec();
-        let mut timeline_mode = vec![
+
+        let timelines = animation.timelines();
+        let count = timelines.len();
+        timeline_mode.clear();
+        timeline_mode.resize(
+            count,
             TimelineApplyMode {
                 from: MixFrom::Setup,
                 hold: false,
-            };
-            kinds.len()
-        ];
-        let mut timeline_hold_mix = vec![None; kinds.len()];
+            },
+        );
+        timeline_hold_mix.clear();
+        timeline_hold_mix.resize(count, None);
 
-        for (i, kind) in kinds.iter().copied().enumerate() {
-            let ids = animation.timeline_property_ids(kind);
-            let mix_from = self.compute_mix_from(track_id, kind, &ids);
+        for (i, timeline) in timelines.iter().enumerate() {
+            let prop_ids = timeline.property_ids();
+            let ids = prop_ids.as_slice();
+            let mix_from = self.compute_mix_from(track_id, timeline, ids);
             timeline_mode[i].from = mix_from;
 
-            let timeline_additive = animation.timeline_kind_additive(kind);
+            let timeline_additive = timeline.is_additive_supported();
             if entry_additive && timeline_additive {
                 continue;
             }
 
+            // Upstream #3184 (1ad4e94bc): Hold if next entry overwrites this property, and record
+            // the first subsequent entry that does not overwrite it (even if mix_duration == 0).
             if let Some(to_id) = to_id
-                && !animation.timeline_kind_instant(kind)
+                && !timeline.is_instant()
             {
-                let to_holds_property = match self.entry(to_id) {
-                    Some(to) => {
-                        !(to.additive && timeline_additive) && to.animation.has_timeline(&ids)
-                    }
-                    None => false,
-                };
-
-                if to_holds_property {
+                let to_overwrites = self.entry(to_id).is_some_and(|to| {
+                    !(to.additive && timeline_additive) && to.animation.has_timeline(ids)
+                });
+                if to_overwrites {
+                    timeline_mode[i].hold = true;
                     let mut next = self.entry(to_id).and_then(|e| e.mixing_to);
-                    let mut hold_mix = None;
                     while let Some(next_id) = next {
                         let Some(next_entry) = self.entry(next_id) else {
                             break;
                         };
-
-                        if next_entry.additive && timeline_additive
-                            || !next_entry.animation.has_timeline(&ids)
+                        if (next_entry.additive && timeline_additive)
+                            || !next_entry.animation.has_timeline(ids)
                         {
-                            if next_entry.mix_duration > 0.0 {
-                                hold_mix = Some(next_id);
-                            }
+                            timeline_hold_mix[i] = Some(next_id);
                             break;
                         }
-
                         next = next_entry.mixing_to;
                     }
-
-                    timeline_mode[i].hold = true;
-                    timeline_hold_mix[i] = hold_mix;
                 }
-            }
-
-            if keep_hold {
-                timeline_mode[i].hold = previous_timeline_mode
-                    .get(i)
-                    .map(|mode| mode.hold)
-                    .unwrap_or(false);
             }
         }
 
@@ -982,159 +1089,86 @@ impl AnimationState {
         }
     }
 
-    pub fn get_track(&self, track_index: usize) -> Option<TrackEntryHandle> {
-        let id = self.tracks.get(track_index)?.current?;
-        self.entry(id)?;
-        Some(self.handle(id))
-    }
-
-    fn resolve_animation_name(&self, animation_name: impl AsRef<str>) -> (u64, Animation) {
-        let animation_name = animation_name.as_ref();
-        let animation = self
-            .data
-            .skeleton_data
-            .as_ref()
-            .find_animation(animation_name)
-            .unwrap_or_else(|| panic!("unknown animation: {}", animation_name));
-        (animation_identity(animation), animation.clone())
-    }
-
     pub fn set_animation(
         &mut self,
         track_index: usize,
         animation: impl AnimationInput,
         looped: bool,
-    ) -> TrackEntryHandle {
-        let (animation_id, animation) = animation.into_animation(self);
-        self.set_animation_internal(track_index, animation_id, animation, looped)
+    ) -> Result<TrackEntryHandle, Error> {
+        let animation = animation.resolve_animation(self)?;
+        Ok(self.set_animation_internal(track_index, animation, looped))
     }
 
     pub fn set_empty_animation(
         &mut self,
         track_index: usize,
         mix_duration: f32,
-    ) -> TrackEntryHandle {
-        let entry =
-            self.set_animation_internal(track_index, EMPTY_ANIMATION_ID, empty_animation(), false);
-        entry.set_mix_duration(self, mix_duration);
-        entry.set_track_end(self, mix_duration);
-        entry
+    ) -> Result<TrackEntryHandle, Error> {
+        validate_mix_duration(mix_duration)?;
+        let handle = self.set_animation_internal(track_index, empty_animation(), false);
+        if let Some(entry) = self.entry_mut(handle.id) {
+            entry.mix_duration = mix_duration;
+            entry.track_end = mix_duration;
+        }
+        Ok(handle)
     }
 
-    pub fn set_empty_animations(&mut self, mix_duration: f32) {
-        let current_track_indices = self
-            .tracks
-            .iter()
-            .enumerate()
-            .filter_map(|(track_index, track)| track.current.map(|_| track_index))
-            .collect::<Vec<_>>();
-        if current_track_indices.is_empty() {
-            return;
-        }
-
+    pub fn set_empty_animations(&mut self, mix_duration: f32) -> Result<(), Error> {
+        validate_mix_duration(mix_duration)?;
         let old_drain_disabled = self.drain_disabled;
         self.drain_disabled = true;
-        for track_index in current_track_indices {
-            self.set_empty_animation(track_index, mix_duration);
+        for track_index in 0..self.tracks.len() {
+            if self.tracks[track_index].current.is_some() {
+                let handle = self.set_animation_internal(track_index, empty_animation(), false);
+                if let Some(entry) = self.entry_mut(handle.id) {
+                    entry.mix_duration = mix_duration;
+                    entry.track_end = mix_duration;
+                }
+            }
         }
         self.drain_disabled = old_drain_disabled;
-        self.drain_event_queue();
+        self.drain_event_queue(None);
+        Ok(())
     }
 
     fn set_animation_internal(
         &mut self,
         track_index: usize,
-        entry_animation_id: u64,
-        animation: Animation,
+        animation: Arc<Animation>,
         looped: bool,
     ) -> TrackEntryHandle {
         self.ensure_track(track_index);
 
-        let (old_current, queued_entries) = {
-            let track = &mut self.tracks[track_index];
-            let old_current = track.current.take();
-            let queued_entries = track.queue.drain(..).collect::<Vec<_>>();
-            (old_current, queued_entries)
-        };
-        if let Some(old_current) = old_current
-            && let Some(entry) = self.entry_mut(old_current)
-        {
-            entry.next = None;
-        }
-        let entry_id = self.alloc_entry(TrackEntry::new(
-            track_index,
-            entry_animation_id,
-            &animation,
-            looped,
-        ));
+        let mut interrupt = true;
+        let current = self.tracks[track_index].current;
+        let mut from_for_mix = current;
 
-        let mut previous_for_mix = old_current;
-        let mut interrupt_previous = true;
-        let mut dispose_old_immediately = false;
-        if let Some(old) = old_current {
-            let old_is_unapplied = self
-                .entry(old)
-                .is_some_and(|entry| entry.next_track_last_time == -1.0);
-            let old_is_same_animation = self
-                .entry(old)
-                .is_some_and(|entry| entry.animation_identity == entry_animation_id);
-
-            // Match spine-cpp:
-            // - Only skip mixing from an unapplied entry when setting the same animation again.
-            // - Otherwise, an entry is mixed from even if it was never applied yet.
-            if old_is_unapplied && old_is_same_animation {
-                dispose_old_immediately = true;
-                previous_for_mix = self.entry(old).and_then(|entry| entry.mixing_from);
-                interrupt_previous = false;
-            }
-        }
-
-        if let Some(previous) = previous_for_mix {
-            let previous_name = self
-                .entry(previous)
-                .map(|entry| entry.animation.name.as_str())
-                .unwrap_or(EMPTY_ANIMATION_NAME);
-            let mix_duration = self
-                .data
-                .mix_duration(previous_name, animation.name.as_str());
-
-            if let Some(entry_ref) = self.entry_mut(entry_id) {
-                entry_ref.mix_duration = mix_duration;
-                entry_ref.mixing_from = Some(previous);
-                entry_ref.mix_time = 0.0;
-            }
-
-            // Match spine-cpp: reset rotation mixing state when an entry becomes `mixingFrom`.
-            if let Some(prev) = self.entry_mut(previous) {
-                prev.mixing_to = Some(entry_id);
-                prev.rotation_state.clear();
-            }
-        }
-        self.tracks[track_index].current = Some(entry_id);
-
-        if dispose_old_immediately {
-            if let Some(old) = old_current {
-                push_event(&mut self.event_queue, old, AnimationStateEvent::Interrupt);
-                push_event(&mut self.event_queue, old, AnimationStateEvent::End);
+        if let Some(old_id) = current {
+            let same_unapplied = self.entry(old_id).is_some_and(|e| {
+                e.next_track_last_time == -1.0 && Arc::ptr_eq(&e.animation, &animation)
+            });
+            if same_unapplied {
+                // Match spine-cpp: do not mix from an unapplied entry with the same animation.
+                let prev_from = self.entry(old_id).and_then(|e| e.mixing_from);
+                self.tracks[track_index].current = prev_from;
+                push_event(
+                    &mut self.event_queue,
+                    old_id,
+                    AnimationStateEvent::Interrupt,
+                );
+                push_event(&mut self.event_queue, old_id, AnimationStateEvent::End);
                 self.animations_changed = true;
-            }
-            for queued in queued_entries {
-                push_event(&mut self.event_queue, queued, AnimationStateEvent::Dispose);
-            }
-        } else {
-            for queued in queued_entries {
-                push_event(&mut self.event_queue, queued, AnimationStateEvent::Dispose);
-            }
-            if let Some(old) = old_current
-                && interrupt_previous
-            {
-                push_event(&mut self.event_queue, old, AnimationStateEvent::Interrupt);
+                self.clear_next_for_track(track_index, old_id);
+                from_for_mix = prev_from;
+                interrupt = false;
+            } else {
+                self.clear_next_for_track(track_index, old_id);
             }
         }
-        push_event(&mut self.event_queue, entry_id, AnimationStateEvent::Start);
-        self.animations_changed = true;
-        self.drain_event_queue();
 
+        let entry_id = self.new_track_entry(track_index, animation, looped, from_for_mix);
+        self.set_track(track_index, entry_id, interrupt);
+        self.drain_event_queue(None);
         self.handle(entry_id)
     }
 
@@ -1144,55 +1178,9 @@ impl AnimationState {
         animation: impl AnimationInput,
         looped: bool,
         delay: f32,
-    ) -> TrackEntryHandle {
-        let (animation_id, animation) = animation.into_animation(self);
-        self.add_animation_internal(track_index, animation_id, animation, looped, delay)
-    }
-
-    fn add_animation_internal(
-        &mut self,
-        track_index: usize,
-        animation_id: u64,
-        animation: Animation,
-        looped: bool,
-        delay: f32,
-    ) -> TrackEntryHandle {
-        self.ensure_track(track_index);
-        let last = {
-            let track = &self.tracks[track_index];
-            track.queue.back().copied().or(track.current)
-        };
-
-        let entry_id = self.alloc_entry(TrackEntry::new(
-            track_index,
-            animation_id,
-            &animation,
-            looped,
-        ));
-
-        if let Some(entry_ref) = self.entry_mut(entry_id) {
-            entry_ref.previous = last;
-        }
-        if let Some(last) = last
-            && let Some(last_entry) = self.entry_mut(last)
-        {
-            last_entry.next = Some(entry_id);
-        }
-        let mix_duration = self.mix_duration_from_last(last, animation.name.as_str());
-        let entry = self.handle(entry_id);
-
-        let track_empty = self.tracks[track_index].current.is_none();
-        if track_empty {
-            self.tracks[track_index].current = Some(entry_id);
-            push_event(&mut self.event_queue, entry_id, AnimationStateEvent::Start);
-            self.animations_changed = true;
-            self.drain_event_queue();
-            entry.set_mix_duration_with_delay(self, mix_duration, delay);
-        } else {
-            entry.set_mix_duration_with_delay(self, mix_duration, delay);
-            self.tracks[track_index].queue.push_back(entry_id);
-        }
-        self.handle(entry_id)
+    ) -> Result<TrackEntryHandle, Error> {
+        let animation = animation.resolve_animation(self)?;
+        Ok(self.add_animation_internal(track_index, animation, looped, delay))
     }
 
     pub fn add_empty_animation(
@@ -1200,6 +1188,25 @@ impl AnimationState {
         track_index: usize,
         mix_duration: f32,
         delay: f32,
+    ) -> Result<TrackEntryHandle, Error> {
+        validate_mix_duration(mix_duration)?;
+        let handle = self.add_animation_internal(track_index, empty_animation(), false, delay);
+        if let Some(entry) = self.entry_mut(handle.id) {
+            if delay <= 0.0 {
+                entry.delay = (entry.delay + entry.mix_duration - mix_duration).max(0.0);
+            }
+            entry.mix_duration = mix_duration;
+            entry.track_end = mix_duration;
+        }
+        Ok(handle)
+    }
+
+    fn add_animation_internal(
+        &mut self,
+        track_index: usize,
+        animation: Arc<Animation>,
+        looped: bool,
+        mut delay: f32,
     ) -> TrackEntryHandle {
         self.ensure_track(track_index);
         let last = {
@@ -1207,56 +1214,115 @@ impl AnimationState {
             track.queue.back().copied().or(track.current)
         };
 
-        let animation = empty_animation();
-        let entry_id = self.alloc_entry(TrackEntry::new(
-            track_index,
-            EMPTY_ANIMATION_ID,
-            &animation,
-            false,
-        ));
+        let entry_id = self.new_track_entry(track_index, animation, looped, last);
 
-        if let Some(entry_ref) = self.entry_mut(entry_id) {
-            entry_ref.previous = last;
-        }
-        if let Some(last) = last
-            && let Some(last_entry) = self.entry_mut(last)
-        {
-            last_entry.next = Some(entry_id);
-        }
-        let mix_duration_to_empty = self.mix_duration_from_last(last, EMPTY_ANIMATION_NAME);
-        let entry = self.handle(entry_id);
-
-        // Match upstream runtimes: if delay <= 0, reduce the delay by the difference between the
-        // previous->empty mix duration and the requested empty mix duration so the empty mix ends
-        // at the same time the previous entry ends.
-        let track_empty = self.tracks[track_index].current.is_none();
-
-        if track_empty {
-            self.tracks[track_index].current = Some(entry_id);
-            push_event(&mut self.event_queue, entry_id, AnimationStateEvent::Start);
-            self.animations_changed = true;
-            self.drain_event_queue();
-            entry.set_mix_duration_with_delay(self, mix_duration_to_empty, delay);
-        } else {
-            entry.set_mix_duration_with_delay(self, mix_duration_to_empty, delay);
+        if let Some(last_id) = last {
+            if let Some(last_entry) = self.entry_mut(last_id) {
+                last_entry.next = Some(entry_id);
+            }
+            let last_complete = self
+                .entry(last_id)
+                .map(TrackEntry::track_complete)
+                .unwrap_or(0.0);
+            let mix_duration = self.entry(entry_id).map(|e| e.mix_duration).unwrap_or(0.0);
+            if delay <= 0.0 {
+                delay = (delay + last_complete - mix_duration).max(0.0);
+            }
+            if let Some(entry) = self.entry_mut(entry_id) {
+                entry.previous = Some(last_id);
+                entry.delay = delay;
+            }
             self.tracks[track_index].queue.push_back(entry_id);
+        } else {
+            self.set_track(track_index, entry_id, true);
+            self.drain_event_queue(None);
+            if delay < 0.0 {
+                delay = 0.0;
+            }
+            if let Some(entry) = self.entry_mut(entry_id) {
+                entry.delay = delay;
+            }
         }
-        if delay <= 0.0
-            && let Some(entry_ref) = self.entry_mut(entry_id)
-        {
-            entry_ref.delay = (entry_ref.delay + entry_ref.mix_duration - mix_duration).max(0.0);
-        }
-        if let Some(entry_ref) = self.entry_mut(entry_id) {
-            entry_ref.mix_duration = mix_duration;
-            entry_ref.track_end = mix_duration;
-        }
+
         self.handle(entry_id)
     }
 
-    pub fn update(&mut self, delta: f32) {
-        let delta = delta * self.time_scale;
+    fn new_track_entry(
+        &mut self,
+        track_index: usize,
+        animation: Arc<Animation>,
+        looped: bool,
+        last: Option<EntryId>,
+    ) -> EntryId {
+        let mix_duration = self.mix_duration_from_last(last, animation.name());
+        let mut entry = TrackEntry::new(track_index, animation, looped);
+        entry.mix_duration = mix_duration;
+        self.alloc_entry(entry)
+    }
 
-        let mut pending = VecDeque::new();
+    fn set_track(&mut self, index: usize, current_id: EntryId, interrupt: bool) {
+        self.ensure_track(index);
+        let from = self.tracks[index].current;
+        self.tracks[index].current = Some(current_id);
+        if let Some(current) = self.entry_mut(current_id) {
+            current.previous = None;
+        }
+
+        if let Some(from_id) = from {
+            if let Some(f) = self.entry_mut(from_id) {
+                f.next = None;
+                f.mixing_to = Some(current_id);
+                f.rotation_state.clear();
+                // Upstream #3184 (1ad4e94bc): reset mixed_out in case entry was applied past track_end.
+                f.mixed_out = false;
+            }
+            if interrupt {
+                push_event(
+                    &mut self.event_queue,
+                    from_id,
+                    AnimationStateEvent::Interrupt,
+                );
+            }
+            if let Some(current) = self.entry_mut(current_id) {
+                current.mixing_from = Some(from_id);
+                current.mix_time = 0.0;
+            }
+        }
+
+        push_event(
+            &mut self.event_queue,
+            current_id,
+            AnimationStateEvent::Start,
+        );
+        self.animations_changed = true;
+    }
+
+    fn clear_next_for_track(&mut self, track_index: usize, entry_id: EntryId) {
+        if let Some(e) = self.entry_mut(entry_id) {
+            e.next = None;
+        }
+        while let Some(queued) = self.tracks[track_index].queue.pop_front() {
+            if let Some(q) = self.entry_mut(queued) {
+                q.previous = None;
+                q.next = None;
+            }
+            push_event(&mut self.event_queue, queued, AnimationStateEvent::Dispose);
+        }
+    }
+
+    pub fn update(&mut self, delta: f32) {
+        self.update_inner(delta, None);
+    }
+
+    /// Advances tracks by `delta` and appends owned [`AnimationEventRecord`] snapshots for every
+    /// lifecycle event dispatched during the update.
+    pub fn update_with_events(&mut self, delta: f32, out_events: &mut Vec<AnimationEventRecord>) {
+        self.update_inner(delta, Some(out_events));
+    }
+
+    fn update_inner(&mut self, delta: f32, out_events: Option<&mut Vec<AnimationEventRecord>>) {
+        let delta = delta * self.time_scale;
+        self.pending_events.clear();
 
         let tracks_len = self.tracks.len();
         for track_index in 0..tracks_len {
@@ -1264,7 +1330,7 @@ impl AnimationState {
                 continue;
             };
 
-            let (current_delta, track_last, mixing_from, track_end) = {
+            let (current_delta, track_last, mixing_from, track_end, mixed_out) = {
                 let Some(current) = self.entry_mut(current_id) else {
                     self.tracks[track_index].current = None;
                     continue;
@@ -1274,6 +1340,7 @@ impl AnimationState {
                 current.track_last_time = current.next_track_last_time;
 
                 let mut current_delta = delta * current.time_scale;
+                let mut delay_expired = false;
                 if current.delay > 0.0 {
                     current.delay -= current_delta;
                     if current.delay > 0.0 {
@@ -1281,18 +1348,25 @@ impl AnimationState {
                     }
                     current_delta = -current.delay;
                     current.delay = 0.0;
+                    delay_expired = true;
                 }
 
-                (
+                let snapshot = (
                     current_delta,
                     current.track_last_time,
                     current.mixing_from,
                     current.track_end,
-                )
+                    current.mixed_out,
+                );
+                if delay_expired {
+                    // Upstream #3184 (1ad4e94bc): recompute hold once delayed track activates.
+                    self.animations_changed = true;
+                }
+                snapshot
             };
 
             if let Some(next_id) = self.tracks[track_index].queue.front().copied() {
-                let next_delay = self.entry(next_id).map(|next| next.delay).unwrap_or(0.0);
+                let next_delay = self.entry(next_id).map(|n| n.delay).unwrap_or(0.0);
                 let next_time = track_last - next_delay;
                 if next_time >= 0.0 {
                     let old_time_scale =
@@ -1308,7 +1382,6 @@ impl AnimationState {
                     if let Some(next) = self.entry_mut(next_id) {
                         next.delay = 0.0;
                         next.previous = None;
-                        // Preserve leftover time when switching (Spine C# Update semantics).
                         if old_time_scale != 0.0 {
                             next.track_time +=
                                 (next_time / old_time_scale + delta) * next.time_scale;
@@ -1320,9 +1393,9 @@ impl AnimationState {
                         current.next = None;
                         current.mixing_to = Some(next_id);
                         current.rotation_state.clear();
+                        current.mixed_out = false;
                     }
 
-                    // Match C# behavior: increment mixTime along the mixing chain.
                     let mut mix_id = Some(next_id);
                     while let Some(id) = mix_id {
                         let Some(from_id) = self.entry(id).and_then(|e| e.mixing_from) else {
@@ -1334,320 +1407,347 @@ impl AnimationState {
                         mix_id = Some(from_id);
                     }
 
-                    push_event(&mut pending, current_id, AnimationStateEvent::Interrupt);
-                    push_event(&mut pending, next_id, AnimationStateEvent::Start);
+                    push_event(
+                        &mut self.pending_events,
+                        current_id,
+                        AnimationStateEvent::Interrupt,
+                    );
+                    push_event(
+                        &mut self.pending_events,
+                        next_id,
+                        AnimationStateEvent::Start,
+                    );
                     self.animations_changed = true;
                     self.tracks[track_index].current = Some(next_id);
                     continue;
                 }
-            } else if mixing_from.is_none() && track_last >= track_end {
-                push_event(&mut pending, current_id, AnimationStateEvent::End);
-                self.animations_changed = true;
+            } else if track_last >= track_end && mixed_out {
+                // Upstream #3184 (1ad4e94bc): clear track only after entry was applied mixed out.
                 self.tracks[track_index].current = None;
+                push_event(
+                    &mut self.pending_events,
+                    current_id,
+                    AnimationStateEvent::End,
+                );
+                self.animations_changed = true;
                 continue;
             }
 
-            if mixing_from.is_some() && self.update_mixing_from(current_id, delta, &mut pending) {
-                let mut from = self.entry_mut(current_id).and_then(|entry| {
-                    let from = entry.mixing_from;
-                    entry.mixing_from = None;
-                    from
+            if mixing_from.is_some() && self.update_mixing_from(current_id, delta) {
+                let mut from = self.entry_mut(current_id).and_then(|e| {
+                    let f = e.mixing_from;
+                    e.mixing_from = None;
+                    f
                 });
                 if let Some(from_id) = from
-                    && let Some(entry) = self.entry_mut(from_id)
+                    && let Some(e) = self.entry_mut(from_id)
                 {
-                    entry.mixing_to = None;
+                    e.mixing_to = None;
                 }
                 while let Some(from_id) = from {
-                    from = self.entry(from_id).and_then(|entry| entry.mixing_from);
-                    push_event(&mut pending, from_id, AnimationStateEvent::End);
+                    from = self.entry_mut(from_id).and_then(|e| {
+                        let f = e.mixing_from;
+                        e.mixing_from = None;
+                        e.mixing_to = None;
+                        f
+                    });
+                    push_event(&mut self.pending_events, from_id, AnimationStateEvent::End);
+                    self.animations_changed = true;
                 }
             }
+
             if let Some(current) = self.entry_mut(current_id) {
                 current.track_time += current_delta;
             }
         }
 
-        self.event_queue.append(&mut pending);
-        self.drain_event_queue();
+        self.event_queue.append(&mut self.pending_events);
+        self.drain_event_queue(out_events);
     }
 
     pub fn apply(&mut self, skeleton: &mut Skeleton) -> bool {
+        self.try_apply_inner(skeleton, None).unwrap_or(false)
+    }
+
+    pub fn apply_with_events(
+        &mut self,
+        skeleton: &mut Skeleton,
+        out_events: &mut Vec<AnimationEventRecord>,
+    ) -> bool {
+        self.try_apply_inner(skeleton, Some(out_events))
+            .unwrap_or(false)
+    }
+
+    pub fn try_apply(&mut self, skeleton: &mut Skeleton) -> Result<bool, Error> {
+        self.try_apply_inner(skeleton, None)
+    }
+
+    pub fn try_apply_with_events(
+        &mut self,
+        skeleton: &mut Skeleton,
+        out_events: &mut Vec<AnimationEventRecord>,
+    ) -> Result<bool, Error> {
+        self.try_apply_inner(skeleton, Some(out_events))
+    }
+
+    fn try_apply_inner(
+        &mut self,
+        skeleton: &mut Skeleton,
+        out_events: Option<&mut Vec<AnimationEventRecord>>,
+    ) -> Result<bool, Error> {
+        if skeleton.data.id() != self.data.skeleton_data.id() {
+            return Err(Error::SkeletonDataMismatch {
+                context: "AnimationState::apply",
+            });
+        }
+
         if self.animations_changed {
             self.animations_changed();
         }
 
         let mut applied = false;
-        let mut pending = VecDeque::new();
+        self.pending_events.clear();
 
-        let current_ids = self
-            .tracks
-            .iter()
-            .filter_map(|track| track.current)
-            .collect::<Vec<_>>();
-        for current_id in current_ids {
-            let (track_index, delay) = match self.entry(current_id) {
-                Some(entry) => (entry.track_index, entry.delay),
-                None => continue,
+        let tracks_len = self.tracks.len();
+        for track_index in 0..tracks_len {
+            let Some(current_id) = self.tracks[track_index].current else {
+                continue;
             };
-            if delay > 0.0 {
+            if self.entry(current_id).is_none_or(|e| e.delay > 0.0) {
                 continue;
             }
             applied = true;
 
-            let blend = if track_index == 0 {
-                MixBlend::First
+            let mut alpha = self.entry(current_id).map(|e| e.alpha).unwrap_or(1.0);
+            let mut mix_out = false;
+            if self.entry(current_id).and_then(|e| e.mixing_from).is_some() {
+                alpha *= self.apply_mixing_from(current_id, skeleton);
             } else {
-                MixBlend::Replace
+                let queued_empty = self.tracks[track_index].queue.is_empty();
+                let reached_end = self
+                    .entry(current_id)
+                    .is_some_and(|e| e.track_time >= e.track_end);
+                if queued_empty && reached_end {
+                    alpha = 0.0;
+                    mix_out = true;
+                }
+            }
+            if let Some(current) = self.entry_mut(current_id) {
+                current.mixed_out = mix_out;
+            }
+
+            let (animation, animation_last, animation_time, reverse) = match self.entry(current_id)
+            {
+                Some(e) => (
+                    Arc::clone(&e.animation),
+                    e.animation_last_time,
+                    e.animation_time(),
+                    e.reverse,
+                ),
+                None => continue,
             };
 
-            let mut alpha = self.entry(current_id).map(|e| e.alpha).unwrap_or(1.0);
-
-            if self.entry(current_id).and_then(|e| e.mixing_from).is_some() {
-                alpha *= self.apply_mixing_from_pose(current_id, skeleton, blend, &mut pending);
+            let apply_time = if reverse {
+                animation.duration() - animation_time
             } else {
-                let track_end_reached = {
-                    let track = &self.tracks[track_index];
-                    let queued_empty = track.queue.is_empty();
-                    let reached = self
-                        .entry(current_id)
-                        .is_some_and(|e| e.track_time >= e.track_end);
-                    queued_empty && reached
+                animation_time
+            };
+
+            self.events_scratch.clear();
+            let timelines = animation.timelines();
+
+            if track_index == 0 && alpha == 1.0 {
+                let unkeyed_state = self.unkeyed_state;
+                let events_out = if reverse {
+                    None
+                } else {
+                    Some(&mut self.events_scratch)
                 };
-                if track_end_reached {
-                    alpha = 0.0;
+                let mut events_opt = events_out;
+                for timeline in timelines {
+                    if let Timeline::SlotAttachment(att) = timeline {
+                        apply_attachment_state_timeline(
+                            att,
+                            skeleton,
+                            apply_time,
+                            MixFrom::Setup,
+                            true,
+                            unkeyed_state,
+                        );
+                    } else {
+                        apply_timeline(
+                            timeline,
+                            skeleton,
+                            animation_last,
+                            apply_time,
+                            events_opt.as_deref_mut(),
+                            alpha,
+                            MixFrom::Setup,
+                            false,
+                            false,
+                            false,
+                        );
+                    }
+                }
+            } else {
+                // Ensure timeline_mode matches timelines count if mutated manually.
+                let needs_recompute = self
+                    .entry(current_id)
+                    .is_some_and(|e| e.timeline_mode.len() != timelines.len());
+                if needs_recompute {
+                    self.animations_changed = true;
+                    self.animations_changed();
+                }
+
+                let unkeyed_state = self.unkeyed_state;
+                let events_scratch = &mut self.events_scratch;
+                let Some(entry) = self.entries.get_mut(current_id.index).and_then(|s| {
+                    if s.generation == current_id.generation {
+                        s.entry.as_mut()
+                    } else {
+                        None
+                    }
+                }) else {
+                    continue;
+                };
+
+                let retain_attachments = !mix_out && alpha >= entry.alpha_attachment_threshold;
+                let add = entry.additive;
+                let shortest_rotation = add || entry.shortest_rotation;
+                let expected_rot = timelines.len() << 1;
+                let first_frame = !shortest_rotation && entry.rotation_state.len() != expected_rot;
+                if first_frame {
+                    entry.rotation_state.resize(expected_rot, 0.0);
+                }
+
+                let mut events_opt = if reverse { None } else { Some(events_scratch) };
+                for (i, timeline) in timelines.iter().enumerate() {
+                    let mix_from = entry
+                        .timeline_mode
+                        .get(i)
+                        .map(|m| m.from)
+                        .unwrap_or(MixFrom::First);
+
+                    if !shortest_rotation
+                        && let Timeline::Bone(BoneTimeline::Rotate(rot)) = timeline
+                    {
+                        apply_rotate_mixed(
+                            rot,
+                            skeleton,
+                            apply_time,
+                            alpha,
+                            mix_from,
+                            &mut entry.rotation_state,
+                            i,
+                            first_frame,
+                        );
+                    } else if let Timeline::SlotAttachment(att) = timeline {
+                        apply_attachment_state_timeline(
+                            att,
+                            skeleton,
+                            apply_time,
+                            mix_from,
+                            retain_attachments,
+                            unkeyed_state,
+                        );
+                    } else {
+                        apply_timeline(
+                            timeline,
+                            skeleton,
+                            animation_last,
+                            apply_time,
+                            events_opt.as_deref_mut(),
+                            alpha,
+                            mix_from,
+                            add,
+                            mix_out,
+                            false,
+                        );
+                    }
                 }
             }
 
-            let (animation, time, alpha_attachment_threshold, reverse) =
-                match self.entry(current_id) {
-                    Some(e) => (
-                        e.animation.clone(),
-                        e.get_animation_time(),
-                        e.alpha_attachment_threshold,
-                        e.reverse,
-                    ),
-                    None => continue,
-                };
-
-            let apply_time = if reverse {
-                animation.duration - time
-            } else {
-                time
-            };
-
-            let mut attachments = alpha >= alpha_attachment_threshold;
-            if track_index == 0 && alpha == 1.0 {
-                attachments = true;
+            if reverse {
+                self.collect_reverse_events(&animation, animation_last, animation_time);
             }
-
-            self.apply_entry_pose(
-                current_id,
-                &animation,
-                skeleton,
-                apply_time,
-                alpha,
-                blend,
-                attachments,
-            );
-
-            self.apply_entry_events_and_complete(current_id, None, true, &mut pending);
+            self.queue_events(current_id, animation_time);
+            self.events_scratch.clear();
+            if let Some(current) = self.entry_mut(current_id) {
+                current.next_animation_last_time = animation_time;
+                current.next_track_last_time = current.track_time;
+            }
         }
 
+        // Restore unkeyed attachment slots via `set_slot_attachment_by_index` so skin resolution,
+        // `attachment_skin`, `deform` clearing, and `sequence_index` stay 100% consistent.
         let setup_state = self.unkeyed_state + ANIMATION_STATE_SETUP;
-        for (i, slot) in skeleton.slots.iter_mut().enumerate() {
-            if slot.attachment_state == setup_state {
-                slot.attachment = skeleton
+        let slot_count = skeleton.slots.len();
+        for slot_index in 0..slot_count {
+            if skeleton.slots[slot_index].attachment_state == setup_state {
+                let setup_name = skeleton
                     .data
                     .slots
-                    .get(i)
-                    .and_then(|s| s.attachment.clone());
+                    .get(slot_index)
+                    .and_then(|s| s.attachment_name_arc().cloned());
+                skeleton.set_slot_attachment_by_index(slot_index, setup_name, false);
             }
         }
         self.unkeyed_state = self.unkeyed_state.wrapping_add(2);
 
-        self.event_queue.append(&mut pending);
-        self.drain_event_queue();
-        applied
+        self.event_queue.append(&mut self.pending_events);
+        self.drain_event_queue(out_events);
+        Ok(applied)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn apply_entry_pose(
-        &mut self,
-        entry_id: EntryId,
-        animation: &Animation,
-        skeleton: &mut Skeleton,
-        time: f32,
-        alpha: f32,
-        blend: MixBlend,
-        attachments: bool,
-    ) {
-        let (entry_additive, shortest_rotation) = self
-            .entry(entry_id)
-            .map(|e| (e.additive, e.additive || e.shortest_rotation))
-            .unwrap_or((false, false));
-
-        let track_index = self.entry(entry_id).map(|e| e.track_index).unwrap_or(0);
-        let special_case = track_index == 0 && alpha == 1.0;
-
-        let kinds = animation.timeline_order().to_vec();
-        let mut timeline_mode = self
-            .entry(entry_id)
-            .map(|e| e.timeline_mode.clone())
-            .unwrap_or_default();
-        if timeline_mode.len() != kinds.len() {
-            self.animations_changed = true;
-            self.animations_changed();
-            timeline_mode = self
-                .entry(entry_id)
-                .map(|e| e.timeline_mode.clone())
-                .unwrap_or_default();
-        }
-
-        let first_frame = self
-            .entry_mut(entry_id)
-            .map(|entry| {
-                let expected_len = kinds.len() * 2;
-                let first = entry.rotation_state.len() != expected_len;
-                if first {
-                    entry.rotation_state.resize(expected_len, 0.0);
-                }
-                first
-            })
-            .unwrap_or(false);
-        let unkeyed_state = self.unkeyed_state;
-        let physics_last_time = self
-            .entry(entry_id)
-            .map(|e| e.animation_last_time)
-            .unwrap_or(-1.0);
-
-        for (i, kind) in kinds.into_iter().enumerate() {
-            let mode = timeline_mode.get(i).copied().unwrap_or(TimelineApplyMode {
-                from: MixFrom::First,
-                hold: false,
-            });
-            let timeline_blend = if special_case {
-                blend
-            } else {
-                match mode.from {
-                    MixFrom::Current => blend,
-                    MixFrom::Setup => MixBlend::Setup,
-                    MixFrom::First => MixBlend::First,
-                }
-            };
-            let effective_from = if special_case {
-                MixFrom::Setup
-            } else {
-                mode.from
-            };
-            let effective_add = entry_additive && !special_case;
-            let additive_blend = if effective_add && timeline_blend != MixBlend::Setup {
-                MixBlend::Add
-            } else {
-                timeline_blend
-            };
-            let from = effective_from;
-            let uses_mixed_rotation = !shortest_rotation
-                && !special_case
-                && alpha < 1.0
-                && additive_blend != MixBlend::Add
-                && matches!(
-                    kind,
-                    TimelineKind::Bone(ti)
-                        if matches!(&animation.bone_timelines[ti], crate::BoneTimeline::Rotate(_))
-                );
-            let rotate = if uses_mixed_rotation {
-                let Some(entry) = self.entry_mut(entry_id) else {
-                    continue;
-                };
-                Some(RotateTimelineState {
-                    state: entry.rotation_state.as_mut_slice(),
-                    index: i,
-                    first_frame,
-                })
-            } else {
-                None
-            };
-
-            apply_state_timeline(
-                animation,
-                kind,
-                skeleton,
-                StateTimelineApply {
-                    time,
-                    alpha,
-                    timeline_blend,
-                    additive_blend,
-                    from,
-                    additive: effective_add,
-                    transform_additive: entry_additive,
-                    direction: MixDirection::In,
-                    attachments,
-                    unkeyed_state,
-                    draw_order_out: false,
-                    physics_last_time,
-                    physics_time: time,
-                    rotate,
-                },
-            );
-        }
-    }
-
-    fn apply_mixing_from_pose(
-        &mut self,
-        to: EntryId,
-        skeleton: &mut Skeleton,
-        blend: MixBlend,
-        out: &mut VecDeque<QueuedEvent>,
-    ) -> f32 {
-        let Some(from) = self.entry(to).and_then(|entry| entry.mixing_from) else {
+    fn apply_mixing_from(&mut self, to_id: EntryId, skeleton: &mut Skeleton) -> f32 {
+        let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
             return 1.0;
         };
 
-        let from_mix = if self
-            .entry(from)
-            .and_then(|entry| entry.mixing_from)
-            .is_some()
-        {
-            self.apply_mixing_from_pose(from, skeleton, blend, out)
+        let from_mix = if self.entry(from_id).and_then(|e| e.mixing_from).is_some() {
+            self.apply_mixing_from(from_id, skeleton)
         } else {
             1.0
         };
 
         let (mix_duration, mix, to_alpha) = self
-            .entry(to)
-            .map(|to_ref| (to_ref.mix_duration, to_ref.mix_percent(), to_ref.alpha))
+            .entry(to_id)
+            .map(|e| (e.mix_duration, e.mix_percent(), e.alpha))
             .unwrap_or((0.0, 1.0, 1.0));
 
         let (
             from_animation,
-            from_time,
+            from_alpha,
             from_reverse,
             from_additive,
             from_shortest_rotation,
-            from_alpha,
-            from_thresholds,
-        ) = match self.entry(from) {
-            Some(from_ref) => (
-                from_ref.animation.clone(),
-                from_ref.get_animation_time(),
-                from_ref.reverse,
-                from_ref.additive,
-                from_ref.additive || from_ref.shortest_rotation,
-                from_ref.alpha,
-                (
-                    from_ref.alpha_attachment_threshold,
-                    from_ref.mix_attachment_threshold,
-                    from_ref.mix_draw_order_threshold,
-                ),
+            animation_last,
+            animation_time,
+            alpha_attachment_threshold,
+            mix_attachment_threshold,
+            mix_draw_order_threshold,
+            event_threshold,
+            timeline_mode,
+            timeline_hold_mix,
+            mut rotation_state,
+        ) = match self.entry_mut(from_id) {
+            Some(f) => (
+                Arc::clone(&f.animation),
+                f.alpha,
+                f.reverse,
+                f.additive,
+                f.additive || f.shortest_rotation,
+                f.animation_last_time,
+                f.animation_time(),
+                f.alpha_attachment_threshold,
+                f.mix_attachment_threshold,
+                f.mix_draw_order_threshold,
+                f.event_threshold,
+                std::mem::take(&mut f.timeline_mode),
+                std::mem::take(&mut f.timeline_hold_mix),
+                std::mem::take(&mut f.rotation_state),
             ),
             None => return 1.0,
-        };
-
-        let from_blend = if mix_duration == 0.0 && blend == MixBlend::First {
-            MixBlend::Setup
-        } else {
-            blend
         };
 
         let a = from_alpha * from_mix;
@@ -1655,158 +1755,321 @@ impl AnimationState {
         let alpha_mix = a * (1.0 - mix);
         let alpha_hold = if keep > 0.0 { alpha_mix / keep } else { a };
 
-        if let Some(from_entry) = self.entry_mut(from) {
-            from_entry.total_alpha = 0.0;
+        let retain_attachments = mix < mix_attachment_threshold;
+        let draw_order = mix < mix_draw_order_threshold;
+
+        let timelines = from_animation.timelines();
+        let expected_rot = timelines.len() << 1;
+        let first_frame = !from_shortest_rotation && rotation_state.len() != expected_rot;
+        if first_frame {
+            rotation_state.resize(expected_rot, 0.0);
         }
 
-        let attachments = mix < from_thresholds.1;
-        let draw_order = mix < from_thresholds.2;
-
-        let from_apply_time = if from_reverse {
-            from_animation.duration - from_time
+        let apply_time = if from_reverse {
+            from_animation.duration() - animation_time
         } else {
-            from_time
+            animation_time
         };
+        let collect_forward_events = !from_reverse && mix < event_threshold;
 
-        {
-            let kinds = from_animation.timeline_order().to_vec();
-            let (timeline_mode, timeline_hold_mix) = match self.entry(from) {
-                Some(e) => (e.timeline_mode.clone(), e.timeline_hold_mix.clone()),
-                None => (Vec::new(), Vec::new()),
-            };
-            let alpha_attachment_threshold = from_thresholds.0;
+        self.events_scratch.clear();
+        let unkeyed_state = self.unkeyed_state;
+        let mut total_alpha = 0.0f32;
 
-            let first_frame = self
-                .entry_mut(from)
-                .map(|entry| {
-                    let expected_len = kinds.len() * 2;
-                    let first = entry.rotation_state.len() != expected_len;
-                    if first {
-                        entry.rotation_state.resize(expected_len, 0.0);
-                    }
-                    first
-                })
-                .unwrap_or(false);
-            let unkeyed_state = self.unkeyed_state;
-
-            let mut total_alpha = 0.0f32;
-            for (i, kind) in kinds.into_iter().enumerate() {
-                let mode = timeline_mode.get(i).copied().unwrap_or(TimelineApplyMode {
-                    from: MixFrom::First,
-                    hold: false,
-                });
-
-                let timeline_blend = match mode.from {
-                    MixFrom::Current => from_blend,
-                    MixFrom::Setup => MixBlend::Setup,
-                    MixFrom::First => MixBlend::First,
-                };
-                let alpha = if mode.hold {
-                    let hold_mix = timeline_hold_mix.get(i).copied().flatten();
-                    if let Some(hold_mix) = hold_mix {
+        for (i, timeline) in timelines.iter().enumerate() {
+            let mode = timeline_mode.get(i).copied().unwrap_or(TimelineApplyMode {
+                from: MixFrom::First,
+                hold: false,
+            });
+            let mix_from = mode.from;
+            let alpha = if mode.hold {
+                match timeline_hold_mix.get(i).copied().flatten() {
+                    Some(hold_id) => {
                         let factor = self
-                            .entry(hold_mix)
+                            .entry(hold_id)
                             .map(|e| 1.0 - e.mix_percent())
                             .unwrap_or(0.0);
                         alpha_hold * factor
-                    } else {
-                        alpha_hold
                     }
-                } else {
-                    alpha_mix
-                };
-                if !mode.hold
-                    && !draw_order
-                    && kind == TimelineKind::DrawOrder
-                    && mode.from == MixFrom::Current
+                    None => alpha_hold,
+                }
+            } else {
+                if !draw_order
+                    && matches!(timeline, Timeline::DrawOrder(_))
+                    && mix_from == MixFrom::Current
                 {
                     continue;
                 }
-                total_alpha += alpha;
+                alpha_mix
+            };
+            total_alpha += alpha;
 
-                let additive_blend = if from_additive && timeline_blend != MixBlend::Setup {
-                    MixBlend::Add
-                } else {
-                    timeline_blend
-                };
-                let from_mode = mode.from;
-                let physics_last_time = self
-                    .entry(from)
-                    .map(|e| e.animation_last_time)
-                    .unwrap_or(-1.0);
-                let physics_time = from_apply_time;
-
-                let uses_mixed_rotation = !from_shortest_rotation
-                    && alpha < 1.0
-                    && additive_blend != MixBlend::Add
-                    && matches!(
-                        kind,
-                        TimelineKind::Bone(ti)
-                            if matches!(&from_animation.bone_timelines[ti], crate::BoneTimeline::Rotate(_))
-                    );
-                let rotate = if uses_mixed_rotation {
-                    let Some(entry) = self.entry_mut(from) else {
-                        continue;
-                    };
-                    Some(RotateTimelineState {
-                        state: entry.rotation_state.as_mut_slice(),
-                        index: i,
-                        first_frame,
-                    })
+            if !from_shortest_rotation && let Timeline::Bone(BoneTimeline::Rotate(rot)) = timeline {
+                apply_rotate_mixed(
+                    rot,
+                    skeleton,
+                    apply_time,
+                    alpha,
+                    mix_from,
+                    &mut rotation_state,
+                    i,
+                    first_frame,
+                );
+            } else if let Timeline::SlotAttachment(att) = timeline {
+                apply_attachment_state_timeline(
+                    att,
+                    skeleton,
+                    apply_time,
+                    mix_from,
+                    retain_attachments && alpha >= alpha_attachment_threshold,
+                    unkeyed_state,
+                );
+            } else {
+                let out = !draw_order
+                    || !matches!(timeline, Timeline::DrawOrder(_))
+                    || mix_from == MixFrom::Current;
+                let events_out = if collect_forward_events {
+                    Some(&mut self.events_scratch)
                 } else {
                     None
                 };
-
-                apply_state_timeline(
-                    &from_animation,
-                    kind,
+                apply_timeline(
+                    timeline,
                     skeleton,
-                    StateTimelineApply {
-                        time: from_apply_time,
-                        alpha,
-                        timeline_blend,
-                        additive_blend,
-                        from: from_mode,
-                        additive: from_additive,
-                        transform_additive: from_additive,
-                        direction: MixDirection::Out,
-                        attachments: attachments && alpha >= alpha_attachment_threshold,
-                        unkeyed_state,
-                        draw_order_out: !draw_order || mode.from == MixFrom::Current,
-                        physics_last_time,
-                        physics_time,
-                        rotate,
-                    },
+                    animation_last,
+                    apply_time,
+                    events_out,
+                    alpha,
+                    mix_from,
+                    from_additive,
+                    out,
+                    false,
                 );
             }
-            if let Some(from_entry) = self.entry_mut(from) {
-                from_entry.total_alpha = total_alpha;
+        }
+
+        if let Some(f) = self.entry_mut(from_id) {
+            f.timeline_mode = timeline_mode;
+            f.timeline_hold_mix = timeline_hold_mix;
+            f.rotation_state = rotation_state;
+            f.total_alpha = total_alpha;
+        }
+
+        if from_reverse && mix < event_threshold {
+            self.collect_reverse_events(&from_animation, animation_last, animation_time);
+        }
+        if mix_duration > 0.0 {
+            self.queue_events(from_id, animation_time);
+        }
+        self.events_scratch.clear();
+
+        if let Some(f) = self.entry_mut(from_id) {
+            f.next_animation_last_time = animation_time;
+            f.next_track_last_time = f.track_time;
+            // Upstream #3184 (1ad4e94bc): mark from entry as mixed out once mix reaches 1.
+            f.mixed_out = mix == 1.0;
+        }
+        mix
+    }
+
+    fn collect_reverse_events(
+        &mut self,
+        animation: &Animation,
+        animation_last: f32,
+        animation_time: f32,
+    ) {
+        let duration = animation.duration();
+        for &idx in animation.event_timeline_indices() {
+            if let Some(Timeline::Event(event_tl)) = animation.timelines().get(idx) {
+                collect_animation_events_reverse(
+                    event_tl,
+                    duration,
+                    animation_last,
+                    animation_time,
+                    &mut self.events_scratch,
+                );
             }
         }
+    }
 
-        if mix_duration > 0.0 {
-            self.apply_entry_events_and_complete(from, Some(mix), true, out);
-        } else if let Some(from_ref) = self.entry_mut(from) {
-            let animation_time = from_ref.get_animation_time();
-            from_ref.next_animation_last_time = animation_time;
-            from_ref.next_track_last_time = from_ref.track_time;
+    fn queue_events(&mut self, entry_id: EntryId, animation_time: f32) {
+        let Some(entry) = self.entry(entry_id) else {
+            return;
+        };
+
+        let animation_start = entry.animation_start;
+        let animation_end = entry.animation_end;
+        let duration = animation_end - animation_start;
+        let reverse = entry.reverse;
+        let track_last = entry.track_last_time;
+        let track_time = entry.track_time;
+        let animation_last = entry.animation_last_time;
+        let looped = entry.looped;
+
+        let mut split = if duration != 0.0 {
+            track_last % duration
+        } else {
+            0.0
+        };
+        if reverse {
+            split = duration - split;
         }
 
-        mix
+        let n = self.events_scratch.len();
+        let mut i = 0usize;
+        while i < n {
+            let ev = &self.events_scratch[i];
+            let t = ev.time();
+            if (t < split) != reverse {
+                break;
+            }
+            if t >= animation_start && t <= animation_end {
+                push_event(
+                    &mut self.pending_events,
+                    entry_id,
+                    AnimationStateEvent::Event(ev.clone()),
+                );
+            }
+            i += 1;
+        }
+
+        let complete = if looped {
+            if duration == 0.0 {
+                true
+            } else {
+                let cycles = (track_time / duration) as i32;
+                cycles > 0 && cycles > (track_last / duration) as i32
+            }
+        } else {
+            animation_time >= animation_end && animation_last < animation_end
+        };
+        if complete {
+            push_event(
+                &mut self.pending_events,
+                entry_id,
+                AnimationStateEvent::Complete,
+            );
+        }
+
+        while i < n {
+            let ev = &self.events_scratch[i];
+            let t = ev.time();
+            if t >= animation_start && t <= animation_end {
+                push_event(
+                    &mut self.pending_events,
+                    entry_id,
+                    AnimationStateEvent::Event(ev.clone()),
+                );
+            }
+            i += 1;
+        }
+    }
+
+    fn update_mixing_from(&mut self, to_id: EntryId, delta: f32) -> bool {
+        let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
+            return true;
+        };
+
+        let finished = self.update_mixing_from(from_id, delta);
+
+        if let Some(from) = self.entry_mut(from_id) {
+            from.animation_last_time = from.next_animation_last_time;
+            from.track_last_time = from.next_track_last_time;
+        }
+
+        let (to_mix_time, to_mix_duration) = self
+            .entry(to_id)
+            .map(|e| (e.mix_time, e.mix_duration))
+            .unwrap_or((0.0, 0.0));
+        let (from_mixed_out, from_total_alpha) = self
+            .entry(from_id)
+            .map(|e| (e.mixed_out, e.total_alpha))
+            .unwrap_or((false, 0.0));
+
+        // Upstream #3184 (1ad4e94bc): check `from.mixed_out && to.mix_time >= to.mix_duration`.
+        if from_mixed_out && to_mix_time >= to_mix_duration {
+            if from_total_alpha == 0.0 || to_mix_duration == 0.0 {
+                let next_from = self.entry(from_id).and_then(|e| e.mixing_from);
+                if let Some(to) = self.entry_mut(to_id) {
+                    to.mixing_from = next_from;
+                }
+                if let Some(nf) = next_from
+                    && let Some(e) = self.entry_mut(nf)
+                {
+                    e.mixing_to = Some(to_id);
+                }
+                if let Some(from) = self.entry_mut(from_id) {
+                    from.mixing_from = None;
+                    from.mixing_to = None;
+                }
+                push_event(&mut self.pending_events, from_id, AnimationStateEvent::End);
+                self.animations_changed = true;
+            }
+            return finished;
+        }
+
+        if let Some(from) = self.entry_mut(from_id) {
+            from.track_time += delta * from.time_scale;
+        }
+        if let Some(to) = self.entry_mut(to_id) {
+            to.mix_time += delta;
+        }
+        false
     }
 
     pub fn clear_track(&mut self, track_index: usize) {
         self.clear_track_internal(track_index);
-        self.drain_event_queue();
+        self.drain_event_queue(None);
     }
 
     pub fn clear_tracks(&mut self) {
-        let tracks_len = self.tracks.len();
-        for i in 0..tracks_len {
+        let old_drain_disabled = self.drain_disabled;
+        self.drain_disabled = true;
+        for i in 0..self.tracks.len() {
             self.clear_track_internal(i);
         }
         self.tracks.clear();
-        self.drain_event_queue();
+        self.drain_disabled = old_drain_disabled;
+        self.drain_event_queue(None);
+    }
+
+    fn clear_track_internal(&mut self, track_index: usize) {
+        if track_index >= self.tracks.len() {
+            return;
+        }
+        let Some(entry_id) = self.tracks[track_index].current.take() else {
+            return;
+        };
+
+        let mut from = self.entry_mut(entry_id).and_then(|e| {
+            let f = e.mixing_from;
+            e.mixing_from = None;
+            e.mixing_to = None;
+            e.next = None;
+            f
+        });
+        push_event(&mut self.event_queue, entry_id, AnimationStateEvent::End);
+        self.animations_changed = true;
+
+        while let Some(queued) = self.tracks[track_index].queue.pop_front() {
+            if let Some(q) = self.entry_mut(queued) {
+                q.previous = None;
+                q.next = None;
+            }
+            push_event(&mut self.event_queue, queued, AnimationStateEvent::Dispose);
+        }
+
+        while let Some(mixing_from) = from {
+            from = self.entry_mut(mixing_from).and_then(|e| {
+                let f = e.mixing_from;
+                e.mixing_from = None;
+                e.mixing_to = None;
+                e.next = None;
+                f
+            });
+            push_event(&mut self.event_queue, mixing_from, AnimationStateEvent::End);
+            self.animations_changed = true;
+        }
     }
 
     fn ensure_track(&mut self, track_index: usize) {
@@ -1864,225 +2127,22 @@ impl AnimationState {
         self.free_list.push(id.index);
     }
 
-    fn take_entry_listener(&mut self, id: EntryId) -> Option<Box<dyn TrackEntryListener>> {
-        self.entry_mut(id).and_then(|entry| entry.listener.take())
-    }
-
-    fn restore_entry_listener(&mut self, id: EntryId, listener: Box<dyn TrackEntryListener>) {
-        if let Some(entry) = self.entry_mut(id)
-            && entry.listener.is_none()
-        {
-            entry.listener = Some(listener);
-        }
-    }
-
-    fn update_mixing_from(
-        &mut self,
-        to: EntryId,
-        delta: f32,
-        out: &mut VecDeque<QueuedEvent>,
-    ) -> bool {
-        let Some(from) = self.entry(to).and_then(|entry| entry.mixing_from) else {
-            return true;
-        };
-
-        let finished = self.update_mixing_from(from, delta, out);
-
-        if let Some(from_entry) = self.entry_mut(from) {
-            from_entry.animation_last_time = from_entry.next_animation_last_time;
-            from_entry.track_last_time = from_entry.next_track_last_time;
-        }
-
-        let (to_next_track_last, to_mix_time, to_mix_duration) = self
-            .entry(to)
-            .map(|to_ref| {
-                (
-                    to_ref.next_track_last_time,
-                    to_ref.mix_time,
-                    to_ref.mix_duration,
-                )
-            })
-            .unwrap_or((-1.0, 0.0, 0.0));
-
-        // The to entry was applied at least once and the mix is complete.
-        if to_next_track_last != -1.0 && to_mix_time >= to_mix_duration {
-            let from_total_alpha = self.entry(from).map(|e| e.total_alpha).unwrap_or(0.0);
-            if to_mix_duration == 0.0 || from_total_alpha == 0.0 {
-                let next_from = self.entry(from).and_then(|from_ref| from_ref.mixing_from);
-                if let Some(to_entry) = self.entry_mut(to) {
-                    to_entry.mixing_from = next_from;
-                }
-                if let Some(next_from) = next_from
-                    && let Some(entry) = self.entry_mut(next_from)
-                {
-                    entry.mixing_to = Some(to);
-                }
-                if from_total_alpha == 0.0 {
-                    let mut keep_id = Some(to);
-                    while let Some(entry_id) = keep_id {
-                        let Some(next_id) = self.entry(entry_id).and_then(|entry| entry.mixing_to)
-                        else {
-                            break;
-                        };
-                        if let Some(entry) = self.entry_mut(entry_id) {
-                            entry.keep_hold = true;
-                        }
-                        keep_id = Some(next_id);
-                    }
-                }
-                if let Some(from_entry) = self.entry_mut(from) {
-                    from_entry.mixing_to = None;
-                    from_entry.mixing_from = None;
-                }
-                push_event(out, from, AnimationStateEvent::End);
-                self.animations_changed = true;
-            }
-            return finished;
-        }
-
-        // mixTime is not affected by entry time scale, following Spine semantics.
-        if let Some(from_entry) = self.entry_mut(from) {
-            from_entry.track_time += delta * from_entry.time_scale;
-        }
-        if let Some(to_entry) = self.entry_mut(to) {
-            to_entry.mix_time += delta;
-        }
-
-        false
-    }
-
-    fn apply_entry_events_and_complete(
-        &mut self,
+    fn snapshot_record(
+        &self,
         entry_id: EntryId,
-        mix: Option<f32>,
-        events_enabled: bool,
-        out: &mut VecDeque<QueuedEvent>,
-    ) {
-        let Some(entry) = self.entry(entry_id) else {
-            return;
-        };
-
-        let animation_start = entry.animation_start;
-        let animation_end = entry.animation_end;
-        let duration = animation_end - animation_start;
-
-        let animation_time = entry.get_animation_time();
-        let animation_last = entry.animation_last_time;
-        let track_last = entry.track_last_time;
-        let track_time = entry.track_time;
-        let reverse = entry.reverse;
-
-        let can_issue_events = match mix {
-            None => true,
-            Some(mix) => mix < entry.event_threshold,
-        };
-
-        let mut events = Vec::new();
-        if events_enabled
-            && can_issue_events
-            && let Some(timeline) = &entry.animation.event_timeline
-        {
-            if reverse {
-                collect_events_reverse(
-                    timeline,
-                    entry.animation.duration,
-                    animation_last,
-                    animation_time,
-                    &mut events,
-                );
-            } else {
-                collect_events(timeline, animation_last, animation_time, &mut events);
-            }
-        }
-
-        let complete = if entry.looped {
-            if duration == 0.0 {
-                true
-            } else {
-                let cycles = (track_time / duration) as i32;
-                cycles > 0 && cycles > (track_last / duration) as i32
-            }
-        } else {
-            animation_time >= animation_end && animation_last < animation_end
-        };
-
-        let track_last_wrapped = if duration != 0.0 {
-            track_last % duration
-        } else {
-            0.0
-        };
-        let mut split = track_last_wrapped;
-        if reverse {
-            split = duration - split;
-        }
-        let mut split_index = events.len();
-        for (i, ev) in events.iter().enumerate() {
-            let event_time = ev.get_time();
-            if (event_time < split) != reverse {
-                split_index = i;
-                break;
-            }
-            if event_time >= animation_start && event_time <= animation_end {
-                push_event(out, entry_id, AnimationStateEvent::Event(ev.clone()));
-            }
-        }
-        if complete {
-            push_event(out, entry_id, AnimationStateEvent::Complete);
-        }
-        for ev in &events[split_index..] {
-            let event_time = ev.get_time();
-            if event_time >= animation_start && event_time <= animation_end {
-                push_event(out, entry_id, AnimationStateEvent::Event(ev.clone()));
-            }
-        }
-
-        if let Some(entry) = self.entry_mut(entry_id) {
-            entry.next_animation_last_time = animation_time;
-            entry.next_track_last_time = track_time;
-        }
+        handle: TrackEntryHandle,
+        event: AnimationStateEvent,
+    ) -> Option<AnimationEventRecord> {
+        let e = self.entry(entry_id)?;
+        Some(AnimationEventRecord {
+            track_index: e.track_index,
+            animation: Arc::clone(&e.animation),
+            entry: handle,
+            event,
+        })
     }
 
-    fn clear_track_internal(&mut self, track_index: usize) {
-        if track_index >= self.tracks.len() {
-            return;
-        }
-        let (current, queued) = {
-            let track = &mut self.tracks[track_index];
-            let current = track.current.take();
-            let queued = if current.is_some() {
-                track.queue.drain(..).collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            (current, queued)
-        };
-        if let Some(entry_id) = current {
-            let mut from = self.entry_mut(entry_id).and_then(|entry| {
-                let from = entry.mixing_from;
-                entry.mixing_from = None;
-                entry.mixing_to = None;
-                entry.next = None;
-                from
-            });
-            push_event(&mut self.event_queue, entry_id, AnimationStateEvent::End);
-            self.animations_changed = true;
-            for entry in queued {
-                push_event(&mut self.event_queue, entry, AnimationStateEvent::Dispose);
-            }
-            while let Some(mixing_from) = from {
-                from = self.entry_mut(mixing_from).and_then(|entry| {
-                    let from = entry.mixing_from;
-                    entry.mixing_from = None;
-                    entry.mixing_to = None;
-                    entry.next = None;
-                    from
-                });
-                push_event(&mut self.event_queue, mixing_from, AnimationStateEvent::End);
-            }
-        }
-    }
-
-    fn drain_event_queue(&mut self) {
+    fn drain_event_queue(&mut self, mut out_events: Option<&mut Vec<AnimationEventRecord>>) {
         if self.drain_disabled {
             return;
         }
@@ -2095,11 +2155,22 @@ impl AnimationState {
 
             match event {
                 AnimationStateEvent::End => {
+                    if let Some(log) = out_events.as_deref_mut()
+                        && let Some(rec) =
+                            self.snapshot_record(entry_id, handle, AnimationStateEvent::End)
+                    {
+                        log.push(rec);
+                    }
                     let entry_listener =
                         self.notify_event_listeners(entry_id, handle, &AnimationStateEvent::End);
                     self.restore_entry_listener_after_event(entry_id, entry_listener);
 
-                    let handle = self.handle(entry_id);
+                    if let Some(log) = out_events.as_deref_mut()
+                        && let Some(rec) =
+                            self.snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
+                    {
+                        log.push(rec);
+                    }
                     let entry_listener = self.notify_event_listeners(
                         entry_id,
                         handle,
@@ -2108,6 +2179,12 @@ impl AnimationState {
                     self.finish_dispose_event(entry_id, entry_listener);
                 }
                 AnimationStateEvent::Dispose => {
+                    if let Some(log) = out_events.as_deref_mut()
+                        && let Some(rec) =
+                            self.snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
+                    {
+                        log.push(rec);
+                    }
                     let entry_listener = self.notify_event_listeners(
                         entry_id,
                         handle,
@@ -2116,6 +2193,11 @@ impl AnimationState {
                     self.finish_dispose_event(entry_id, entry_listener);
                 }
                 event => {
+                    if let Some(log) = out_events.as_deref_mut()
+                        && let Some(rec) = self.snapshot_record(entry_id, handle, event.clone())
+                    {
+                        log.push(rec);
+                    }
                     let entry_listener = self.notify_event_listeners(entry_id, handle, &event);
                     self.restore_entry_listener_after_event(entry_id, entry_listener);
                 }
@@ -2123,6 +2205,18 @@ impl AnimationState {
         }
 
         self.drain_disabled = false;
+    }
+
+    fn take_entry_listener(&mut self, id: EntryId) -> Option<Box<dyn TrackEntryListener>> {
+        self.entry_mut(id).and_then(|entry| entry.listener.take())
+    }
+
+    fn restore_entry_listener(&mut self, id: EntryId, listener: Box<dyn TrackEntryListener>) {
+        if let Some(entry) = self.entry_mut(id)
+            && entry.listener.is_none()
+        {
+            entry.listener = Some(listener);
+        }
     }
 
     fn notify_event_listeners(
@@ -2170,57 +2264,7 @@ impl AnimationState {
     }
 }
 
+#[inline]
 fn push_event(out: &mut VecDeque<QueuedEvent>, entry: EntryId, event: AnimationStateEvent) {
     out.push_back(QueuedEvent { entry, event });
-}
-
-pub(super) fn collect_events(
-    timeline: &crate::EventTimeline,
-    last_time: f32,
-    time: f32,
-    out: &mut Vec<Event>,
-) {
-    super::animation::collect_animation_events(timeline, last_time, time, out);
-}
-pub(super) fn collect_events_reverse(
-    timeline: &crate::EventTimeline,
-    duration: f32,
-    animation_last: f32,
-    animation_time: f32,
-    out: &mut Vec<Event>,
-) {
-    if timeline.get_events().is_empty() {
-        return;
-    }
-
-    let from = duration - animation_last;
-    let to = duration - animation_time;
-
-    if from >= to {
-        for ev in timeline.get_events() {
-            if ev.get_time() < to {
-                continue;
-            }
-            if ev.get_time() >= from {
-                break;
-            }
-            out.push(ev.clone());
-        }
-    } else {
-        for ev in timeline.get_events() {
-            if ev.get_time() >= from {
-                break;
-            }
-            out.push(ev.clone());
-        }
-
-        let mut index = 0usize;
-        let events = timeline.get_events();
-        while index < events.len() && events[index].get_time() < to {
-            index += 1;
-        }
-        for ev in &events[index..] {
-            out.push(ev.clone());
-        }
-    }
 }

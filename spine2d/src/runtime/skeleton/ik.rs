@@ -1,33 +1,64 @@
+use crate::{IkConstraintData, Inherit, ScaleYMode};
+
+use super::posed::Posed;
 use super::{Bone, Skeleton, acos_f32, atan2_degrees, atan2_radians, cos_f32, sin_f32, sqrt_f32};
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct IkConstraintPose {
+    pub mix: f32,
+    pub softness: f32,
+    pub compress: bool,
+    pub stretch: bool,
+    pub bend_direction: i32,
+    pub scale_y_mode: ScaleYMode,
+}
+
+impl IkConstraintPose {
+    pub(crate) fn from_data(data: &IkConstraintData) -> Self {
+        Self {
+            mix: data.mix,
+            softness: data.softness,
+            compress: data.compress,
+            stretch: data.stretch,
+            bend_direction: data.bend_direction,
+            scale_y_mode: data.scale_y_mode,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct IkConstraint {
     pub(crate) data_index: usize,
     pub(crate) bones: Vec<usize>,
     pub(crate) target: usize,
-    pub(crate) scale_y_mode: crate::ScaleYMode,
-    pub(crate) mix: f32,
-    pub(crate) softness: f32,
-    pub(crate) compress: bool,
-    pub(crate) stretch: bool,
-    pub(crate) bend_direction: i32,
+    pub(crate) pose: Posed<IkConstraintPose>,
     pub(crate) active: bool,
 }
 
 impl IkConstraint {
-    pub fn get_data<'a>(&self, skeleton: &'a Skeleton) -> &'a crate::IkConstraintData {
+    pub(crate) fn from_data(data_index: usize, data: &IkConstraintData) -> Self {
+        Self {
+            data_index,
+            bones: data.bones.clone(),
+            target: data.target,
+            pose: Posed::new(IkConstraintPose::from_data(data)),
+            active: true,
+        }
+    }
+
+    pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a IkConstraintData {
         &skeleton.data.ik_constraints[self.data_index]
     }
 
-    pub fn get_bones(&self) -> &[usize] {
+    pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
-    pub fn get_bones_mut(&mut self) -> &mut Vec<usize> {
+    pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
 
-    pub fn get_target<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
+    pub fn target<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.target]
     }
 
@@ -35,52 +66,83 @@ impl IkConstraint {
         self.target = target.data_index;
     }
 
-    pub fn get_scale_y_mode(&self) -> crate::ScaleYMode {
-        self.scale_y_mode
+    pub fn pose(&self) -> &IkConstraintPose {
+        self.pose.raw()
     }
 
-    pub fn set_scale_y_mode(&mut self, scale_y_mode: crate::ScaleYMode) {
-        self.scale_y_mode = scale_y_mode;
+    pub fn pose_mut(&mut self) -> &mut IkConstraintPose {
+        self.pose.raw_mut()
     }
 
-    pub fn get_mix(&self) -> f32 {
-        self.mix
+    pub fn applied(&self) -> &IkConstraintPose {
+        self.pose.applied()
     }
 
-    pub fn set_mix(&mut self, mix: f32) {
-        self.mix = mix;
+    pub fn applied_mut(&mut self) -> &mut IkConstraintPose {
+        self.pose.applied_mut()
     }
 
-    pub fn get_softness(&self) -> f32 {
-        self.softness
+    #[inline]
+    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> &mut IkConstraintPose {
+        self.pose.get_mut(applied_pose)
     }
 
-    pub fn set_softness(&mut self, softness: f32) {
-        self.softness = softness;
+    #[inline]
+    pub(crate) fn set_pose_constrained(&mut self, constrained: bool) {
+        self.pose.set_constrained(constrained);
     }
 
-    pub fn get_compress(&self) -> bool {
-        self.compress
+    #[inline]
+    pub(crate) fn reset_constrained_pose(&mut self) {
+        self.pose.reset_constrained();
     }
 
-    pub fn set_compress(&mut self, compress: bool) {
-        self.compress = compress;
+    pub fn mix(&self) -> f32 {
+        self.pose.raw().mix
     }
 
-    pub fn get_stretch(&self) -> bool {
-        self.stretch
+    pub fn set_mix(&mut self, v: f32) {
+        self.pose.raw_mut().mix = v;
     }
 
-    pub fn set_stretch(&mut self, stretch: bool) {
-        self.stretch = stretch;
+    pub fn softness(&self) -> f32 {
+        self.pose.raw().softness
     }
 
-    pub fn get_bend_direction(&self) -> i32 {
-        self.bend_direction
+    pub fn set_softness(&mut self, v: f32) {
+        self.pose.raw_mut().softness = v;
     }
 
-    pub fn set_bend_direction(&mut self, bend_direction: i32) {
-        self.bend_direction = bend_direction;
+    pub fn compress(&self) -> bool {
+        self.pose.raw().compress
+    }
+
+    pub fn set_compress(&mut self, v: bool) {
+        self.pose.raw_mut().compress = v;
+    }
+
+    pub fn stretch(&self) -> bool {
+        self.pose.raw().stretch
+    }
+
+    pub fn set_stretch(&mut self, v: bool) {
+        self.pose.raw_mut().stretch = v;
+    }
+
+    pub fn bend_direction(&self) -> i32 {
+        self.pose.raw().bend_direction
+    }
+
+    pub fn set_bend_direction(&mut self, v: i32) {
+        self.pose.raw_mut().bend_direction = v;
+    }
+
+    pub fn scale_y_mode(&self) -> ScaleYMode {
+        self.pose.raw().scale_y_mode
+    }
+
+    pub fn set_scale_y_mode(&mut self, v: ScaleYMode) {
+        self.pose.raw_mut().scale_y_mode = v;
     }
 
     pub fn is_active(&self) -> bool {
@@ -93,50 +155,73 @@ impl IkConstraint {
 }
 
 pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
-    let Some(ik) = skeleton.ik_constraints.get(constraint_index).cloned() else {
-        return false;
+    let (pose, target_index, bone_pair) = {
+        let Some(ik) = skeleton.ik_constraints.get(constraint_index) else {
+            return false;
+        };
+        let pose = *ik.applied();
+        if pose.mix == 0.0 {
+            return false;
+        }
+        let pair = match ik.bones.as_slice() {
+            [b0] => (Some(*b0), None),
+            [b0, b1] => (Some(*b0), Some(*b1)),
+            _ => (None, None),
+        };
+        (pose, ik.target, pair)
     };
-    // spine-cpp does not clamp the IK mix; Add blending can intentionally push it beyond 1.
-    // Keep behavior identical for strict runtime parity.
-    let mix = ik.mix;
-    if mix == 0.0 {
-        return false;
-    }
 
-    let Some(target) = skeleton.bones.get(ik.target) else {
+    let Some(target) = skeleton.bones.get(target_index) else {
         return false;
     };
     let target_x = target.world_x;
     let target_y = target.world_y;
-    match ik.bones.as_slice() {
-        [bone] => {
-            skeleton.bone_modify_local(*bone);
+
+    match bone_pair {
+        (Some(bone), None) => {
+            if bone >= skeleton.bones.len() || skeleton.bones[bone].parent.is_none() {
+                return false;
+            }
+            skeleton.bone_modify_local(bone);
             apply_one(
                 skeleton,
-                *bone,
+                bone,
                 target_x,
                 target_y,
-                ik.compress,
-                ik.stretch,
-                ik.scale_y_mode,
-                mix,
+                pose.compress,
+                pose.stretch,
+                pose.scale_y_mode,
+                pose.mix,
             );
             true
         }
-        [parent, child] => {
-            skeleton.bone_modify_local(*parent);
-            skeleton.bone_modify_local(*child);
+        (Some(parent), Some(child)) => {
+            if parent >= skeleton.bones.len() || child >= skeleton.bones.len() {
+                return false;
+            }
+            // Check Inherit::Normal early-out BEFORE calling `bone_modify_local` so a no-op IK
+            // never invalidates children's cached world transforms.
+            if skeleton.bones[parent].applied().inherit != Inherit::Normal
+                || skeleton.bones[child].applied().inherit != Inherit::Normal
+            {
+                return false;
+            }
+            if skeleton.bones[parent].parent.is_none() {
+                return false;
+            }
+            skeleton.bone_modify_local(parent);
+            skeleton.bone_modify_local(child);
             apply_two(
                 skeleton,
-                *parent,
-                *child,
+                parent,
+                child,
                 target_x,
                 target_y,
-                ik.bend_direction,
-                ik.softness,
-                ik.stretch,
-                ik.scale_y_mode,
-                mix,
+                pose.bend_direction,
+                pose.softness,
+                pose.stretch,
+                pose.scale_y_mode,
+                pose.mix,
             );
             true
         }
@@ -152,7 +237,7 @@ fn apply_one(
     target_y: f32,
     compress: bool,
     stretch: bool,
-    scale_y_mode: crate::ScaleYMode,
+    scale_y_mode: ScaleYMode,
     alpha: f32,
 ) {
     if bone_index >= skeleton.bones.len() {
@@ -170,44 +255,39 @@ fn apply_one(
         (p.a, p.b, p.c, p.d, p.world_x, p.world_y)
     };
 
-    let (inherit, world_x, world_y, ax, ay, arotation, mut sx, mut sy, ashear_x, ashear_y) = {
+    let (bp, world_x, world_y) = {
         let b = &skeleton.bones[bone_index];
-        (
-            b.inherit,
-            b.world_x,
-            b.world_y,
-            b.ax,
-            b.ay,
-            b.arotation,
-            b.ascale_x,
-            b.ascale_y,
-            b.ashear_x,
-            b.ashear_y,
-        )
+        (*b.applied(), b.world_x, b.world_y)
     };
+    let mut sx = bp.scale_x;
+    let mut sy = bp.scale_y;
+    let skeleton_scale_x = skeleton.scale_x;
+    let skeleton_scale_y = skeleton.effective_scale_y();
 
-    let mut rotation_ik = -ashear_x - arotation;
-    let (mut tx, mut ty) = match inherit {
-        crate::Inherit::OnlyTranslation => (
-            (target_x - world_x) * signum(skeleton.scale_x),
-            (target_y - world_y) * signum(skeleton.scale_y),
+    let mut rotation_ik = -bp.shear_x - bp.rotation;
+    let (mut tx, mut ty) = match bp.inherit {
+        Inherit::OnlyTranslation => (
+            (target_x - world_x) * signum(skeleton_scale_x),
+            (target_y - world_y) * signum(skeleton_scale_y),
         ),
-        crate::Inherit::NoRotationOrReflection => {
+        Inherit::NoRotationOrReflection => {
             let denom = (pa * pa + pc * pc).max(1.0e-5);
             let s = (pa * pd - pb * pc).abs() / denom;
-            let sa = pa / skeleton.scale_x;
-            let sc = pc / skeleton.scale_y;
-            pb = -sc * s * skeleton.scale_x;
-            pd = sa * s * skeleton.scale_y;
+            let sa = pa / skeleton_scale_x;
+            let sc = pc / skeleton_scale_y;
+            pb = -sc * s * skeleton_scale_x;
+            pd = sa * s * skeleton_scale_y;
             rotation_ik += atan2_degrees(sc, sa);
-            // fallthrough to default branch with adjusted pb/pd.
             let x = target_x - pwx;
             let y = target_y - pwy;
             let det = pa * pd - pb * pc;
             if det.abs() <= 1.0e-5 {
                 (0.0, 0.0)
             } else {
-                ((x * pd - y * pb) / det - ax, (y * pa - x * pc) / det - ay)
+                (
+                    (x * pd - y * pb) / det - bp.x,
+                    (y * pa - x * pc) / det - bp.y,
+                )
             }
         }
         _ => {
@@ -217,7 +297,10 @@ fn apply_one(
             if det.abs() <= 1.0e-5 {
                 (0.0, 0.0)
             } else {
-                ((x * pd - y * pb) / det - ax, (y * pa - x * pc) / det - ay)
+                (
+                    (x * pd - y * pb) / det - bp.x,
+                    (y * pa - x * pc) / det - bp.y,
+                )
             }
         }
     };
@@ -229,10 +312,7 @@ fn apply_one(
     rotation_ik = shortest_rotation(rotation_ik);
 
     if compress || stretch {
-        if matches!(
-            inherit,
-            crate::Inherit::NoScale | crate::Inherit::NoScaleOrReflection
-        ) {
+        if matches!(bp.inherit, Inherit::NoScale | Inherit::NoScaleOrReflection) {
             tx = target_x - world_x;
             ty = target_y - world_y;
         }
@@ -240,8 +320,7 @@ fn apply_one(
             .data
             .bones
             .get(bone_index)
-            .map(|d| d.length)
-            .unwrap_or(0.0);
+            .map_or(0.0, |d| d.length);
         let b = length * sx;
         if b > 1.0e-5 {
             let dd = tx * tx + ty * ty;
@@ -249,26 +328,24 @@ fn apply_one(
                 let s = (dd.sqrt() / b - 1.0) * alpha + 1.0;
                 sx *= s;
                 match scale_y_mode {
-                    crate::ScaleYMode::Uniform => {
-                        sy *= s;
-                    }
-                    crate::ScaleYMode::Volume => {
+                    ScaleYMode::Uniform => sy *= s,
+                    ScaleYMode::Volume => {
                         sy /= if s < 0.7 { 0.25 + 0.642857 * s } else { s };
                     }
-                    crate::ScaleYMode::None => {}
+                    ScaleYMode::None => {}
                 }
             }
         }
     }
 
-    let bone = &mut skeleton.bones[bone_index];
-    bone.ax = ax;
-    bone.ay = ay;
-    bone.arotation = arotation + rotation_ik * alpha;
-    bone.ascale_x = sx;
-    bone.ascale_y = sy;
-    bone.ashear_x = ashear_x;
-    bone.ashear_y = ashear_y;
+    let applied = skeleton.bones[bone_index].applied_mut();
+    applied.x = bp.x;
+    applied.y = bp.y;
+    applied.rotation = bp.rotation + rotation_ik * alpha;
+    applied.scale_x = sx;
+    applied.scale_y = sy;
+    applied.shear_x = bp.shear_x;
+    applied.shear_y = bp.shear_y;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -281,21 +358,12 @@ fn apply_two(
     bend_direction: i32,
     softness: f32,
     stretch: bool,
-    scale_y_mode: crate::ScaleYMode,
+    scale_y_mode: ScaleYMode,
     alpha: f32,
 ) {
     const EPSILON: f32 = 1.0e-5;
     const PI: f32 = std::f32::consts::PI;
     const RAD_DEG: f32 = 180.0 / PI;
-
-    if parent_index >= skeleton.bones.len() || child_index >= skeleton.bones.len() {
-        return;
-    }
-    if skeleton.bones[parent_index].inherit != crate::Inherit::Normal
-        || skeleton.bones[child_index].inherit != crate::Inherit::Normal
-    {
-        return;
-    }
 
     let Some(pp_index) = skeleton.bones[parent_index].parent else {
         return;
@@ -304,10 +372,14 @@ fn apply_two(
         return;
     }
 
-    let (px, py, parent_rotation, psx0, psy0) = {
-        let p = &skeleton.bones[parent_index];
-        (p.ax, p.ay, p.arotation, p.ascale_x, p.ascale_y)
-    };
+    let pp_bone = *skeleton.bones[parent_index].applied();
+    let (px, py, parent_rotation, psx0, psy0) = (
+        pp_bone.x,
+        pp_bone.y,
+        pp_bone.rotation,
+        pp_bone.scale_x,
+        pp_bone.scale_y,
+    );
     let mut psx = psx0;
     let mut psy = psy0;
     let mut os1 = 0.0f32;
@@ -322,18 +394,16 @@ fn apply_two(
         s2 = -s2;
     }
 
-    let (cx, child_ay, child_rotation, csx0, csy0, child_shear_x, child_shear_y) = {
-        let c = &skeleton.bones[child_index];
-        (
-            c.ax,
-            c.ay,
-            c.arotation,
-            c.ascale_x,
-            c.ascale_y,
-            c.ashear_x,
-            c.ashear_y,
-        )
-    };
+    let cp_bone = *skeleton.bones[child_index].applied();
+    let (cx, child_ay, child_rotation, csx0, csy0, child_shear_x, child_shear_y) = (
+        cp_bone.x,
+        cp_bone.y,
+        cp_bone.rotation,
+        cp_bone.scale_x,
+        cp_bone.scale_y,
+        cp_bone.shear_x,
+        cp_bone.shear_y,
+    );
     let mut csx = csx0;
     let mut os2 = 0.0f32;
     if csx < 0.0 {
@@ -378,17 +448,17 @@ fn apply_two(
             target_y,
             false,
             stretch,
-            crate::ScaleYMode::None,
+            ScaleYMode::None,
             alpha,
         );
-        let child = &mut skeleton.bones[child_index];
-        child.ax = cx;
-        child.ay = cy;
-        child.arotation = 0.0;
-        child.ascale_x = csx0;
-        child.ascale_y = csy0;
-        child.ashear_x = child_shear_x;
-        child.ashear_y = child_shear_y;
+        let child = skeleton.bones[child_index].applied_mut();
+        child.x = cx;
+        child.y = cy;
+        child.rotation = 0.0;
+        child.scale_x = csx0;
+        child.scale_y = csy0;
+        child.shear_x = child_shear_x;
+        child.shear_y = child_shear_y;
         return;
     }
 
@@ -396,8 +466,7 @@ fn apply_two(
         .data
         .bones
         .get(child_index)
-        .map(|d| d.length)
-        .unwrap_or(0.0)
+        .map_or(0.0, |d| d.length)
         * csx;
 
     let x = target_x - pp_wx;
@@ -431,27 +500,18 @@ fn apply_two(
             cos = -1.0;
             a2 = PI * bend_dir;
         } else if cos > 1.0 {
-            if cos <= 1.0 + f32::EPSILON {
-                cos = 1.0 - f32::EPSILON;
-                a2 = acos_f32(cos) * bend_dir;
-            } else {
-                cos = 1.0;
-                a2 = 0.0;
-                if stretch {
-                    let s = (sqrt_f32(dd) / (l1 + l2u) - 1.0) * alpha + 1.0;
-                    {
-                        let parent = &mut skeleton.bones[parent_index];
-                        parent.ascale_x *= s;
-                        match scale_y_mode {
-                            crate::ScaleYMode::Uniform => {
-                                parent.ascale_y *= s;
-                            }
-                            crate::ScaleYMode::Volume => {
-                                parent.ascale_y /= if s < 0.7 { 0.25 + 0.642857 * s } else { s };
-                            }
-                            crate::ScaleYMode::None => {}
-                        }
+            cos = 1.0;
+            a2 = 0.0;
+            if stretch {
+                let s = (sqrt_f32(dd) / (l1 + l2u) - 1.0) * alpha + 1.0;
+                let parent = skeleton.bones[parent_index].applied_mut();
+                parent.scale_x *= s;
+                match scale_y_mode {
+                    ScaleYMode::Uniform => parent.scale_y *= s,
+                    ScaleYMode::Volume => {
+                        parent.scale_y /= if s < 0.7 { 0.25 + 0.642857 * s } else { s };
                     }
+                    ScaleYMode::None => {}
                 }
             }
         } else {
@@ -529,35 +589,25 @@ fn apply_two(
 
     let os = atan2_radians(cy, cx) * s2;
 
-    a1 = (a1 - os) * RAD_DEG + os1 - parent_rotation;
-    if a1 > 180.0 {
-        a1 -= 360.0;
-    } else if a1 <= -180.0 {
-        a1 += 360.0;
-    }
+    a1 = shortest_rotation((a1 - os) * RAD_DEG + os1 - parent_rotation);
+    a2 = shortest_rotation(((a2 + os) * RAD_DEG - child_shear_x) * s2 + os2 - child_rotation);
 
-    a2 = ((a2 + os) * RAD_DEG - child_shear_x) * s2 + os2 - child_rotation;
-    if a2 > 180.0 {
-        a2 -= 360.0;
-    } else if a2 <= -180.0 {
-        a2 += 360.0;
-    }
+    let parent = skeleton.bones[parent_index].applied_mut();
+    parent.x = px;
+    parent.y = py;
+    parent.rotation = parent_rotation + a1 * alpha;
 
-    let parent = &mut skeleton.bones[parent_index];
-    parent.ax = px;
-    parent.ay = py;
-    parent.arotation = parent_rotation + a1 * alpha;
-
-    let child = &mut skeleton.bones[child_index];
-    child.ax = cx;
-    child.ay = cy;
-    child.arotation = child_rotation + a2 * alpha;
-    child.ascale_x = csx0;
-    child.ascale_y = csy0;
-    child.ashear_x = child_shear_x;
-    child.ashear_y = child_shear_y;
+    let child = skeleton.bones[child_index].applied_mut();
+    child.x = cx;
+    child.y = cy;
+    child.rotation = child_rotation + a2 * alpha;
+    child.scale_x = csx0;
+    child.scale_y = csy0;
+    child.shear_x = child_shear_x;
+    child.shear_y = child_shear_y;
 }
 
+#[inline]
 fn signum(v: f32) -> f32 {
     if v > 0.0 {
         1.0
@@ -568,6 +618,7 @@ fn signum(v: f32) -> f32 {
     }
 }
 
+#[inline]
 fn shortest_rotation(mut degrees: f32) -> f32 {
     if degrees > 180.0 {
         degrees -= 360.0;

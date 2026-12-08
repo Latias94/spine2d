@@ -1,17 +1,17 @@
 //! Pure Rust runtime for Spine 4.3 exported data (unofficial).
 //!
 //! This crate is renderer-agnostic. Rendering integrations live in separate crates
-//! (e.g. `spine2d-wgpu`).
+//! (e.g. `spine2d-wgpu`, `spine2d-bevy`, `spine2d-web`).
 
 #![forbid(unsafe_code)]
 
 mod atlas;
+mod bounds;
 mod error;
 #[cfg(any(feature = "json", feature = "binary"))]
 mod export_version;
 mod geometry;
-#[cfg(any(feature = "json", feature = "binary"))]
-mod ids;
+mod limits;
 mod model;
 mod render;
 mod runtime;
@@ -23,10 +23,28 @@ pub mod json;
 pub mod binary;
 
 pub use atlas::*;
+pub use bounds::*;
 pub use error::*;
+pub use geometry::{SkeletonClipper, Triangulator};
+pub use limits::*;
 pub use model::*;
 pub use render::*;
 pub use runtime::*;
+
+// Compile-time concurrency guarantee: every primary runtime and data type is `Send + Sync`.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SkeletonData>();
+    assert_send_sync::<Skeleton>();
+    assert_send_sync::<Animation>();
+    assert_send_sync::<AnimationStateData>();
+    assert_send_sync::<AnimationState>();
+    assert_send_sync::<Atlas>();
+    assert_send_sync::<SkeletonRenderer>();
+    assert_send_sync::<SkeletonBounds>();
+    assert_send_sync::<SkeletonPhysicsMovement>();
+    assert_send_sync::<DrawList>();
+};
 
 #[cfg(test)]
 mod geometry_tests;

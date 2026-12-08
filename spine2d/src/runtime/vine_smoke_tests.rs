@@ -2,11 +2,18 @@ use crate::{Skeleton, SkeletonData};
 use std::path::PathBuf;
 
 fn vine_pro_json_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("SPINE2D_UPSTREAM_EXAMPLES_DIR") {
+        let p = PathBuf::from(dir).join("vine/export/vine-pro.json");
+        if p.is_file() {
+            return p;
+        }
+    }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
         manifest_dir.join("../assets/spine-runtimes/examples/vine/export/vine-pro.json"),
         manifest_dir.join("../third_party/spine-runtimes/examples/vine/export/vine-pro.json"),
         manifest_dir.join("../.cache/spine-runtimes/examples/vine/export/vine-pro.json"),
+        manifest_dir.join("../repo-ref/spine-runtimes/examples/vine/export/vine-pro.json"),
     ];
     for p in candidates {
         if p.is_file() {
@@ -14,8 +21,7 @@ fn vine_pro_json_path() -> PathBuf {
         }
     }
     panic!(
-        "Upstream Spine vine example not found. Run `./scripts/import_spine_runtimes_examples.zsh --mode json` \
-or set SPINE2D_UPSTREAM_EXAMPLES_DIR to <spine-runtimes>/examples."
+        "Upstream Spine vine example not found. Set SPINE2D_UPSTREAM_EXAMPLES_DIR to <spine-runtimes>/examples."
     );
 }
 
@@ -27,7 +33,7 @@ fn vine_pro_json_parses_and_updates_world_transform() {
 
     let mut skeleton = Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     for bone in &skeleton.bones {
         assert!(bone.world_x.is_finite());

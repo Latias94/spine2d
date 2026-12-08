@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation};
+use crate::{MixFrom, Skeleton, SkeletonData};
 
 const SKELETON_WITH_PATH_CONSTRAINT_AND_TIMELINES: &str = r#"
 {
@@ -89,13 +88,24 @@ fn path_constraint_timelines_update_runtime_values() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.path_constraints[0].mix_rotate, 0.5);
-    assert_approx(skeleton.path_constraints[0].mix_x, 0.5);
-    assert_approx(skeleton.path_constraints[0].mix_y, 0.5);
-    assert_approx(skeleton.path_constraints[0].position, 5.0);
-    assert_approx(skeleton.path_constraints[0].spacing, 2.5);
+    assert_approx(skeleton.path_constraints[0].mix_rotate(), 0.5);
+    assert_approx(skeleton.path_constraints[0].mix_x(), 0.5);
+    assert_approx(skeleton.path_constraints[0].mix_y(), 0.5);
+    assert_approx(skeleton.path_constraints[0].position(), 5.0);
+    assert_approx(skeleton.path_constraints[0].spacing(), 2.5);
 }
 
 #[test]
@@ -105,13 +115,24 @@ fn path_constraint_timelines_apply_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, -0.5, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        -0.5,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.path_constraints[0].mix_rotate, -0.25);
-    assert_approx(skeleton.path_constraints[0].mix_x, -0.25);
-    assert_approx(skeleton.path_constraints[0].mix_y, -0.25);
-    assert_approx(skeleton.path_constraints[0].position, -2.5);
-    assert_approx(skeleton.path_constraints[0].spacing, -1.25);
+    assert_approx(skeleton.path_constraints[0].mix_rotate(), -0.25);
+    assert_approx(skeleton.path_constraints[0].mix_x(), -0.25);
+    assert_approx(skeleton.path_constraints[0].mix_y(), -0.25);
+    assert_approx(skeleton.path_constraints[0].position(), -2.5);
+    assert_approx(skeleton.path_constraints[0].spacing(), -1.25);
 }
 
 #[test]
@@ -121,10 +142,21 @@ fn path_constraint_timeline_keys_only_read_official_value_field() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.path_constraints[0].position, 0.0);
-    assert_approx(skeleton.path_constraints[0].spacing, 0.0);
+    assert_approx(skeleton.path_constraints[0].position(), 0.0);
+    assert_approx(skeleton.path_constraints[0].spacing(), 0.0);
 }
 
 #[test]
@@ -143,5 +175,5 @@ fn unknown_path_timeline_is_ignored_before_decoding_keys() {
         SkeletonData::from_json_str(&json.to_string()).expect("unknown path timeline is ignored");
     let animation = data.find_animation("unknown").unwrap();
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }

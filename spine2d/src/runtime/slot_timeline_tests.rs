@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation, build_draw_list};
+use crate::{MixFrom, Skeleton, SkeletonData, build_draw_list};
 
 const SKELETON_ATTACHMENT_TIMELINE: &str = r#"
 {
@@ -110,17 +109,39 @@ fn slot_attachment_timeline_switches_attachment() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("anim").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.25, false, 1.0, MixBlend::First);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("a"));
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.25,
+        false,
+        None,
+        1.0,
+        MixFrom::First,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("a"));
 
-    apply_animation(animation, &mut skeleton, 0.75, false, 1.0, MixBlend::First);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("b"));
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.75,
+        false,
+        None,
+        1.0,
+        MixFrom::First,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("b"));
 
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
-    assert_eq!(draw_list.draws[0].texture_path, "b.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "b.png");
 }
 
 #[test]
@@ -129,16 +150,29 @@ fn draw_order_timeline_reorders_slots() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("anim").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
-    assert_eq!(skeleton.draw_order, vec![0, 1]);
+    skeleton.update_world_transform(crate::Physics::None);
+    assert_eq!(skeleton.draw_order(), &[0, 1]);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::First);
-    assert_eq!(skeleton.draw_order, vec![1, 0]);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::First,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.draw_order_pose(), &[1, 0]);
+    skeleton.update_world_transform(crate::Physics::None);
+    assert_eq!(skeleton.draw_order(), &[1, 0]);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 2);
-    assert_eq!(draw_list.draws[0].texture_path, "b.png");
-    assert_eq!(draw_list.draws[1].texture_path, "a.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "b.png");
+    assert_eq!(draw_list.draws[1].texture_path.as_ref(), "a.png");
 }
 
 #[test]
@@ -147,11 +181,33 @@ fn draw_order_folder_timeline_reorders_only_folder_slots() {
     let mut skeleton = Skeleton::new(data.clone());
     let animation = data.find_animation("anim").unwrap();
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::First);
-    assert_eq!(skeleton.draw_order, vec![3, 0, 2, 1]);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::First,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.draw_order_pose(), &[3, 0, 2, 1]);
 
-    apply_animation(animation, &mut skeleton, 1.0, false, 1.0, MixBlend::First);
-    assert_eq!(skeleton.draw_order, vec![3, 0, 1, 2]);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        1.0,
+        false,
+        None,
+        1.0,
+        MixFrom::First,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.draw_order_pose(), &[3, 0, 1, 2]);
 }

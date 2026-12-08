@@ -1,11 +1,11 @@
-use crate::runtime::{AnimationState, AnimationStateData, MixBlend};
+use crate::model::SkeletonDataId;
+use crate::runtime::{AnimationState, AnimationStateData};
 use crate::{
     Animation, AttachmentData, AttachmentFrame, AttachmentTimeline, BlendMode, BoneData,
     BoneTimeline, Curve, DrawOrderFolderFrame, DrawOrderFolderTimeline, DrawOrderFrame,
-    DrawOrderTimeline, Inherit, RegionAttachmentData, Skeleton, SkeletonData, SkinData, SlotData,
-    TranslateTimeline, Vec2Frame, apply_animation,
+    DrawOrderTimeline, Inherit, MixFrom, RegionAttachmentData, SequenceDef, Skeleton, SkeletonData,
+    SkinData, SlotData, Timeline, TranslateTimeline, Vec2Frame,
 };
-use indexmap::IndexMap;
 use std::sync::Arc;
 
 fn assert_approx(actual: f32, expected: f32) {
@@ -17,47 +17,52 @@ fn assert_approx(actual: f32, expected: f32) {
 }
 
 fn base_skeleton_data() -> SkeletonData {
-    SkeletonData {
-        spine_version: None,
-        name: String::new(),
-        hash: String::new(),
+    let mut data = SkeletonData::new_with_id(SkeletonDataId::next());
+    data.bones = vec![BoneData {
+        index: 0,
+        name: "root".to_string(),
+        parent: None,
+        length: 0.0,
         x: 0.0,
         y: 0.0,
-        width: 0.0,
-        height: 0.0,
-        fps: crate::SkeletonData::DEFAULT_FPS,
-        images_path: String::new(),
-        audio_path: String::new(),
-        reference_scale: 100.0,
-        bones: vec![BoneData {
-            name: "root".to_string(),
-            parent: None,
-            length: 0.0,
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            shear_x: 0.0,
-            shear_y: 0.0,
-            inherit: Inherit::Normal,
-            skin_required: false,
-            ..Default::default()
-        }],
-        slots: Vec::new(),
-        skins: Vec::new(),
-        default_skin: None,
-        events: Vec::new(),
-        animations: Vec::new(),
-        ik_constraints: Vec::new(),
-        transform_constraints: Vec::new(),
-        path_constraints: Vec::new(),
-        physics_constraints: Vec::new(),
-        slider_constraints: Vec::new(),
-    }
+        rotation: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        shear_x: 0.0,
+        shear_y: 0.0,
+        inherit: Inherit::Normal,
+        skin_required: false,
+        ..Default::default()
+    }];
+    data
+}
+
+fn finish_data(mut data: SkeletonData) -> Arc<SkeletonData> {
+    data.rebuild_indices();
+    Arc::new(data)
+}
+
+fn region_att(id: u32, name: &str) -> AttachmentData {
+    AttachmentData::Region(RegionAttachmentData {
+        attachment_id: id,
+        timeline_attachment_id: id,
+        name: name.to_string(),
+        path: format!("{name}.png"),
+        sequence: SequenceDef::default_single(id),
+        color: [1.0, 1.0, 1.0, 1.0],
+        timeline_slots: Vec::new(),
+        x: 0.0,
+        y: 0.0,
+        rotation: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        width: 1.0,
+        height: 1.0,
+    })
 }
 
 fn set_named_default_skin(data: &mut SkeletonData) {
+    data.rebuild_indices();
     let default_skin = data.find_skin(SkeletonData::DEFAULT_SKIN_NAME).cloned();
     data.set_default_skin(default_skin.as_ref());
 }
@@ -177,13 +182,12 @@ fn additive_path_physics_json() -> String {
     .to_string()
 }
 
-fn translate_animation(name: &str, x: f32) -> Animation {
-    crate::runtime::finalize_animation(Animation {
-        name: name.to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: vec![BoneTimeline::Translate(TranslateTimeline {
+fn translate_animation(name: &str, x: f32) -> Arc<Animation> {
+    Arc::new(Animation::from_timelines(
+        name.to_string(),
+        0.0,
+        Animation::DEFAULT_COLOR,
+        vec![Timeline::Bone(BoneTimeline::Translate(TranslateTimeline {
             bone_index: 0,
             frames: vec![Vec2Frame {
                 time: 0.0,
@@ -191,54 +195,14 @@ fn translate_animation(name: &str, x: f32) -> Animation {
                 y: 0.0,
                 curve: [Curve::Linear; 2],
             }],
-        })],
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    })
+        }))],
+        Vec::new(),
+        None,
+    ))
 }
 
-fn empty_test_animation(name: &str) -> Animation {
-    crate::runtime::finalize_animation(Animation {
-        name: name.to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    })
+fn empty_test_animation(name: &str) -> Arc<Animation> {
+    Arc::new(Animation::new(name))
 }
 
 fn additive_mix_out_x(additive: bool) -> f32 {
@@ -248,25 +212,25 @@ fn additive_mix_out_x(additive: bool) -> f32 {
         translate_animation("from", 10.0),
         empty_test_animation("to"),
     ];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("from", "to", 1.0);
+    state_data.set_mix("from", "to", 1.0).unwrap();
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    state.set_animation(1, "from", false);
+    state.set_animation(0, "base", false).unwrap();
+    state.set_animation(1, "from", false).unwrap();
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    let to = state.set_animation(1, "to", false);
+    let to = state.set_animation(1, "to", false).unwrap();
     to.set_additive(&mut state, additive);
     state.update(0.5);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    skeleton.bones[0].x
+    skeleton.bones[0].x()
 }
 
 fn setup_two_track_translate_state(
@@ -278,13 +242,13 @@ fn setup_two_track_translate_state(
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base, anim_overlay];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    let overlay = state.set_animation(1, "overlay", false);
+    state.set_animation(0, "base", false).unwrap();
+    let overlay = state.set_animation(1, "overlay", false).unwrap();
     overlay.set_alpha(&mut state, overlay_alpha);
     overlay.set_additive(&mut state, overlay_additive);
 
@@ -297,8 +261,8 @@ fn setup_additive_path_physics_state() -> (AnimationState, Skeleton) {
     let mut state = AnimationState::new(state_data);
     let skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    let overlay = state.set_animation(1, "overlay", false);
+    state.set_animation(0, "base", false).unwrap();
+    let overlay = state.set_animation(1, "overlay", false).unwrap();
     overlay.set_additive(&mut state, true);
 
     (state, skeleton)
@@ -320,7 +284,7 @@ fn track_entry_additive_variants_match_cpp_current_entry_pose() {
         skeleton.setup_pose();
         state.apply(&mut skeleton);
 
-        assert_approx(skeleton.bones[0].x, expected_x);
+        assert_approx(skeleton.bones[0].x(), expected_x);
     }
 }
 
@@ -331,7 +295,7 @@ fn track_entry_additive_adds_current_pose() {
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    assert_approx(skeleton.bones[0].x, 13.0);
+    assert_approx(skeleton.bones[0].x(), 13.0);
 }
 
 #[test]
@@ -340,20 +304,20 @@ fn track_entry_mix_interpolation_smooth_changes_mix_percentage() {
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    let fade = state.set_empty_animation(0, 1.0);
+    state.set_animation(0, "base", false).unwrap();
+    let fade = state.set_empty_animation(0, 1.0).unwrap();
     fade.set_mix_interpolation(&mut state, crate::runtime::MixInterpolation::Smooth);
 
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    assert_approx(skeleton.bones[0].x, 8.4375);
+    assert_approx(skeleton.bones[0].x(), 8.4375);
 }
 
 #[test]
@@ -362,19 +326,19 @@ fn track_entry_mix_interpolation_defaults_to_linear() {
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    state.set_empty_animation(0, 1.0);
+    state.set_animation(0, "base", false).unwrap();
+    state.set_empty_animation(0, 1.0).unwrap();
 
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    assert_approx(skeleton.bones[0].x, 7.5);
+    assert_approx(skeleton.bones[0].x(), 7.5);
 }
 
 #[test]
@@ -383,10 +347,10 @@ fn track_entry_mix_interpolation_keeps_negative_linear_mix() {
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
-    let entry = state.set_empty_animation(0, 1.0);
+    let entry = state.set_empty_animation(0, 1.0).unwrap();
     entry.set_mix_time(&mut state, -0.25);
 
     assert_approx(
@@ -405,30 +369,30 @@ fn completed_hold_mix_chain_detaches_current_mixing_from() {
 
     let mut data = base_skeleton_data();
     data.animations = vec![from_anim, to_anim];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("from", "to", 0.5);
+    state_data.set_mix("from", "to", 0.5).unwrap();
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "from", false);
+    state.set_animation(0, "from", false).unwrap();
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    let to = state.set_animation(0, "to", false);
+    let to = state.set_animation(0, "to", false).unwrap();
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert!(to.get_mixing_from(&state).is_some());
+    assert!(to.mixing_from(&state).is_some());
 
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert!(to.get_mixing_from(&state).is_some());
+    assert!(to.mixing_from(&state).is_some());
 
     state.update(0.0);
-    assert_eq!(to.get_mixing_from(&state), None);
+    assert_eq!(to.mixing_from(&state), None);
 }
 
 #[test]
@@ -438,18 +402,18 @@ fn completed_hold_mix_chain_with_negative_track_time_still_detaches() {
 
     let mut data = base_skeleton_data();
     data.animations = vec![from_anim, to_anim];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("from", "to", 0.5);
+    state_data.set_mix("from", "to", 0.5).unwrap();
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "from", false);
+    state.set_animation(0, "from", false).unwrap();
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    let to = state.set_animation(0, "to", false);
+    let to = state.set_animation(0, "to", false).unwrap();
     to.set_time_scale(&mut state, 0.0);
     to.set_track_time(&mut state, -0.1);
     to.set_mix_time(&mut state, 0.5);
@@ -461,183 +425,55 @@ fn completed_hold_mix_chain_with_negative_track_time_still_detaches() {
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    assert_eq!(to.get_mixing_from(&state), None);
+    assert_eq!(to.mixing_from(&state), None);
 }
 
 #[test]
 fn track_entry_additive_mixes_out_as_additive() {
-    let anim_base = crate::runtime::finalize_animation(Animation {
-        name: "base".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: vec![BoneTimeline::Translate(TranslateTimeline {
-            bone_index: 0,
-            frames: vec![Vec2Frame {
-                time: 0.0,
-                x: 10.0,
-                y: 0.0,
-                curve: [Curve::Linear; 2],
-            }],
-        })],
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
-    let anim_overlay = crate::runtime::finalize_animation(Animation {
-        name: "overlay".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: vec![BoneTimeline::Translate(TranslateTimeline {
-            bone_index: 0,
-            frames: vec![Vec2Frame {
-                time: 0.0,
-                x: 3.0,
-                y: 0.0,
-                curve: [Curve::Linear; 2],
-            }],
-        })],
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+    let anim_base = translate_animation("base", 10.0);
+    let anim_overlay = translate_animation("overlay", 3.0);
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base, anim_overlay];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let state_data = AnimationStateData::new(data.clone());
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
-    let overlay = state.set_animation(1, "overlay", false);
+    state.set_animation(0, "base", false).unwrap();
+    let overlay = state.set_animation(1, "overlay", false).unwrap();
     overlay.set_additive(&mut state, true);
 
-    state.set_empty_animation(1, 1.0);
+    state.set_empty_animation(1, 1.0).unwrap();
     state.update(0.5);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
 
-    assert_approx(skeleton.bones[0].x, 11.5);
+    assert_approx(skeleton.bones[0].x(), 11.5);
 }
 
 #[test]
 fn additive_next_entry_does_not_hold_outgoing_numeric_timeline() {
-    let anim_base = crate::runtime::finalize_animation(Animation {
-        name: "base".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: vec![BoneTimeline::Translate(TranslateTimeline {
-            bone_index: 0,
-            frames: vec![Vec2Frame {
-                time: 0.0,
-                x: 10.0,
-                y: 0.0,
-                curve: [Curve::Linear; 2],
-            }],
-        })],
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
-    let anim_overlay = crate::runtime::finalize_animation(Animation {
-        name: "overlay".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: vec![BoneTimeline::Translate(TranslateTimeline {
-            bone_index: 0,
-            frames: vec![Vec2Frame {
-                time: 0.0,
-                x: 5.0,
-                y: 0.0,
-                curve: [Curve::Linear; 2],
-            }],
-        })],
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+    let anim_base = translate_animation("base", 10.0);
+    let anim_overlay = translate_animation("overlay", 5.0);
 
     let mut data = base_skeleton_data();
     data.animations = vec![anim_base, anim_overlay];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("base", "overlay", 1.0);
+    state_data.set_mix("base", "overlay", 1.0).unwrap();
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "base", false);
+    state.set_animation(0, "base", false).unwrap();
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_approx(skeleton.bones[0].x, 10.0);
+    assert_approx(skeleton.bones[0].x(), 10.0);
 
-    let overlay = state.set_animation(0, "overlay", false);
+    let overlay = state.set_animation(0, "overlay", false).unwrap();
     overlay.set_additive(&mut state, true);
     state.update(0.5);
 
@@ -646,7 +482,7 @@ fn additive_next_entry_does_not_hold_outgoing_numeric_timeline() {
 
     // Upstream does not hold the outgoing base timeline against an additive incoming
     // timeline, but both entries still use the half-complete mix weight.
-    assert_approx(skeleton.bones[0].x, 7.5);
+    assert_approx(skeleton.bones[0].x(), 7.5);
 }
 
 #[test]
@@ -657,14 +493,14 @@ fn additive_path_and_physics_timelines_follow_upstream_add_rules() {
     state.update(0.5);
     state.apply(&mut skeleton);
 
-    assert_approx(skeleton.path_constraints[0].position, 13.0);
-    assert_approx(skeleton.path_constraints[0].spacing, 2.0);
-    assert_approx(skeleton.path_constraints[0].mix_rotate, 0.75);
-    assert_approx(skeleton.path_constraints[0].mix_x, 0.75);
-    assert_approx(skeleton.path_constraints[0].mix_y, 0.75);
+    assert_approx(skeleton.path_constraints[0].position(), 13.0);
+    assert_approx(skeleton.path_constraints[0].spacing(), 2.0);
+    assert_approx(skeleton.path_constraints[0].mix_rotate(), 0.75);
+    assert_approx(skeleton.path_constraints[0].mix_x(), 0.75);
+    assert_approx(skeleton.path_constraints[0].mix_y(), 0.75);
 
-    assert_approx(skeleton.physics_constraints[0].wind, 7.0);
-    assert_approx(skeleton.physics_constraints[1].inertia, 0.8);
+    assert_approx(skeleton.physics_constraints[0].wind(), 7.0);
+    assert_approx(skeleton.physics_constraints[1].inertia(), 0.8);
 }
 
 #[test]
@@ -674,238 +510,135 @@ fn physics_constraint_timeline_applies_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, -0.5, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        -0.5,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.physics_constraints[0].get_wind(), -2.5);
-    assert_approx(skeleton.physics_constraints[1].get_inertia(), 0.1);
+    assert_approx(skeleton.physics_constraints[0].wind(), -2.5);
+    assert_approx(skeleton.physics_constraints[1].inertia(), 0.1);
 }
 
 #[test]
 fn mixing_thresholds_gate_attachment_and_draw_order_from_mixing_from() {
-    let anim_a = crate::runtime::finalize_animation(Animation {
-        name: "a".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: vec![AttachmentTimeline {
-            slot_index: 0,
-            frames: vec![AttachmentFrame {
-                time: 0.0,
-                name: Some("A".to_string()),
-            }],
-        }],
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: Some(DrawOrderTimeline {
-            frames: vec![DrawOrderFrame {
-                time: 0.0,
-                draw_order_to_setup_index: Some(vec![1, 0]),
-            }],
-        }),
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+    let anim_a = Arc::new(Animation::from_timelines(
+        "a".to_string(),
+        0.0,
+        Animation::DEFAULT_COLOR,
+        vec![
+            Timeline::SlotAttachment(AttachmentTimeline {
+                slot_index: 0,
+                frames: vec![AttachmentFrame {
+                    time: 0.0,
+                    name: Some(Arc::from("A")),
+                }],
+            }),
+            Timeline::DrawOrder(DrawOrderTimeline {
+                frames: vec![DrawOrderFrame {
+                    time: 0.0,
+                    draw_order_to_setup_index: Some(vec![1, 0]),
+                }],
+            }),
+        ],
+        Vec::new(),
+        None,
+    ));
 
     // B does not key attachments/draw order, so A can be held via mix thresholds.
-    let anim_b = crate::runtime::finalize_animation(Animation {
-        name: "b".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+    let anim_b = empty_test_animation("b");
 
     let mut data = base_skeleton_data();
     data.slots = vec![
         SlotData {
+            index: 0,
             name: "s0".to_string(),
             bone: 0,
-            attachment: Some("setup0".to_string()),
+            attachment: Some(Arc::from("setup0")),
             setup_pose: crate::SlotSetupPose::default(),
             blend: BlendMode::Normal,
             ..Default::default()
         },
         SlotData {
+            index: 1,
             name: "s1".to_string(),
             bone: 0,
-            attachment: Some("setup1".to_string()),
+            attachment: Some(Arc::from("setup1")),
             setup_pose: crate::SlotSetupPose::default(),
             blend: BlendMode::Normal,
             ..Default::default()
         },
     ];
 
-    // Attachments must exist in a skin to be applied by attachment timelines or setup poses.
-    let mut attachments = vec![IndexMap::new(), IndexMap::new()];
-    attachments[0].insert(
-        "setup0".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "setup0".to_string(),
-            path: "setup0.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "setup0".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 1.0,
-            height: 1.0,
-        }),
-    );
-    attachments[0].insert(
-        "A".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "A".to_string(),
-            path: "A.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "A".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 1.0,
-            height: 1.0,
-        }),
-    );
-    attachments[1].insert(
-        "setup1".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "setup1".to_string(),
-            path: "setup1.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "setup1".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 1.0,
-            height: 1.0,
-        }),
-    );
-    data.skins.push(SkinData {
-        name: "default".to_string(),
-        color: SkinData::DEFAULT_COLOR,
-        attachments,
-        bones: Vec::new(),
-        ik_constraints: Vec::new(),
-        transform_constraints: Vec::new(),
-        path_constraints: Vec::new(),
-        physics_constraints: Vec::new(),
-        slider_constraints: Vec::new(),
-    });
+    let mut default_skin = SkinData::new("default");
+    default_skin.set_attachment(0, "setup0", region_att(1, "setup0"));
+    default_skin.set_attachment(0, "A", region_att(2, "A"));
+    default_skin.set_attachment(1, "setup1", region_att(3, "setup1"));
+    data.skins.push(default_skin);
     set_named_default_skin(&mut data);
 
     data.animations = vec![anim_a, anim_b];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("a", "b", 1.0);
+    state_data.set_mix("a", "b", 1.0).unwrap();
 
     let mut state = AnimationState::new(state_data);
     let mut skeleton = Skeleton::new(data);
 
-    let a = state.set_animation(0, "a", false);
+    let a = state.set_animation(0, "a", false).unwrap();
     a.set_mix_attachment_threshold(&mut state, 0.5);
     a.set_mix_draw_order_threshold(&mut state, 0.5);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("A"));
-    assert_eq!(skeleton.draw_order, vec![1, 0]);
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("A"));
+    assert_eq!(skeleton.draw_order_pose(), &[1, 0]);
 
-    state.set_animation(0, "b", false);
+    state.set_animation(0, "b", false).unwrap();
 
     // mix=0.4: mixingFrom(A) still applies attachment/draw order.
     state.update(0.4);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("A"));
-    assert_eq!(skeleton.draw_order, vec![1, 0]);
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("A"));
+    assert_eq!(skeleton.draw_order_pose(), &[1, 0]);
 
     // mix=0.6: mixingFrom(A) no longer applies attachment/draw order.
     state.update(0.2);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("setup0"));
-    assert_eq!(skeleton.draw_order, vec![0, 1]);
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("setup0"));
+    assert_eq!(skeleton.draw_order_pose(), &[0, 1]);
 }
 
 #[test]
 fn draw_order_current_mix_out_does_not_keep_mixing_from_alive() {
-    let draw_order_anim = crate::runtime::finalize_animation(Animation {
-        name: "draw".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: Some(DrawOrderTimeline {
+    let draw_order_anim = Arc::new(Animation::from_timelines(
+        "draw".to_string(),
+        0.0,
+        Animation::DEFAULT_COLOR,
+        vec![Timeline::DrawOrder(DrawOrderTimeline {
             frames: vec![DrawOrderFrame {
                 time: 0.0,
                 draw_order_to_setup_index: Some(vec![1, 0]),
             }],
-        }),
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+        })],
+        Vec::new(),
+        None,
+    ));
 
     let mut data = base_skeleton_data();
     data.slots = vec![
         SlotData {
+            index: 0,
             name: "s0".to_string(),
             bone: 0,
             attachment: None,
@@ -914,6 +647,7 @@ fn draw_order_current_mix_out_does_not_keep_mixing_from_alive() {
             ..Default::default()
         },
         SlotData {
+            index: 1,
             name: "s1".to_string(),
             bone: 0,
             attachment: None,
@@ -923,298 +657,166 @@ fn draw_order_current_mix_out_does_not_keep_mixing_from_alive() {
         },
     ];
     data.animations = vec![draw_order_anim];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "draw", true);
-    state.set_animation(1, "draw", false);
-    let empty = state.set_empty_animation(1, 0.5);
+    state.set_animation(0, "draw", true).unwrap();
+    state.set_animation(1, "draw", false).unwrap();
+    let empty = state.set_empty_animation(1, 0.5).unwrap();
 
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert!(empty.get_mixing_from(&state).is_some());
+    assert!(empty.mixing_from(&state).is_some());
 
     state.update(0.25);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert!(empty.get_mixing_from(&state).is_some());
+    assert!(empty.mixing_from(&state).is_some());
 
     state.update(0.0);
-    assert_eq!(empty.get_mixing_from(&state), None);
+    assert_eq!(empty.mixing_from(&state), None);
 }
 
 #[test]
 fn draw_order_folder_applies_after_draw_order_timeline() {
-    let anim_a = crate::runtime::finalize_animation(Animation {
-        name: "a".to_string(),
-        duration: 1.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: Some(DrawOrderTimeline {
-            frames: vec![DrawOrderFrame {
-                time: 0.0,
-                draw_order_to_setup_index: Some(vec![2, 1, 0]),
-            }],
-        }),
-        draw_order_folder_timelines: vec![DrawOrderFolderTimeline {
-            slots: vec![1, 2],
-            frames: vec![
-                DrawOrderFolderFrame {
-                    time: 0.5,
-                    folder_draw_order: Some(vec![1, 0]),
-                },
-                DrawOrderFolderFrame {
-                    time: 1.0,
-                    folder_draw_order: None,
-                },
-            ],
-        }],
-        timeline_order: Vec::new(),
-    });
+    let anim_a = Arc::new(Animation::from_timelines(
+        "a".to_string(),
+        1.0,
+        Animation::DEFAULT_COLOR,
+        vec![
+            Timeline::DrawOrder(DrawOrderTimeline {
+                frames: vec![DrawOrderFrame {
+                    time: 0.0,
+                    draw_order_to_setup_index: Some(vec![2, 1, 0]),
+                }],
+            }),
+            Timeline::DrawOrderFolder(DrawOrderFolderTimeline::new(
+                vec![1, 2],
+                vec![
+                    DrawOrderFolderFrame {
+                        time: 0.5,
+                        folder_draw_order: Some(vec![1, 0]),
+                    },
+                    DrawOrderFolderFrame {
+                        time: 1.0,
+                        folder_draw_order: None,
+                    },
+                ],
+            )),
+        ],
+        Vec::new(),
+        None,
+    ));
 
     let mut data = base_skeleton_data();
     data.slots = vec![
         SlotData {
+            index: 0,
             name: "s0".to_string(),
             bone: 0,
-            attachment: Some("setup0".to_string()),
+            attachment: Some(Arc::from("setup0")),
             setup_pose: crate::SlotSetupPose::default(),
             blend: BlendMode::Normal,
             ..Default::default()
         },
         SlotData {
+            index: 1,
             name: "s1".to_string(),
             bone: 0,
-            attachment: Some("setup1".to_string()),
+            attachment: Some(Arc::from("setup1")),
             setup_pose: crate::SlotSetupPose::default(),
             blend: BlendMode::Normal,
             ..Default::default()
         },
         SlotData {
+            index: 2,
             name: "s2".to_string(),
             bone: 0,
-            attachment: Some("setup2".to_string()),
+            attachment: Some(Arc::from("setup2")),
             setup_pose: crate::SlotSetupPose::default(),
             blend: BlendMode::Normal,
             ..Default::default()
         },
     ];
 
-    let mut attachments = vec![IndexMap::new(), IndexMap::new(), IndexMap::new()];
-    for (slot, name) in [
-        ("setup0", "setup0"),
-        ("setup1", "setup1"),
-        ("setup2", "setup2"),
-    ] {
-        let slot_index = match slot {
-            "setup0" => 0,
-            "setup1" => 1,
-            _ => 2,
-        };
-        attachments[slot_index].insert(
-            name.to_string(),
-            AttachmentData::Region(RegionAttachmentData {
-                name: name.to_string(),
-                path: format!("{name}.png"),
-                sequence: None,
-                color: [1.0, 1.0, 1.0, 1.0],
-                timeline_attachment: name.to_string(),
-                timeline_slots: Vec::new(),
-                x: 0.0,
-                y: 0.0,
-                rotation: 0.0,
-                scale_x: 1.0,
-                scale_y: 1.0,
-                width: 1.0,
-                height: 1.0,
-            }),
-        );
-    }
-
-    data.skins.push(SkinData {
-        name: "default".to_string(),
-        color: SkinData::DEFAULT_COLOR,
-        attachments,
-        bones: Vec::new(),
-        ik_constraints: Vec::new(),
-        transform_constraints: Vec::new(),
-        path_constraints: Vec::new(),
-        physics_constraints: Vec::new(),
-        slider_constraints: Vec::new(),
-    });
+    let mut default_skin = SkinData::new("default");
+    default_skin.set_attachment(0, "setup0", region_att(1, "setup0"));
+    default_skin.set_attachment(1, "setup1", region_att(2, "setup1"));
+    default_skin.set_attachment(2, "setup2", region_att(3, "setup2"));
+    data.skins.push(default_skin);
     set_named_default_skin(&mut data);
     data.animations = vec![anim_a];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
 
-    state.set_animation(0, "a", false);
+    state.set_animation(0, "a", false).unwrap();
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.draw_order, vec![1, 2, 0]);
+    assert_eq!(skeleton.draw_order_pose(), &[1, 2, 0]);
 
     state.update(0.6);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.draw_order, vec![2, 1, 0]);
+    assert_eq!(skeleton.draw_order_pose(), &[2, 1, 0]);
 
     state.update(0.5);
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.draw_order, vec![1, 2, 0]);
+    assert_eq!(skeleton.draw_order_pose(), &[1, 2, 0]);
 }
 
 #[test]
 fn track0_additive_does_not_override_alpha_attachment_threshold_for_attachments() {
-    let anim_a = crate::runtime::finalize_animation(Animation {
-        name: "a".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: vec![AttachmentTimeline {
+    let anim_a = Arc::new(Animation::from_timelines(
+        "a".to_string(),
+        0.0,
+        Animation::DEFAULT_COLOR,
+        vec![Timeline::SlotAttachment(AttachmentTimeline {
             slot_index: 0,
             frames: vec![AttachmentFrame {
                 time: 0.0,
-                name: Some("A".to_string()),
+                name: Some(Arc::from("A")),
             }],
-        }],
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
-    let anim_b = crate::runtime::finalize_animation(Animation {
-        name: "b".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+        })],
+        Vec::new(),
+        None,
+    ));
+    let anim_b = empty_test_animation("b");
 
     let mut data = base_skeleton_data();
     data.slots = vec![SlotData {
+        index: 0,
         name: "slot".to_string(),
         bone: 0,
-        attachment: Some("setup".to_string()),
+        attachment: Some(Arc::from("setup")),
         setup_pose: crate::SlotSetupPose::default(),
         blend: BlendMode::Normal,
         ..Default::default()
     }];
 
-    let mut attachments = vec![IndexMap::new()];
-    attachments[0].insert(
-        "setup".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "setup".to_string(),
-            path: "setup.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "setup".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 1.0,
-            height: 1.0,
-        }),
-    );
-    attachments[0].insert(
-        "A".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "A".to_string(),
-            path: "A.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "A".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 1.0,
-            height: 1.0,
-        }),
-    );
-    data.skins.push(SkinData {
-        name: "default".to_string(),
-        color: SkinData::DEFAULT_COLOR,
-        attachments,
-        bones: Vec::new(),
-        ik_constraints: Vec::new(),
-        transform_constraints: Vec::new(),
-        path_constraints: Vec::new(),
-        physics_constraints: Vec::new(),
-        slider_constraints: Vec::new(),
-    });
+    let mut default_skin = SkinData::new("default");
+    default_skin.set_attachment(0, "setup", region_att(1, "setup"));
+    default_skin.set_attachment(0, "A", region_att(2, "A"));
+    data.skins.push(default_skin);
     set_named_default_skin(&mut data);
     data.animations = vec![anim_a, anim_b];
-    let data = Arc::new(data);
+    let data = finish_data(data);
 
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
     let mut skeleton = Skeleton::new(data);
 
-    let a = state.set_animation(0, "a", false);
+    let a = state.set_animation(0, "a", false).unwrap();
     a.set_alpha(&mut state, 0.5);
     a.set_alpha_attachment_threshold(&mut state, 0.6);
     a.set_additive(&mut state, true);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].attachment.as_deref(), Some("setup"));
+    assert_eq!(skeleton.slots[0].attachment_name(), Some("setup"));
 }

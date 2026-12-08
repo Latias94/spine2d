@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation};
+use crate::{MixFrom, Skeleton, SkeletonData};
 use std::sync::Arc;
 
 const SKELETON_WITH_SLIDER_TIMELINES: &str = r#"
@@ -62,10 +61,21 @@ fn slider_timelines_update_runtime_values() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.slider_constraints[0].get_time(), 3.0);
-    assert_approx(skeleton.slider_constraints[0].get_mix(), 0.9);
+    assert_approx(skeleton.slider_constraints[0].time(), 3.0);
+    assert_approx(skeleton.slider_constraints[0].mix(), 0.9);
 }
 
 #[test]
@@ -75,10 +85,21 @@ fn slider_timelines_apply_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, -0.5, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        -0.5,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.slider_constraints[0].get_time(), 0.0);
-    assert_approx(skeleton.slider_constraints[0].get_mix(), 0.3);
+    assert_approx(skeleton.slider_constraints[0].time(), 0.0);
+    assert_approx(skeleton.slider_constraints[0].mix(), 0.3);
 }
 
 #[test]
@@ -110,8 +131,8 @@ fn slider_animation_name_only_binding_still_drives_runtime() {
     let mut skeleton = Skeleton::new(Arc::clone(&data));
     assert_eq!(data.find_slider_animations(&mut Vec::new()).len(), 1);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
-    assert_eq!(skeleton.get_draw_order(), &[1, 0]);
+    skeleton.update_world_transform(crate::Physics::None);
+    assert_eq!(skeleton.draw_order(), &[1, 0]);
 }
 
 #[test]
@@ -129,5 +150,5 @@ fn unknown_slider_timeline_is_ignored_before_decoding_keys() {
         SkeletonData::from_json_str(&json.to_string()).expect("unknown slider timeline is ignored");
     let animation = data.find_animation("unknown").unwrap();
 
-    assert_eq!(animation.get_timelines().count(), 0);
+    assert_eq!(animation.timelines().len(), 0);
 }

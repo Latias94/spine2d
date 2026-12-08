@@ -4,8 +4,25 @@ mod tests {
     use std::path::PathBuf;
 
     fn spineboy_json_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../assets/spine-runtimes/examples/spineboy/export/spineboy-pro.json")
+        if let Ok(dir) = std::env::var("SPINE2D_UPSTREAM_EXAMPLES_DIR") {
+            let p = PathBuf::from(dir).join("spineboy/export/spineboy-pro.json");
+            if p.is_file() {
+                return p;
+            }
+        }
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for rel in [
+            "../assets/spine-runtimes/examples/spineboy/export/spineboy-pro.json",
+            "../third_party/spine-runtimes/examples/spineboy/export/spineboy-pro.json",
+            "../.cache/spine-runtimes/examples/spineboy/export/spineboy-pro.json",
+            "../repo-ref/spine-runtimes/examples/spineboy/export/spineboy-pro.json",
+        ] {
+            let p = manifest_dir.join(rel);
+            if p.is_file() {
+                return p;
+            }
+        }
+        manifest_dir.join("../assets/spine-runtimes/examples/spineboy/export/spineboy-pro.json")
     }
 
     #[test]

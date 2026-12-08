@@ -1,48 +1,46 @@
 [package]
 name = "spine2d-web"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish = false
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-spine2d = { path = "../spine2d", version = "0.5.0", default-features = false, features = ["json"] }
-spine2d-wgpu = { path = "../spine2d-wgpu", version = "0.5.0", default-features = false, features = ["json"] }
+spine2d = { path = "../spine2d", version = "0.6.0", default-features = false, features = ["json", "binary"] }
+spine2d-wgpu = { path = "../spine2d-wgpu", version = "0.6.0", default-features = false, features = ["json", "binary", "webgl"] }
+wgpu = { workspace = true, features = ["webgl"] }
 serde.workspace = true
 serde_json.workspace = true
-
-[features]
-default = ["wgpu-29"]
-wgpu-29 = ["spine2d-wgpu/wgpu-29", "spine2d-wgpu/webgl"]
-wgpu-30 = ["spine2d-wgpu/wgpu-30", "spine2d-wgpu/webgl"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
 console_log = "1.1"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image.workspace = true
 js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
-  "Document",
-  "Element",
-  "Event",
-  "HtmlButtonElement",
-  "HtmlCanvasElement",
-  "HtmlInputElement",
-  "HtmlOptionElement",
-  "HtmlSelectElement",
-  "HtmlSpanElement",
-  "Location",
-  "Node",
-  "Response",
-  "Window",
+    "Document",
+    "Element",
+    "ErrorEvent",
+    "Event",
+    "HtmlButtonElement",
+    "HtmlCanvasElement",
+    "HtmlInputElement",
+    "HtmlOptionElement",
+    "HtmlSelectElement",
+    "HtmlSpanElement",
+    "Location",
+    "Node",
+    "Performance",
+    "Response",
+    "WebGl2RenderingContext",
+    "Window",
 ] }

@@ -813,15 +813,16 @@ fn triangles_from_rust(skeleton: &Skeleton, atlas: &Atlas) -> Vec<Triangle> {
     let draw_list = crate::build_draw_list_with_atlas(skeleton, atlas);
 
     let mut page_index_by_name: HashMap<&str, i32> = HashMap::new();
-    for (i, page) in atlas.get_pages().iter().enumerate() {
+    for (i, page) in atlas.pages().iter().enumerate() {
         page_index_by_name.insert(page.name.as_str(), i as i32);
     }
 
     let mut out = Vec::new();
     for (draw_i, draw) in draw_list.draws.iter().enumerate() {
-        let page = page_index_by_name
-            .get(draw.texture_path.as_str())
-            .copied()
+        let page = draw
+            .page_index
+            .map(|i| i as i32)
+            .or_else(|| page_index_by_name.get(draw.texture_path.as_ref()).copied())
             .unwrap_or(-1);
         let blend = match draw.blend {
             crate::BlendMode::Normal => "normal",
@@ -889,17 +890,17 @@ fn assert_render_parity(case: &RenderCase, golden_path: &Path) {
     skeleton.setup_pose();
 
     if let Some(skin_name) = case.skin {
-        skeleton.set_skin(Some(skin_name));
+        skeleton.set_skin(skin_name).unwrap();
         skeleton.setup_pose();
         skeleton.update_cache();
     }
 
     let mut state = AnimationState::new(AnimationStateData::new(data));
-    state.set_animation(0, case.anim, case.looped);
+    state.set_animation(0, case.anim, case.looped).unwrap();
     state.update(case.time);
     state.apply(&mut skeleton);
     skeleton.update(case.time);
-    skeleton.update_world_transform_with_physics(case.physics);
+    skeleton.update_world_transform(case.physics);
 
     let rust_tris = triangles_from_rust(&skeleton, &atlas);
 
@@ -1002,7 +1003,7 @@ fn step_animation(state: &mut AnimationState, skeleton: &mut Skeleton, dt: f32, 
     state.update(dt);
     state.apply(skeleton);
     skeleton.update(dt);
-    skeleton.update_world_transform_with_physics(physics);
+    skeleton.update_world_transform(physics);
 }
 
 fn apply_entry_command(
@@ -1036,14 +1037,14 @@ fn assert_render_scenario_parity(case: &RenderScenarioCase, golden_path: &Path) 
     for cmd in &case.commands {
         match *cmd {
             RenderScenarioCommand::Mix { from, to, duration } => {
-                state.get_data().set_mix(from, to, duration);
+                state.data_mut().set_mix(from, to, duration).unwrap();
             }
             RenderScenarioCommand::Set {
                 track,
                 animation,
                 looped,
             } => {
-                last_entry = Some(state.set_animation(track, animation, looped));
+                last_entry = Some(state.set_animation(track, animation, looped).unwrap());
             }
             RenderScenarioCommand::Step(dt) => {
                 step_animation(&mut state, &mut skeleton, dt, physics)

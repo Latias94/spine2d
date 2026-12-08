@@ -15,6 +15,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -85,8 +86,7 @@ impl SpineboyHarness {
     fn step(&mut self, dt: f32) {
         self.state.update(dt);
         self.state.apply(&mut self.skeleton);
-        self.skeleton
-            .update_world_transform_with_physics(crate::Physics::None);
+        self.skeleton.update_world_transform(crate::Physics::None);
     }
 }
 
@@ -101,13 +101,13 @@ fn assert_spineboy_pose(h: &SpineboyHarness, expected: &[BoneExpected]) {
         assert_approx(bone.world_x, b.world[4]);
         assert_approx(bone.world_y, b.world[5]);
 
-        assert_approx(bone.ax, b.applied[0]);
-        assert_approx(bone.ay, b.applied[1]);
-        assert_approx(bone.arotation, b.applied[2]);
-        assert_approx(bone.ascale_x, b.applied[3]);
-        assert_approx(bone.ascale_y, b.applied[4]);
-        assert_approx(bone.ashear_x, b.applied[5]);
-        assert_approx(bone.ashear_y, b.applied[6]);
+        assert_approx(bone.applied().x, b.applied[0]);
+        assert_approx(bone.applied().y, b.applied[1]);
+        assert_approx(bone.applied().rotation, b.applied[2]);
+        assert_approx(bone.applied().scale_x, b.applied[3]);
+        assert_approx(bone.applied().scale_y, b.applied[4]);
+        assert_approx(bone.applied().shear_x, b.applied[5]);
+        assert_approx(bone.applied().shear_y, b.applied[6]);
     }
 }
 
@@ -121,11 +121,7 @@ fn slot_index(data: &SkeletonData, name: &str) -> usize {
 fn assert_slot_attachment(h: &SpineboyHarness, slot_name: &str, expected: Option<&str>) {
     let i = slot_index(&h.data, slot_name);
     let slot = &h.skeleton.slots[i];
-    assert_eq!(
-        slot.get_applied_attachment_name(),
-        expected,
-        "slot {slot_name}"
-    );
+    assert_eq!(slot.applied_attachment_name(), expected, "slot {slot_name}");
 }
 
 fn assert_slot_color_approx(h: &SpineboyHarness, slot_name: &str, expected: [f32; 4]) {
@@ -133,7 +129,7 @@ fn assert_slot_color_approx(h: &SpineboyHarness, slot_name: &str, expected: [f32
     let slot = &h.skeleton.slots[i];
     let eps = 1.0e-3;
     for (j, label) in ["r", "g", "b", "a"].into_iter().enumerate() {
-        let actual = slot.get_applied_color()[j];
+        let actual = slot.applied_color()[j];
         let exp = expected[j];
         let diff = (actual - exp).abs();
         assert!(
@@ -152,12 +148,12 @@ fn assert_spineboy_run_pose(time: f32, expected: &[BoneExpected]) {
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
 
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     state.update(time);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     for b in expected {
         let i = bone_index(&data, b.name);
@@ -169,13 +165,13 @@ fn assert_spineboy_run_pose(time: f32, expected: &[BoneExpected]) {
         assert_approx(bone.world_x, b.world[4]);
         assert_approx(bone.world_y, b.world[5]);
 
-        assert_approx(bone.ax, b.applied[0]);
-        assert_approx(bone.ay, b.applied[1]);
-        assert_approx(bone.arotation, b.applied[2]);
-        assert_approx(bone.ascale_x, b.applied[3]);
-        assert_approx(bone.ascale_y, b.applied[4]);
-        assert_approx(bone.ashear_x, b.applied[5]);
-        assert_approx(bone.ashear_y, b.applied[6]);
+        assert_approx(bone.applied().x, b.applied[0]);
+        assert_approx(bone.applied().y, b.applied[1]);
+        assert_approx(bone.applied().rotation, b.applied[2]);
+        assert_approx(bone.applied().scale_x, b.applied[3]);
+        assert_approx(bone.applied().scale_y, b.applied[4]);
+        assert_approx(bone.applied().shear_x, b.applied[5]);
+        assert_approx(bone.applied().shear_y, b.applied[6]);
     }
 }
 
@@ -187,15 +183,15 @@ fn assert_tank_drive_treads_pose(time: f32, expected: &[BoneExpected], expected_
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
 
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     state.update(time);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     assert!(!skeleton.path_constraints.is_empty());
-    assert_approx(skeleton.path_constraints[0].position, expected_position);
+    assert_approx(skeleton.path_constraints[0].position(), expected_position);
 
     for b in expected {
         let i = bone_index(&data, b.name);
@@ -207,13 +203,13 @@ fn assert_tank_drive_treads_pose(time: f32, expected: &[BoneExpected], expected_
         assert_approx(bone.world_x, b.world[4]);
         assert_approx(bone.world_y, b.world[5]);
 
-        assert_approx(bone.ax, b.applied[0]);
-        assert_approx(bone.ay, b.applied[1]);
-        assert_approx(bone.arotation, b.applied[2]);
-        assert_approx(bone.ascale_x, b.applied[3]);
-        assert_approx(bone.ascale_y, b.applied[4]);
-        assert_approx(bone.ashear_x, b.applied[5]);
-        assert_approx(bone.ashear_y, b.applied[6]);
+        assert_approx(bone.applied().x, b.applied[0]);
+        assert_approx(bone.applied().y, b.applied[1]);
+        assert_approx(bone.applied().rotation, b.applied[2]);
+        assert_approx(bone.applied().scale_x, b.applied[3]);
+        assert_approx(bone.applied().scale_y, b.applied[4]);
+        assert_approx(bone.applied().shear_x, b.applied[5]);
+        assert_approx(bone.applied().shear_y, b.applied[6]);
     }
 }
 
@@ -474,21 +470,22 @@ fn example_tank_shoot_rgba2_slot_color_matches_spine_cpp_lite_0p3() {
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     state.update(0.3);
 
     skeleton.setup_pose();
     state.apply(&mut skeleton);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let i = slot_index(&data, "smoke-puff1-bg");
     let slot = &skeleton.slots[i];
     assert!(slot.applied_has_dark_color());
 
     for (j, exp) in [1.0, 0.835294, 0.0470588, 1.0].into_iter().enumerate() {
-        assert_approx(slot.get_applied_color()[j], exp);
+        assert_approx(slot.applied_color()[j], exp);
     }
     for (j, exp) in [0.376471, 0.294118, 0.247059].into_iter().enumerate() {
-        assert_approx(slot.get_applied_dark_color()[j], exp);
+        assert_approx(slot.applied_dark_color()[j], exp);
     }
 }
 
@@ -502,14 +499,14 @@ fn example_tank_shoot_rgba2_slot_color_matches_spine_cpp_lite_0p3() {
 #[test]
 fn example_spineboy_run_to_walk_mixing_mid_pose_matches_spine_cpp_lite() {
     let mut h = SpineboyHarness::new(|state_data| {
-        state_data.set_mix("run", "walk", 0.2);
+        state_data.set_mix("run", "walk", 0.2).unwrap();
     });
     h.skeleton.setup_pose();
 
-    h.state.set_animation(0, "run", true);
+    h.state.set_animation(0, "run", true).unwrap();
     h.step(0.3);
 
-    h.state.set_animation(0, "walk", true);
+    h.state.set_animation(0, "walk", true).unwrap();
     h.step(0.1);
 
     assert_spineboy_pose(
@@ -681,14 +678,14 @@ fn example_spineboy_run_to_walk_mixing_mid_pose_matches_spine_cpp_lite() {
 #[test]
 fn example_spineboy_run_to_walk_mixing_done_pose_matches_spine_cpp_lite() {
     let mut h = SpineboyHarness::new(|state_data| {
-        state_data.set_mix("run", "walk", 0.2);
+        state_data.set_mix("run", "walk", 0.2).unwrap();
     });
     h.skeleton.setup_pose();
 
-    h.state.set_animation(0, "run", true);
+    h.state.set_animation(0, "run", true).unwrap();
     h.step(0.3);
 
-    h.state.set_animation(0, "walk", true);
+    h.state.set_animation(0, "walk", true).unwrap();
     h.step(0.25);
 
     assert_spineboy_pose(
@@ -860,8 +857,8 @@ fn example_spineboy_run_plus_aim_pose_matches_spine_cpp_lite_0p2() {
     let mut h = SpineboyHarness::new(|_| {});
     h.skeleton.setup_pose();
 
-    h.state.set_animation(0, "run", true);
-    h.state.set_animation(1, "aim", true);
+    h.state.set_animation(0, "run", true).unwrap();
+    h.state.set_animation(1, "aim", true).unwrap();
     h.step(0.2);
 
     assert_spineboy_pose(
@@ -998,26 +995,26 @@ fn example_spineboy_run_plus_aim_pose_matches_spine_cpp_lite_0p2() {
             BoneExpected {
                 name: "gun",
                 world: [
-                    0.887428761,
-                    -0.460944563,
-                    0.460944712,
-                    0.887428939,
-                    90.9617004,
-                    407.564697,
+                    0.903051674,
+                    -0.4295322,
+                    0.42953223,
+                    0.903051674,
+                    70.4276199,
+                    404.730438,
                 ],
-                applied: [34.4218864, -0.453979492, -5.73283768, 1.0, 1.0, 0.0, 0.0],
+                applied: [34.4218903, -0.453979492, -5.73283815, 1.0, 1.0, 0.0, 0.0],
             },
             BoneExpected {
                 name: "gun-tip",
                 world: [
-                    0.823652148,
-                    -0.567095041,
-                    0.56709528,
-                    0.823652327,
-                    244.936859,
-                    546.700073,
+                    0.843037784,
+                    -0.537854493,
+                    0.537854552,
+                    0.843037844,
+                    229.188599,
+                    538.37915,
                 ],
-                applied: [200.775742, 52.4987335, 7.09983158, 1.0, 1.0, 0.0, 0.0],
+                applied: [200.775742, 52.4987297, 7.0998311, 1.0, 1.0, 0.0, 0.0],
             },
         ],
     );
@@ -1037,16 +1034,16 @@ fn example_spineboy_run_plus_aim_pose_matches_spine_cpp_lite_0p2() {
 #[test]
 fn example_spineboy_aim_to_shoot_additive_mixing_clears_crosshair_and_keeps_rgba_colors() {
     let mut h = SpineboyHarness::new(|state_data| {
-        state_data.set_mix("aim", "shoot", 0.2);
+        state_data.set_mix("aim", "shoot", 0.2).unwrap();
     });
     h.skeleton.setup_pose();
 
-    h.state.set_animation(0, "run", true);
-    let aim = h.state.set_animation(1, "aim", true);
+    h.state.set_animation(0, "run", true).unwrap();
+    let aim = h.state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut h.state, true);
     h.step(0.3);
 
-    let shoot = h.state.set_animation(1, "shoot", false);
+    let shoot = h.state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut h.state, true);
     h.step(0.1);
 

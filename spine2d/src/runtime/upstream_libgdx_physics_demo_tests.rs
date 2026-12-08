@@ -13,6 +13,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -35,13 +36,13 @@ fn example_skel_path(relative: &str) -> PathBuf {
 
 fn assert_skeleton_world_finite(example: &str, skeleton: &Skeleton) {
     for (i, bone) in skeleton.bones.iter().enumerate() {
-        let ok = bone.x.is_finite()
-            && bone.y.is_finite()
-            && bone.rotation.is_finite()
-            && bone.scale_x.is_finite()
-            && bone.scale_y.is_finite()
-            && bone.shear_x.is_finite()
-            && bone.shear_y.is_finite()
+        let ok = bone.x().is_finite()
+            && bone.y().is_finite()
+            && bone.rotation().is_finite()
+            && bone.scale_x().is_finite()
+            && bone.scale_y().is_finite()
+            && bone.shear_x().is_finite()
+            && bone.shear_y().is_finite()
             && bone.a.is_finite()
             && bone.b.is_finite()
             && bone.c.is_finite()
@@ -58,8 +59,8 @@ fn assert_skeleton_world_finite(example: &str, skeleton: &Skeleton) {
             bone.b,
             bone.c,
             bone.d,
-            bone.x,
-            bone.y
+            bone.x(),
+            bone.y()
         );
     }
 }
@@ -82,7 +83,7 @@ fn run_for_frames(
         state.update(dt);
         state.apply(skeleton);
         skeleton.update(dt);
-        skeleton.update_world_transform_with_physics(Physics::Update);
+        skeleton.update_world_transform(Physics::Update);
         assert_skeleton_world_finite(example, skeleton);
     }
 }
@@ -97,7 +98,7 @@ fn physics_test2_celestial_circus_skel_scale_0_1_smoke() {
     skeleton.x = 320.0;
     skeleton.y = 100.0;
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(Physics::Update);
+    skeleton.update_world_transform(Physics::Update);
 
     let mut state = AnimationState::new(AnimationStateData::new(data));
     run_for_frames("celestial-circus", &mut skeleton, &mut state, 120);
@@ -111,10 +112,10 @@ fn physics_test3_snowglobe_shake_skel_scale_0_15_smoke() {
     skeleton.x = 320.0;
     skeleton.y = 100.0;
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(Physics::Update);
+    skeleton.update_world_transform(Physics::Update);
 
     let mut state = AnimationState::new(AnimationStateData::new(data));
-    state.set_animation(0, "shake", true);
+    state.set_animation(0, "shake", true).unwrap();
     run_for_frames("snowglobe", &mut skeleton, &mut state, 240);
 }
 
@@ -126,9 +127,9 @@ fn physics_test4_cloud_pot_skel_scale_0_15_smoke() {
     skeleton.x = 320.0;
     skeleton.y = 100.0;
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(Physics::Update);
+    skeleton.update_world_transform(Physics::Update);
 
     let mut state = AnimationState::new(AnimationStateData::new(data));
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
     run_for_frames("cloud-pot", &mut skeleton, &mut state, 240);
 }

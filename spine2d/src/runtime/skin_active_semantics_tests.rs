@@ -1,7 +1,11 @@
 use crate::runtime::{AnimationState, AnimationStateData};
-use crate::{AttachmentData, RegionAttachmentData, Skeleton, SkeletonData, SkinData};
+use crate::{
+    AttachmentData, RegionAttachmentData, SequenceDef, Skeleton, SkeletonData, SkinConstraintEntry,
+    SkinConstraintKind, SkinData,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn upstream_examples_root() -> PathBuf {
     if let Ok(dir) = std::env::var("SPINE2D_UPSTREAM_EXAMPLES_DIR") {
@@ -13,6 +17,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -105,13 +110,14 @@ fn attachment_sig(a: &AttachmentData) -> AttachmentSig {
     }
 }
 
-fn region_attachment(name: &str) -> AttachmentData {
+fn region_attachment(id: u32, name: &str) -> AttachmentData {
     AttachmentData::Region(RegionAttachmentData {
+        attachment_id: id,
+        timeline_attachment_id: id,
         name: name.to_string(),
         path: format!("{name}.png"),
-        sequence: None,
+        sequence: SequenceDef::default_single(id),
         color: [1.0, 1.0, 1.0, 1.0],
-        timeline_attachment: name.to_string(),
         timeline_slots: Vec::new(),
         x: 0.0,
         y: 0.0,
@@ -133,7 +139,7 @@ fn skin_required_active_and_gating_match_spine_cpp_semantics() {
     skeleton.setup_pose();
 
     // Start from no skin, then set a skin. Upstream applies setup attachments from the new skin.
-    skeleton.set_skin(Some("accessories/backpack"));
+    skeleton.set_skin("accessories/backpack").unwrap();
 
     let backpack_bone = bone_index(&data, "backpack");
     assert!(skeleton.bones[backpack_bone].active);
@@ -145,26 +151,25 @@ fn skin_required_active_and_gating_match_spine_cpp_semantics() {
 
     let backpack_slot = slot_index(&data, "backpack");
     let key = skeleton.slots[backpack_slot]
-        .attachment
-        .as_deref()
+        .attachment_name()
         .expect("backpack setup attachment should be applied from skin");
     assert_eq!(key, "backpack");
     let resolved = skeleton.slots[backpack_slot]
-        .get_attachment(&skeleton)
+        .attachment()
         .expect("resolve backpack attachment");
-    assert_eq!(resolved.get_name(), "boy/backpack");
+    assert_eq!(resolved.name(), "boy/backpack");
 
     // Bone timeline gating: `aware` anim drives `hat-control.translate` but the bone is inactive
     // under this skin, so its local transform must remain at setup values.
     let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
-    state.set_animation(0, "aware", true);
+    state.set_animation(0, "aware", true).unwrap();
     state.update(0.1667);
     state.apply(&mut skeleton);
 
     let setup = &data.bones[hat_control_bone];
     let bone = &skeleton.bones[hat_control_bone];
-    assert_approx(bone.x, setup.x);
-    assert_approx(bone.y, setup.y);
+    assert_approx(bone.x(), setup.x);
+    assert_approx(bone.y(), setup.y);
 }
 
 #[test]
@@ -174,7 +179,6 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
     let path = example_json_path("mix-and-match/export/mix-and-match-pro.json");
     let json = std::fs::read_to_string(&path).expect("read mix-and-match-pro.json");
     let data = SkeletonData::from_json_str(&json).expect("parse mix-and-match-pro.json");
-    let mut data = (*data).clone();
 
     let component_skins = [
         "skin-base",
@@ -189,18 +193,10 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
     ];
 
     let mut expected_bones = Vec::new();
-    let mut expected_ik = Vec::new();
-    let mut expected_transform = Vec::new();
-    let mut expected_path = Vec::new();
-    let mut expected_physics = Vec::new();
-    let mut expected_slider = Vec::new();
-
+    let mut expected_constraints = Vec::new();
     let mut expected_attachments: HashMap<(usize, String), AttachmentSig> = HashMap::new();
 
-    let mut custom = SkinData::new("custom-girl");
-    custom
-        .attachments
-        .resize_with(data.slots.len(), Default::default);
+    let mut custom = SkinData::for_skeleton("custom-girl", data.id());
     for skin_name in component_skins {
         let skin = data
             .find_skin(skin_name)
@@ -211,59 +207,34 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
                 expected_bones.push(i);
             }
         }
-        for &i in &skin.ik_constraints {
-            if !expected_ik.contains(&i) {
-                expected_ik.push(i);
-            }
-        }
-        for &i in &skin.transform_constraints {
-            if !expected_transform.contains(&i) {
-                expected_transform.push(i);
-            }
-        }
-        for &i in &skin.path_constraints {
-            if !expected_path.contains(&i) {
-                expected_path.push(i);
-            }
-        }
-        for &i in &skin.physics_constraints {
-            if !expected_physics.contains(&i) {
-                expected_physics.push(i);
-            }
-        }
-        for &i in &skin.slider_constraints {
-            if !expected_slider.contains(&i) {
-                expected_slider.push(i);
+        for &c in skin.constraints() {
+            if !expected_constraints.contains(&c) {
+                expected_constraints.push(c);
             }
         }
 
-        for (slot_index, slot_map) in skin.attachments.iter().enumerate() {
-            for (key, attachment) in slot_map {
-                expected_attachments.insert((slot_index, key.clone()), attachment_sig(attachment));
-            }
+        for entry in skin.attachments() {
+            expected_attachments.insert(
+                (entry.slot_index(), entry.placeholder().to_string()),
+                attachment_sig(entry.attachment()),
+            );
         }
 
         custom.add_skin(skin);
     }
 
     assert_eq!(custom.bones, expected_bones);
-    assert_eq!(custom.ik_constraints, expected_ik);
-    assert_eq!(custom.transform_constraints, expected_transform);
-    assert_eq!(custom.path_constraints, expected_path);
-    assert_eq!(custom.physics_constraints, expected_physics);
-    assert_eq!(custom.slider_constraints, expected_slider);
+    assert_eq!(custom.constraints(), expected_constraints.as_slice());
 
     let expected_keys: HashSet<(usize, String)> = expected_attachments.keys().cloned().collect();
-    let mut actual_keys = HashSet::new();
-    for (slot_index, slot_map) in custom.attachments.iter().enumerate() {
-        for key in slot_map.keys() {
-            actual_keys.insert((slot_index, key.clone()));
-        }
-    }
+    let actual_keys: HashSet<(usize, String)> = custom
+        .attachments()
+        .map(|entry| (entry.slot_index(), entry.placeholder().to_string()))
+        .collect();
     assert_eq!(actual_keys, expected_keys);
 
     for ((slot_index, key), expected_sig) in expected_attachments {
-        let Some(actual) = custom.get_attachment(slot_index, &key) else {
+        let Some(actual) = custom.attachment(slot_index, &key) else {
             panic!("custom skin missing attachment: slot={slot_index}, key={key}");
         };
         assert_eq!(
@@ -273,13 +244,12 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
         );
     }
 
-    // Also verify `Skeleton::set_skin` correctly activates bones and applies setup attachments
-    // from the runtime-composed skin.
-    data.skins.push(custom.clone());
-    let data = std::sync::Arc::new(data);
+    // Also verify `Skeleton::set_custom_skin` correctly activates bones and applies setup
+    // attachments from the runtime-composed skin without cloning `SkeletonData`.
+    let custom = Arc::new(custom);
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.set_skin(Some(custom.name.as_str()));
+    skeleton.set_custom_skin(Arc::clone(&custom)).unwrap();
 
     let hat_control_bone = bone_index(&data, "hat-control");
     assert!(
@@ -293,7 +263,7 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
         .enumerate()
         .find_map(|(i, s)| {
             let setup = s.attachment.as_deref()?;
-            if custom.get_attachment(i, setup).is_some() {
+            if custom.attachment(i, setup).is_some() {
                 Some((i, setup.to_string()))
             } else {
                 None
@@ -303,13 +273,13 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
 
     let (slot_index, setup_key) = some_setup_attachment_slot;
     assert_eq!(
-        skeleton.slots[slot_index].attachment.as_deref(),
+        skeleton.slots[slot_index].attachment_name(),
         Some(setup_key.as_str())
     );
-    assert_eq!(
-        skeleton.slots[slot_index].attachment_skin.as_deref(),
-        Some("custom-girl")
-    );
+    assert!(std::ptr::eq(
+        skeleton.slots[slot_index].attachment().unwrap(),
+        custom.attachment(slot_index, &setup_key).unwrap()
+    ));
 }
 
 #[test]
@@ -318,48 +288,45 @@ fn set_skin_from_skin_to_skin_replaces_shared_attachments_and_preserves_missing_
     let json = std::fs::read_to_string(&path).expect("read mix-and-match-pro.json");
     let data = SkeletonData::from_json_str(&json).expect("parse mix-and-match-pro.json");
 
+    let boy_skin = data.find_skin("full-skins/boy").unwrap();
+    let girl_skin = data.find_skin("full-skins/girl").unwrap();
+
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.set_skin(Some("full-skins/boy"));
+    skeleton.set_skin("full-skins/boy").unwrap();
 
     let mouth_slot = slot_index(&data, "mouth");
     let zip_slot = slot_index(&data, "zip-boy");
 
     assert_eq!(
-        skeleton.slots[mouth_slot].attachment.as_deref(),
+        skeleton.slots[mouth_slot].attachment_name(),
         Some("mouth-smile")
     );
-    assert_eq!(
-        skeleton.slots[mouth_slot].attachment_skin.as_deref(),
-        Some("full-skins/boy")
-    );
-    assert_eq!(
-        skeleton.slots[zip_slot].attachment.as_deref(),
-        Some("zip-boy")
-    );
-    assert_eq!(
-        skeleton.slots[zip_slot].attachment_skin.as_deref(),
-        Some("full-skins/boy")
-    );
+    assert!(std::ptr::eq(
+        skeleton.slots[mouth_slot].attachment().unwrap(),
+        boy_skin.attachment(mouth_slot, "mouth-smile").unwrap()
+    ));
+    assert_eq!(skeleton.slots[zip_slot].attachment_name(), Some("zip-boy"));
+    assert!(std::ptr::eq(
+        skeleton.slots[zip_slot].attachment().unwrap(),
+        boy_skin.attachment(zip_slot, "zip-boy").unwrap()
+    ));
 
-    skeleton.set_skin(Some("full-skins/girl"));
+    skeleton.set_skin("full-skins/girl").unwrap();
 
     assert_eq!(
-        skeleton.slots[mouth_slot].attachment.as_deref(),
+        skeleton.slots[mouth_slot].attachment_name(),
         Some("mouth-smile")
     );
-    assert_eq!(
-        skeleton.slots[mouth_slot].attachment_skin.as_deref(),
-        Some("full-skins/girl")
-    );
-    assert_eq!(
-        skeleton.slots[zip_slot].attachment.as_deref(),
-        Some("zip-boy")
-    );
-    assert_eq!(
-        skeleton.slots[zip_slot].attachment_skin.as_deref(),
-        Some("full-skins/boy")
-    );
+    assert!(std::ptr::eq(
+        skeleton.slots[mouth_slot].attachment().unwrap(),
+        girl_skin.attachment(mouth_slot, "mouth-smile").unwrap()
+    ));
+    assert_eq!(skeleton.slots[zip_slot].attachment_name(), Some("zip-boy"));
+    assert!(std::ptr::eq(
+        skeleton.slots[zip_slot].attachment().unwrap(),
+        boy_skin.attachment(zip_slot, "zip-boy").unwrap()
+    ));
 }
 
 #[test]
@@ -367,19 +334,22 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
     let mut base = SkinData::new("base");
     base.attachments.resize_with(2, Default::default);
     base.bones = vec![1, 2];
-    base.ik_constraints = vec![3];
-    base.transform_constraints = vec![4];
-    base.path_constraints = vec![5];
-    base.physics_constraints = vec![6];
-    base.slider_constraints = vec![7];
+    base.constraints = vec![
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 3),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 4),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 5),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 6),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 7),
+    ];
     base.attachments[0].insert(
         "key".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
+        Arc::new(AttachmentData::Region(RegionAttachmentData {
+            attachment_id: 1,
+            timeline_attachment_id: 1,
             name: "base".to_string(),
             path: "base.png".to_string(),
-            sequence: None,
+            sequence: SequenceDef::default_single(1),
             color: [1.0, 0.0, 0.0, 1.0],
-            timeline_attachment: "key".to_string(),
             timeline_slots: Vec::new(),
             x: 0.0,
             y: 0.0,
@@ -388,25 +358,33 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 1.0,
             width: 0.0,
             height: 0.0,
-        }),
+        })),
     );
 
     let mut overlay = SkinData::new("overlay");
     overlay.attachments.resize_with(2, Default::default);
     overlay.bones = vec![2, 3];
-    overlay.ik_constraints = vec![3, 8];
-    overlay.transform_constraints = vec![4, 9];
-    overlay.path_constraints = vec![5, 10];
-    overlay.physics_constraints = vec![6, 11];
-    overlay.slider_constraints = vec![7, 12];
+    overlay.constraints = vec![
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 3),
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 8),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 4),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 9),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 5),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 10),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 6),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 11),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 7),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 12),
+    ];
     overlay.attachments[0].insert(
         "key".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
+        Arc::new(AttachmentData::Region(RegionAttachmentData {
+            attachment_id: 2,
+            timeline_attachment_id: 2,
             name: "overlay".to_string(),
             path: "overlay.png".to_string(),
-            sequence: None,
+            sequence: SequenceDef::default_single(2),
             color: [0.0, 1.0, 0.0, 1.0],
-            timeline_attachment: "key".to_string(),
             timeline_slots: Vec::new(),
             x: 1.0,
             y: 2.0,
@@ -415,16 +393,17 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 0.75,
             width: 4.0,
             height: 5.0,
-        }),
+        })),
     );
     overlay.attachments[1].insert(
         "other".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
+        Arc::new(AttachmentData::Region(RegionAttachmentData {
+            attachment_id: 3,
+            timeline_attachment_id: 3,
             name: "other".to_string(),
             path: "other.png".to_string(),
-            sequence: None,
+            sequence: SequenceDef::default_single(3),
             color: [0.0, 0.0, 1.0, 1.0],
-            timeline_attachment: "other".to_string(),
             timeline_slots: Vec::new(),
             x: 6.0,
             y: 7.0,
@@ -433,20 +412,30 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 2.0,
             width: 9.0,
             height: 10.0,
-        }),
+        })),
     );
 
     base.add_skin(&overlay);
     base.add_skin(&overlay);
 
     assert_eq!(base.bones, vec![1, 2, 3]);
-    assert_eq!(base.ik_constraints, vec![3, 8]);
-    assert_eq!(base.transform_constraints, vec![4, 9]);
-    assert_eq!(base.path_constraints, vec![5, 10]);
-    assert_eq!(base.physics_constraints, vec![6, 11]);
-    assert_eq!(base.slider_constraints, vec![7, 12]);
+    assert_eq!(
+        base.constraints(),
+        &[
+            SkinConstraintEntry::new(SkinConstraintKind::Ik, 3),
+            SkinConstraintEntry::new(SkinConstraintKind::Transform, 4),
+            SkinConstraintEntry::new(SkinConstraintKind::Path, 5),
+            SkinConstraintEntry::new(SkinConstraintKind::Physics, 6),
+            SkinConstraintEntry::new(SkinConstraintKind::Slider, 7),
+            SkinConstraintEntry::new(SkinConstraintKind::Ik, 8),
+            SkinConstraintEntry::new(SkinConstraintKind::Transform, 9),
+            SkinConstraintEntry::new(SkinConstraintKind::Path, 10),
+            SkinConstraintEntry::new(SkinConstraintKind::Physics, 11),
+            SkinConstraintEntry::new(SkinConstraintKind::Slider, 12),
+        ]
+    );
 
-    let key = base.get_attachment(0, "key").expect("merged attachment");
+    let key = base.attachment(0, "key").expect("merged attachment");
     let AttachmentData::Region(region) = key else {
         panic!("expected region attachment");
     };
@@ -458,9 +447,7 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
     assert_eq!(region.scale_x, 0.5);
     assert_eq!(region.scale_y, 0.75);
 
-    let other = base
-        .get_attachment(1, "other")
-        .expect("second slot attachment");
+    let other = base.attachment(1, "other").expect("second slot attachment");
     let AttachmentData::Region(region) = other else {
         panic!("expected region attachment");
     };
@@ -478,27 +465,25 @@ fn copy_skin_matches_cpp_deep_copy_surface() {
     let mut source = SkinData::new("source");
     source.attachments.resize_with(1, Default::default);
     source.bones = vec![1];
-    source.ik_constraints = vec![2];
-    source.transform_constraints = vec![3];
-    source.path_constraints = vec![4];
-    source.physics_constraints = vec![5];
-    source.slider_constraints = vec![6];
-    source.set_attachment(0, "key", region_attachment("copied"));
+    source.constraints = vec![
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 2),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 3),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 4),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 5),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 6),
+    ];
+    source.set_attachment(0, "key", region_attachment(10, "copied"));
 
     let mut target = SkinData::new("target");
     target.attachments.resize_with(1, Default::default);
     target.copy_skin(&source);
 
     assert_eq!(target.bones, vec![1]);
-    assert_eq!(target.ik_constraints, vec![2]);
-    assert_eq!(target.transform_constraints, vec![3]);
-    assert_eq!(target.path_constraints, vec![4]);
-    assert_eq!(target.physics_constraints, vec![5]);
-    assert_eq!(target.slider_constraints, vec![6]);
+    assert_eq!(target.constraints(), source.constraints());
 
-    source.set_attachment(0, "key", region_attachment("replaced-source"));
+    source.set_attachment(0, "key", region_attachment(11, "replaced-source"));
 
-    let AttachmentData::Region(region) = target.get_attachment(0, "key").unwrap() else {
+    let AttachmentData::Region(region) = target.attachment(0, "key").unwrap() else {
         panic!("expected copied region attachment");
     };
     assert_eq!(region.name, "copied");
@@ -508,57 +493,21 @@ fn copy_skin_matches_cpp_deep_copy_surface() {
 #[test]
 fn skin_attachment_iteration_preserves_insertion_order() {
     let mut skin = SkinData::new("ordered");
-    skin.set_attachment(
-        0,
-        "first".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "first".to_string(),
-            path: "first.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "first".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 0.0,
-            height: 0.0,
-        }),
-    );
-    skin.set_attachment(
-        0,
-        "second".to_string(),
-        AttachmentData::Region(RegionAttachmentData {
-            name: "second".to_string(),
-            path: "second.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "second".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 0.0,
-            height: 0.0,
-        }),
-    );
+    skin.set_attachment(0, "first", region_attachment(1, "first"));
+    skin.set_attachment(0, "second", region_attachment(2, "second"));
 
-    let entries = skin.get_attachments().collect::<Vec<_>>();
+    let entries = skin.attachments().collect::<Vec<_>>();
     assert_eq!(
         entries
             .iter()
-            .map(|entry| (entry.get_slot_index(), entry.get_placeholder()))
+            .map(|entry| (entry.slot_index(), entry.placeholder()))
             .collect::<Vec<_>>(),
         vec![(0, "first"), (0, "second")]
     );
     assert_eq!(
         entries
             .iter()
-            .map(|entry| entry.get_attachment().get_name())
+            .map(|entry| entry.attachment().name())
             .collect::<Vec<_>>(),
         vec!["first", "second"]
     );
@@ -567,9 +516,9 @@ fn skin_attachment_iteration_preserves_insertion_order() {
 #[test]
 fn skin_find_slot_queries_append_like_cpp() {
     let mut skin = SkinData::new("ordered");
-    skin.set_attachment(0, "first", region_attachment("first"));
-    skin.set_attachment(0, "second", region_attachment("second"));
-    skin.set_attachment(2, "other-slot", region_attachment("other-slot"));
+    skin.set_attachment(0, "first", region_attachment(1, "first"));
+    skin.set_attachment(0, "second", region_attachment(2, "second"));
+    skin.set_attachment(2, "other-slot", region_attachment(3, "other-slot"));
 
     let mut names = vec!["sentinel".to_string()];
     skin.find_names_for_slot(0, &mut names);
@@ -583,7 +532,7 @@ fn skin_find_slot_queries_append_like_cpp() {
     assert_eq!(
         attachments
             .iter()
-            .map(|attachment| attachment.get_name())
+            .map(|attachment| attachment.name())
             .collect::<Vec<_>>(),
         vec!["first", "second"]
     );
@@ -592,7 +541,7 @@ fn skin_find_slot_queries_append_like_cpp() {
     assert_eq!(
         attachments
             .iter()
-            .map(|attachment| attachment.get_name())
+            .map(|attachment| attachment.name())
             .collect::<Vec<_>>(),
         vec!["first", "second"]
     );
@@ -601,25 +550,7 @@ fn skin_find_slot_queries_append_like_cpp() {
 #[test]
 fn skin_set_attachment_grows_slot_storage_and_remove_is_noop_on_missing_entries() {
     let mut skin = SkinData::new("growing");
-    skin.set_attachment(
-        2,
-        "grown",
-        AttachmentData::Region(RegionAttachmentData {
-            name: "grown".to_string(),
-            path: "grown.png".to_string(),
-            sequence: None,
-            color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "grown".to_string(),
-            timeline_slots: Vec::new(),
-            x: 0.0,
-            y: 0.0,
-            rotation: 0.0,
-            scale_x: 1.0,
-            scale_y: 1.0,
-            width: 0.0,
-            height: 0.0,
-        }),
-    );
+    skin.set_attachment(2, "grown", region_attachment(1, "grown"));
     assert_eq!(skin.attachments.len(), 3);
     assert_eq!(
         skin.attachments[2]

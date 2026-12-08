@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation};
+use crate::{MixFrom, Skeleton, SkeletonData};
 
 const SKELETON_IK_WITH_TIMELINE: &str = r#"
 {
@@ -49,8 +48,19 @@ fn ik_timeline_mix_zero_disables_constraint_effect() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    skeleton.update_world_transform(crate::Physics::None);
 
     let (tip_x, tip_y) = child_tip(&skeleton, 2);
     assert_approx(tip_x, 2.0);
@@ -64,8 +74,19 @@ fn ik_timeline_interpolates_mix_and_moves_tip_toward_target() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    skeleton.update_world_transform(crate::Physics::None);
 
     let (tip_x, tip_y) = child_tip(&skeleton, 2);
     assert!(tip_x < 2.0);
@@ -79,9 +100,20 @@ fn ik_timeline_interpolates_softness() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.ik_constraints[0].softness, 5.0);
+    assert_approx(skeleton.ik_constraints[0].softness(), 5.0);
 }
 
 #[test]
@@ -91,8 +123,19 @@ fn ik_timeline_applies_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, -0.5, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        -0.5,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.ik_constraints[0].get_mix(), 1.25);
-    assert_approx(skeleton.ik_constraints[0].get_softness(), -2.5);
+    assert_approx(skeleton.ik_constraints[0].mix(), 1.25);
+    assert_approx(skeleton.ik_constraints[0].softness(), -2.5);
 }

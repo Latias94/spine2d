@@ -1,6 +1,6 @@
-use crate::{PositionMode, SkeletonData};
 #[cfg(feature = "upstream-smoke")]
-use crate::{Skeleton, apply_animation, runtime::MixBlend};
+use crate::{MixFrom, Skeleton};
+use crate::{PositionMode, SkeletonData};
 #[cfg(feature = "upstream-smoke")]
 use std::path::PathBuf;
 #[cfg(feature = "upstream-smoke")]
@@ -25,6 +25,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let root = repo_root();
     let candidates = [
+        root.join("repo-ref/spine-runtimes/examples"),
         root.join(".cache/spine-runtimes/examples"),
         root.join("assets/spine-runtimes/examples"),
         root.join("third_party/spine-runtimes/examples"),
@@ -229,7 +230,7 @@ fn binary_nonessential_bone_slot_and_animation_fields_are_preserved() {
 
     let bone = &data.bones[0];
     assert_eq!(
-        bone.get_color(),
+        bone.color(),
         [
             0x11 as f32 / 255.0,
             0x22 as f32 / 255.0,
@@ -237,11 +238,11 @@ fn binary_nonessential_bone_slot_and_animation_fields_are_preserved() {
             0x44 as f32 / 255.0
         ]
     );
-    assert_eq!(bone.get_icon(), "root-icon");
-    assert_eq!(bone.get_icon_size(), 2.5);
-    assert_eq!(bone.get_icon_rotation(), 45.0);
-    assert!(!bone.get_visible());
-    assert!(!data.slots[0].get_visible());
+    assert_eq!(bone.icon(), "root-icon");
+    assert_eq!(bone.icon_size(), 2.5);
+    assert_eq!(bone.icon_rotation(), 45.0);
+    assert!(!bone.visible());
+    assert!(!data.slots[0].visible());
 
     let animation = data.find_animation("anim").unwrap();
     assert_eq!(
@@ -368,9 +369,8 @@ fn binary_nonessential_attachment_colors_are_preserved() {
 
     let data = SkeletonData::from_skel_bytes(&bytes).expect("parse skel");
     let skin = data.find_skin("default").expect("default skin");
-    let attachments = &skin.attachments[0];
 
-    match attachments.get("bbox").unwrap() {
+    match skin.attachment(0, "bbox").unwrap() {
         crate::AttachmentData::BoundingBox(bb) => assert_eq!(
             bb.color,
             [
@@ -382,7 +382,7 @@ fn binary_nonessential_attachment_colors_are_preserved() {
         ),
         other => panic!("expected bounding box, got {other:?}"),
     }
-    match attachments.get("path").unwrap() {
+    match skin.attachment(0, "path").unwrap() {
         crate::AttachmentData::Path(path) => assert_eq!(
             path.color,
             [
@@ -394,7 +394,7 @@ fn binary_nonessential_attachment_colors_are_preserved() {
         ),
         other => panic!("expected path, got {other:?}"),
     }
-    match attachments.get("point").unwrap() {
+    match skin.attachment(0, "point").unwrap() {
         crate::AttachmentData::Point(point) => assert_eq!(
             point.color,
             [
@@ -406,7 +406,7 @@ fn binary_nonessential_attachment_colors_are_preserved() {
         ),
         other => panic!("expected point, got {other:?}"),
     }
-    match attachments.get("clip").unwrap() {
+    match skin.attachment(0, "clip").unwrap() {
         crate::AttachmentData::Clipping(clip) => assert_eq!(
             clip.color,
             [
@@ -432,8 +432,18 @@ fn binary_animation_preserves_parse_order_in_timeline_order() {
     let animation_skel = data_skel.find_animation("shoot").expect("shoot animation");
     let animation_json = data_json.find_animation("shoot").expect("shoot animation");
 
+    let skel_kinds: Vec<_> = animation_skel
+        .timelines()
+        .iter()
+        .map(std::mem::discriminant)
+        .collect();
+    let json_kinds: Vec<_> = animation_json
+        .timelines()
+        .iter()
+        .map(std::mem::discriminant)
+        .collect();
     assert_eq!(
-        animation_skel.timeline_order, animation_json.timeline_order,
+        skel_kinds, json_kinds,
         "binary and json should preserve the same parse order"
     );
 }
@@ -451,8 +461,19 @@ fn pose_at(data: Arc<SkeletonData>, animation_name: &str, time: f32) -> Skeleton
         .expect("animation exists");
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, time, true, 1.0, MixBlend::Replace);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        time,
+        true,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    skeleton.update_world_transform(crate::Physics::None);
     skeleton
 }
 
@@ -483,7 +504,7 @@ fn bone_name(s: &Skeleton, data_index: usize) -> &str {
 fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
     assert_eq!(a.bones.len(), b.bones.len(), "bones length");
     assert_eq!(a.slots.len(), b.slots.len(), "slots length");
-    assert_eq!(a.draw_order, b.draw_order, "draw order");
+    assert_eq!(a.draw_order(), b.draw_order(), "draw order");
 
     for (i, (ba, bb)) in a.bones.iter().zip(&b.bones).enumerate() {
         let name_a = bone_name(a, ba.data_index);
@@ -491,41 +512,55 @@ fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
         assert_eq!(ba.data_index, bb.data_index, "{ctx}: bone[{i}] data_index");
         assert_eq!(name_a, name_b, "{ctx}: bone[{i}] name");
         assert_eq!(ba.active, bb.active, "{ctx}: bone[{i}]({name_a}).active");
-        assert_eq!(ba.inherit, bb.inherit, "{ctx}: bone[{i}]({name_a}).inherit");
+        assert_eq!(
+            ba.inherit(),
+            bb.inherit(),
+            "{ctx}: bone[{i}]({name_a}).inherit"
+        );
         assert_eq!(
             ba.parent, bb.parent,
             "{ctx}: bone[{i}]({name_a}).parent_index"
         );
 
-        assert_approx(ba.x, bb.x, eps, &format!("{ctx}: bone[{i}]({name_a}).x"));
-        assert_approx(ba.y, bb.y, eps, &format!("{ctx}: bone[{i}]({name_a}).y"));
         assert_approx(
-            ba.rotation,
-            bb.rotation,
+            ba.x(),
+            bb.x(),
+            eps,
+            &format!("{ctx}: bone[{i}]({name_a}).x"),
+        );
+        assert_approx(
+            ba.y(),
+            bb.y(),
+            eps,
+            &format!("{ctx}: bone[{i}]({name_a}).y"),
+        );
+        assert_approx(
+            ba.rotation(),
+            bb.rotation(),
             eps,
             &format!("{ctx}: bone[{i}]({name_a}).rotation"),
         );
         assert_approx(
-            ba.scale_x,
-            bb.scale_x,
+            ba.scale_x(),
+            bb.scale_x(),
             eps,
             &format!("{ctx}: bone[{i}]({name_a}).scale_x"),
         );
         assert_approx(
-            ba.scale_y,
-            bb.scale_y,
+            ba.scale_y(),
+            bb.scale_y(),
             eps,
             &format!("{ctx}: bone[{i}]({name_a}).scale_y"),
         );
         assert_approx(
-            ba.shear_x,
-            bb.shear_x,
+            ba.shear_x(),
+            bb.shear_x(),
             eps,
             &format!("{ctx}: bone[{i}]({name_a}).shear_x"),
         );
         assert_approx(
-            ba.shear_y,
-            bb.shear_y,
+            ba.shear_y(),
+            bb.shear_y(),
             eps,
             &format!("{ctx}: bone[{i}]({name_a}).shear_y"),
         );
@@ -548,28 +583,37 @@ fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
     }
 
     for (i, (sa, sb)) in a.slots.iter().zip(&b.slots).enumerate() {
-        assert_eq!(sa.attachment, sb.attachment, "slot[{i}].attachment");
         assert_eq!(
-            sa.sequence_index, sb.sequence_index,
+            sa.attachment_name(),
+            sb.attachment_name(),
+            "slot[{i}].attachment"
+        );
+        assert_eq!(
+            sa.sequence_index(),
+            sb.sequence_index(),
             "slot[{i}].sequence_index"
         );
-        assert_eq!(sa.deform.len(), sb.deform.len(), "slot[{i}].deform.len");
-        for (j, (&da, &db)) in sa.deform.iter().zip(&sb.deform).enumerate() {
+        assert_eq!(sa.deform().len(), sb.deform().len(), "slot[{i}].deform.len");
+        for (j, (&da, &db)) in sa.deform().iter().zip(sb.deform()).enumerate() {
             assert_approx(da, db, eps, &format!("slot[{i}].deform[{j}]"));
         }
         for k in 0..4 {
             assert_approx(
-                sa.color[k],
-                sb.color[k],
+                sa.color()[k],
+                sb.color()[k],
                 eps,
                 &format!("slot[{i}].color[{k}]"),
             );
         }
-        assert_eq!(sa.has_dark, sb.has_dark, "slot[{i}].has_dark");
+        assert_eq!(
+            sa.has_dark_color(),
+            sb.has_dark_color(),
+            "slot[{i}].has_dark"
+        );
         for k in 0..3 {
             assert_approx(
-                sa.dark_color[k],
-                sb.dark_color[k],
+                sa.dark_color()[k],
+                sb.dark_color()[k],
                 eps,
                 &format!("slot[{i}].dark_color[{k}]"),
             );
@@ -582,13 +626,19 @@ fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
         "ik constraints length"
     );
     for (i, (ca, cb)) in a.ik_constraints.iter().zip(&b.ik_constraints).enumerate() {
-        assert_approx(ca.mix, cb.mix, eps, &format!("ik[{i}].mix"));
-        assert_approx(ca.softness, cb.softness, eps, &format!("ik[{i}].softness"));
+        assert_approx(ca.mix(), cb.mix(), eps, &format!("ik[{i}].mix"));
+        assert_approx(
+            ca.softness(),
+            cb.softness(),
+            eps,
+            &format!("ik[{i}].softness"),
+        );
         // `.skel` and `.json` exports may differ in `bend_direction` for single-bone IK
         // constraints (it is ignored by the solver). Only enforce it for two-bone IK.
         if ca.bones.len() == 2 || cb.bones.len() == 2 {
             assert_eq!(
-                ca.bend_direction, cb.bend_direction,
+                ca.bend_direction(),
+                cb.bend_direction(),
                 "ik[{i}].bend_direction"
             );
         }
@@ -606,28 +656,38 @@ fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
         .enumerate()
     {
         assert_approx(
-            ca.mix_rotate,
-            cb.mix_rotate,
+            ca.mix_rotate(),
+            cb.mix_rotate(),
             eps,
             &format!("transform[{i}].mix_rotate"),
         );
-        assert_approx(ca.mix_x, cb.mix_x, eps, &format!("transform[{i}].mix_x"));
-        assert_approx(ca.mix_y, cb.mix_y, eps, &format!("transform[{i}].mix_y"));
         assert_approx(
-            ca.mix_scale_x,
-            cb.mix_scale_x,
+            ca.mix_x(),
+            cb.mix_x(),
+            eps,
+            &format!("transform[{i}].mix_x"),
+        );
+        assert_approx(
+            ca.mix_y(),
+            cb.mix_y(),
+            eps,
+            &format!("transform[{i}].mix_y"),
+        );
+        assert_approx(
+            ca.mix_scale_x(),
+            cb.mix_scale_x(),
             eps,
             &format!("transform[{i}].mix_scale_x"),
         );
         assert_approx(
-            ca.mix_scale_y,
-            cb.mix_scale_y,
+            ca.mix_scale_y(),
+            cb.mix_scale_y(),
             eps,
             &format!("transform[{i}].mix_scale_y"),
         );
         assert_approx(
-            ca.mix_shear_y,
-            cb.mix_shear_y,
+            ca.mix_shear_y(),
+            cb.mix_shear_y(),
             eps,
             &format!("transform[{i}].mix_shear_y"),
         );
@@ -645,20 +705,25 @@ fn assert_pose_close(a: &Skeleton, b: &Skeleton, eps: f32, ctx: &str) {
         .enumerate()
     {
         assert_approx(
-            ca.position,
-            cb.position,
+            ca.position(),
+            cb.position(),
             eps,
             &format!("path[{i}].position"),
         );
-        assert_approx(ca.spacing, cb.spacing, eps, &format!("path[{i}].spacing"));
         assert_approx(
-            ca.mix_rotate,
-            cb.mix_rotate,
+            ca.spacing(),
+            cb.spacing(),
+            eps,
+            &format!("path[{i}].spacing"),
+        );
+        assert_approx(
+            ca.mix_rotate(),
+            cb.mix_rotate(),
             eps,
             &format!("path[{i}].mix_rotate"),
         );
-        assert_approx(ca.mix_x, cb.mix_x, eps, &format!("path[{i}].mix_x"));
-        assert_approx(ca.mix_y, cb.mix_y, eps, &format!("path[{i}].mix_y"));
+        assert_approx(ca.mix_x(), cb.mix_x(), eps, &format!("path[{i}].mix_x"));
+        assert_approx(ca.mix_y(), cb.mix_y(), eps, &format!("path[{i}].mix_y"));
     }
 }
 
@@ -793,14 +858,10 @@ fn skel_tank_treads_path_attachment_matches_json() {
     let skin_json = data_json.find_skin("default").expect("default skin (json)");
 
     let att_skel = skin_skel
-        .attachments
-        .get(slot_skel)
-        .and_then(|m| m.get(slot_name))
+        .attachment(slot_skel, slot_name)
         .unwrap_or_else(|| panic!("missing {slot_name:?} attachment in skel default skin"));
     let att_json = skin_json
-        .attachments
-        .get(slot_json)
-        .and_then(|m| m.get(slot_name))
+        .attachment(slot_json, slot_name)
         .unwrap_or_else(|| panic!("missing {slot_name:?} attachment in json default skin"));
 
     let (p_skel, p_json) = match (att_skel, att_json) {
