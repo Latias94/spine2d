@@ -15,11 +15,12 @@ from upstream_baseline import commit_for_examples, load_baseline
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-ORACLE_RUNNER = ROOT_DIR / "scripts" / "run_spine_cpp_lite_render_oracle.zsh"
+ORACLE_RUNNER = ROOT_DIR / "scripts" / "spine_cpp_oracle.py"
 UPSTREAM_BASELINE = load_baseline()
 UPSTREAM_DEFAULT_REV = UPSTREAM_BASELINE.rev
 UPSTREAM_BASELINE_COMMIT = UPSTREAM_BASELINE.commit
 DEFAULT_ORACLE_TIMEOUT_SECONDS = 30
+_ORACLE_BIN: Optional[Path] = None
 
 
 def find_examples_root() -> Path:
@@ -48,8 +49,21 @@ def read_pinned_commit(examples_root: Path) -> str:
     return commit_for_examples(examples_root, UPSTREAM_BASELINE)
 
 
+def _ensure_oracle_bin() -> Path:
+    global _ORACLE_BIN
+    if _ORACLE_BIN is None:
+        _ORACLE_BIN = Path(
+            subprocess.check_output(
+                [sys.executable, str(ORACLE_RUNNER), "--mode", "render", "--build-only"],
+                cwd=str(ROOT_DIR),
+                text=True,
+            ).strip()
+        )
+    return _ORACLE_BIN
+
+
 def _run_oracle(args: List[str], *, timeout_seconds: int) -> str:
-    cmd = [str(ORACLE_RUNNER), *args]
+    cmd = [str(_ensure_oracle_bin()), *args]
     try:
         return subprocess.check_output(
             cmd,
@@ -418,6 +432,7 @@ def main() -> int:
     ap.add_argument("--formats", choices=["json", "skel", "all"], default="all")
     ap.add_argument("--only", type=str, default="", help="Regex filter on golden filename")
     ap.add_argument("--keep-going", action="store_true")
+    ap.add_argument("--allow-manifest-diff", action="store_true")
     ap.add_argument(
         "--timeout-seconds",
         type=int,
@@ -432,6 +447,21 @@ def main() -> int:
 
     out_json = ROOT_DIR / "spine2d" / "tests" / "golden" / "render_oracle_scenarios"
     out_skel = ROOT_DIR / "spine2d" / "tests" / "golden" / "render_oracle_scenarios_skel"
+
+    if not only and not args.allow_manifest_diff:
+        for fmt_name, out_dir, planned in (
+            ("json", out_json, {c.golden_name() for c in [*cases_json(), *scenario_cases_json()]}),
+            ("skel", out_skel, {c.golden_name() for c in [*cases_skel(), *scenario_cases_skel()]}),
+        ):
+            if args.formats not in ("all", fmt_name):
+                continue
+            tracked = {p.name for p in out_dir.glob("*.json")} if out_dir.is_dir() else set()
+            missing = sorted(tracked - planned)
+            if missing:
+                raise SystemExit(
+                    f"Render oracle manifest mismatch ({fmt_name}): {len(missing)} tracked "
+                    f"golden file(s) not in planned list: {missing}"
+                )
 
     failures = 0
 

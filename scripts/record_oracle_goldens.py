@@ -18,7 +18,7 @@ from upstream_baseline import commit_for_examples, load_baseline
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 TESTS_RS = ROOT_DIR / "spine2d" / "src" / "runtime" / "oracle_scenario_parity_tests.rs"
-ORACLE_RUNNER = ROOT_DIR / "scripts" / "run_spine_cpp_lite_oracle.zsh"
+ORACLE_RUNNER = ROOT_DIR / "scripts" / "spine_cpp_oracle.py"
 UPSTREAM_BASELINE = load_baseline()
 UPSTREAM_DEFAULT_REV = UPSTREAM_BASELINE.rev
 UPSTREAM_BASELINE_COMMIT = UPSTREAM_BASELINE.commit
@@ -488,8 +488,9 @@ def run_oracle(
     commands: List[str],
     *,
     timeout_seconds: int,
+    oracle_bin: Path,
 ) -> str:
-    argv = [str(ORACLE_RUNNER), str(atlas), str(skeleton), *commands]
+    argv = [str(oracle_bin), str(atlas), str(skeleton), *commands]
     try:
         proc = subprocess.run(
             argv,
@@ -564,6 +565,7 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--keep-going", action="store_true")
+    ap.add_argument("--allow-manifest-diff", action="store_true")
     ap.add_argument(
         "--timeout-seconds",
         type=int,
@@ -580,6 +582,24 @@ def main() -> int:
     examples_root = find_examples_root()
     scenarios = extract_scenarios(TESTS_RS)
     scenarios.sort(key=lambda s: (s.golden_is_skel, s.golden_file, s.skeleton_rel))
+
+    # Manifest completeness check when doing a full recording pass.
+    if not args.only and not args.limit and not args.allow_manifest_diff:
+        golden_root = ROOT_DIR / "spine2d" / "tests" / "golden"
+        for is_skel, fmt_name, subdir in (
+            (False, "json", golden_root / "oracle_scenarios"),
+            (True, "skel", golden_root / "oracle_scenarios_skel"),
+        ):
+            if args.formats not in ("all", fmt_name):
+                continue
+            discovered = {s.golden_file for s in scenarios if s.golden_is_skel == is_skel}
+            tracked = {p.name for p in subdir.glob("*.json")} if subdir.is_dir() else set()
+            missing_in_disc = sorted(tracked - discovered)
+            if missing_in_disc:
+                raise SystemExit(
+                    f"Pose oracle manifest mismatch ({fmt_name}): {len(missing_in_disc)} tracked "
+                    f"golden file(s) not discovered from {TESTS_RS.name}: {missing_in_disc}"
+                )
 
     pat = re.compile(args.only) if args.only else None
     selected: List[Scenario] = []
@@ -598,7 +618,15 @@ def main() -> int:
         print("No scenarios selected.")
         return 0
 
+    oracle_bin: Optional[Path] = None
     if not args.dry_run:
+        oracle_bin = Path(
+            subprocess.check_output(
+                [sys.executable, str(ORACLE_RUNNER), "--mode", "pose", "--build-only"],
+                cwd=str(ROOT_DIR),
+                text=True,
+            ).strip()
+        )
         update_golden_source("STALE (recording in progress)", load_upstream_commit(examples_root))
 
     ok = 0
@@ -616,12 +644,22 @@ def main() -> int:
         out_path = golden_dir / s.golden_file
 
         if not skel_path.is_file():
-            print(f"skip (missing skeleton): {s.skeleton_rel}")
+            failed += 1
+            print(f"FAIL (missing skeleton): {s.skeleton_rel}", file=sys.stderr)
+            if not args.keep_going:
+                if not args.dry_run:
+                    update_golden_source("STALE (missing skeleton)", load_upstream_commit(examples_root))
+                return 2
             continue
 
         atlas_candidates = iter_atlas_candidates(export_dir)
         if not atlas_candidates:
-            print(f"skip (no atlas): {export_dir}")
+            failed += 1
+            print(f"FAIL (no atlas): {export_dir}", file=sys.stderr)
+            if not args.keep_going:
+                if not args.dry_run:
+                    update_golden_source("STALE (missing atlas)", load_upstream_commit(examples_root))
+                return 2
             continue
 
         if args.dry_run:
@@ -631,6 +669,7 @@ def main() -> int:
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
 
+        assert oracle_bin is not None
         last_err: Optional[Exception] = None
         for atlas in atlas_candidates:
             try:
@@ -639,6 +678,7 @@ def main() -> int:
                     skel_path,
                     s.commands,
                     timeout_seconds=args.timeout_seconds,
+                    oracle_bin=oracle_bin,
                 )
                 out_path.write_text(payload, encoding="utf-8")
                 ok += 1
