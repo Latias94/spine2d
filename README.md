@@ -21,7 +21,7 @@ Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoft
 | **`spine2d`** | [crates.io](https://crates.io/crates/spine2d) · [docs.rs](https://docs.rs/spine2d) | Renderer-agnostic Spine 4.3 core: JSON & `.skel` loaders, atlas parser, `AnimationState`, all 5 constraint solvers (IK, Transform, Path, Physics, Slider), clipping, `SkeletonBounds`, and reusable `DrawList`. |
 | **`spine2d-wgpu`** | [crates.io](https://crates.io/crates/spine2d-wgpu) · [docs.rs](https://docs.rs/spine2d-wgpu) | Pure **wgpu 31** renderer with direct 48-byte `Vertex` uploads, `u32` indices, frame-local offset-allocated `PreparedDraw`, multi-atlas page identity, two-color tint, MSAA, depth testing, and optional `webgl`. |
 | **`spine2d-bevy`** | [crates.io](https://crates.io/crates/spine2d-bevy) · [docs.rs](https://docs.rs/spine2d-bevy) | **Bevy 0.20** integration with native `Send + Sync` per-entity `SpineRuntime` components, parallel ECS stepping, asset hot-reload, gameplay commands/messages, `SpinePhysicsMovement`, and a specialized 2D `SpineMaterial`. |
-| **`spine2d-web`** | [source](https://github.com/Latias94/spine2d/tree/main/spine2d-web) | Browser viewer (`wasm32-unknown-unknown` + Trunk + wgpu 31) with automatic WebGPU → WebGL2 fallback (unpublished workspace demo). |
+| **`spine2d-web`** | [live demo](https://latias94.github.io/spine2d/) · [source](https://github.com/Latias94/spine2d/tree/main/spine2d-web) | Browser viewer (`wasm32-unknown-unknown` + Trunk + wgpu 31) with automatic WebGPU → WebGL2 fallback (unpublished workspace demo). |
 
 ## Why `spine2d` v0.6?
 
