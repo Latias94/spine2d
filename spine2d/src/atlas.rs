@@ -19,6 +19,7 @@ impl AtlasId {
         Self(NonZeroU64::new(raw).expect("AtlasId counter overflowed"))
     }
 
+    /// Returns the nonzero process-local identifier.
     pub fn raw(self) -> u64 {
         self.0.get()
     }
@@ -49,10 +50,12 @@ impl Atlas {
         parse_atlas(input, limits)
     }
 
+    /// Returns the atlas identity used to key texture page bindings.
     pub fn id(&self) -> AtlasId {
         self.id
     }
 
+    /// Returns page metadata in atlas file order.
     pub fn pages(&self) -> &[AtlasPage] {
         &self.pages
     }
@@ -61,10 +64,12 @@ impl Atlas {
         self.page_path_arcs.get(page_index)
     }
 
+    /// Returns the regions from all pages in atlas file order.
     pub fn regions(&self) -> &[AtlasRegion] {
         &self.regions
     }
 
+    /// Reports whether the region V coordinates are flipped relative to the atlas file.
     pub fn is_v_flipped(&self) -> bool {
         self.v_flipped
     }
@@ -129,56 +134,90 @@ impl FromStr for Atlas {
     }
 }
 
+/// Texture and sampler metadata for one page of an [`Atlas`].
 #[derive(Clone, Debug)]
 pub struct AtlasPage {
+    /// Page name as written in the atlas file.
     pub name: String,
+    /// Texture path as written in the page header, typically relative to the atlas file.
     pub texture_path: String,
+    /// Zero-based index into [`Atlas::pages`].
     pub index: usize,
+    /// Pixel format declared by the atlas exporter.
     pub format: AtlasFormat,
+    /// Texture width in pixels, or zero if unspecified.
     pub width: u32,
+    /// Texture height in pixels, or zero if unspecified.
     pub height: u32,
+    /// Whether the page texture uses premultiplied alpha.
     pub pma: bool,
+    /// Sampler filter used when the texture is minified.
     pub min_filter: AtlasFilter,
+    /// Sampler filter used when the texture is magnified.
     pub mag_filter: AtlasFilter,
+    /// Address mode along the U axis.
     pub wrap_u: AtlasWrap,
+    /// Address mode along the V axis.
     pub wrap_v: AtlasWrap,
     /// Custom key-value metadata preserved verbatim from the atlas header.
     pub custom_fields: Vec<(String, String)>,
 }
 
+/// Texture sampling mode declared for an atlas page.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasFilter {
+    /// Filter name unrecognized by the atlas parser.
     Unknown,
+    /// Nearest-texel sampling.
     #[default]
     Nearest,
+    /// Linear interpolation between texels.
     Linear,
+    /// Linear texel and mip-level interpolation.
     MipMap,
+    /// Nearest texel from the nearest mip level.
     MipMapNearestNearest,
+    /// Nearest texels interpolated between adjacent mip levels.
     MipMapNearestLinear,
+    /// Linear texel sampling from the nearest mip level.
     MipMapLinearNearest,
+    /// Linear texel samples interpolated between adjacent mip levels.
     MipMapLinearLinear,
 }
 
+/// Pixel format metadata declared for an atlas page.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasFormat {
+    /// Alpha-only texture.
     Alpha,
+    /// Single-channel intensity texture.
     Intensity,
+    /// Luminance and alpha channels.
     LuminanceAlpha,
+    /// Packed RGB with 5, 6, and 5 bits per channel.
     RGB565,
+    /// Packed RGBA with 4 bits per channel.
     RGBA4444,
+    /// RGB with 8 bits per channel.
     RGB888,
+    /// RGBA with 8 bits per channel.
     #[default]
     RGBA8888,
 }
 
+/// Texture address mode outside the normalized UV range.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasWrap {
+    /// Uses the nearest edge texel outside the texture.
     #[default]
     ClampToEdge,
+    /// Tiles the texture with alternating orientation.
     MirroredRepeat,
+    /// Tiles the texture with the same orientation.
     Repeat,
 }
 
+/// Packed subimage on an atlas page, including its trim, rotation, and UV metadata.
 #[derive(Clone, Debug)]
 pub struct AtlasRegion {
     name: String,
@@ -220,98 +259,122 @@ impl AtlasRegion {
         }
     }
 
+    /// Returns the index of the containing page in [`Atlas::pages`].
     pub fn page(&self) -> usize {
         self.page
     }
 
+    /// Returns the region name used for attachment path lookup.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Returns the optional numeric region index from the atlas, or `-1` if unspecified.
     pub fn index(&self) -> i32 {
         self.index
     }
 
+    /// Returns the pixel offset from the left edge of the atlas page.
     pub fn x(&self) -> u32 {
         self.x
     }
 
+    /// Returns the pixel offset from the top edge of the atlas page.
     pub fn y(&self) -> u32 {
         self.y
     }
 
+    /// Returns the left and bottom trim offsets in pixels relative to the original image.
     pub fn offset(&self) -> [f32; 2] {
         [self.offset_x, self.offset_y]
     }
 
+    /// Returns the left trim offset in pixels.
     pub fn offset_x(&self) -> f32 {
         self.offset_x
     }
 
+    /// Returns the bottom trim offset in pixels.
     pub fn offset_y(&self) -> f32 {
         self.offset_y
     }
 
+    /// Returns the packed rectangle size in page pixels, accounting for packing rotation.
     pub fn packed_size(&self) -> [u32; 2] {
         [self.packed_width, self.packed_height]
     }
 
+    /// Returns the packed rectangle width in page pixels.
     pub fn packed_width(&self) -> u32 {
         self.packed_width
     }
 
+    /// Returns the packed rectangle height in page pixels.
     pub fn packed_height(&self) -> u32 {
         self.packed_height
     }
 
+    /// Returns the original image width and height in pixels before trimming.
     pub fn original_size(&self) -> [u32; 2] {
         [self.original_width, self.original_height]
     }
 
+    /// Returns the original image width in pixels before trimming.
     pub fn original_width(&self) -> u32 {
         self.original_width
     }
 
+    /// Returns the original image height in pixels before trimming.
     pub fn original_height(&self) -> u32 {
         self.original_height
     }
 
+    /// Returns `true` for a 90-degree packing rotation.
     pub fn rotate(&self) -> bool {
         self.rotate
     }
 
+    /// Returns the packing rotation in degrees as stored in the atlas.
     pub fn degrees(&self) -> i32 {
         self.degrees
     }
 
+    /// Returns the names of custom fields in atlas file order.
     pub fn custom_names(&self) -> &[String] {
         &self.custom_names
     }
 
+    /// Returns numeric values from the custom fields flattened in file order.
     pub fn custom_values(&self) -> &[f32] {
         &self.custom_values
     }
 
+    /// Returns the normalized U coordinate at the left edge of the packed rectangle.
     pub fn u(&self) -> f32 {
         self.u
     }
 
+    /// Returns the normalized V coordinate at the first Y edge, respecting atlas V flipping.
     pub fn v(&self) -> f32 {
         self.v
     }
 
+    /// Returns the normalized U coordinate at the right edge of the packed rectangle.
     pub fn u2(&self) -> f32 {
         self.u2
     }
 
+    /// Returns the normalized V coordinate at the opposite Y edge from [`Self::v`].
     pub fn v2(&self) -> f32 {
         self.v2
     }
 
+    /// Returns the packed region width in pixels, equal to [`Self::packed_width`].
     pub fn region_width(&self) -> u32 {
         self.region_width
     }
 
+    /// Returns the packed region height in pixels, equal to [`Self::packed_height`].
     pub fn region_height(&self) -> u32 {
         self.region_height
     }

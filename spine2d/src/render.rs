@@ -9,9 +9,13 @@ use crate::{Atlas, AtlasId, AtlasPage, AtlasRegion, AttachmentData, BlendMode, S
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "bytemuck", derive(bytemuck::Pod, bytemuck::Zeroable))]
 pub struct Vertex {
+    /// World-space position in skeleton units.
     pub position: [f32; 2],
+    /// Normalized texture coordinates for the draw's texture.
     pub uv: [f32; 2],
+    /// Light RGBA tint in the draw's alpha encoding.
     pub color: [f32; 4],
+    /// Two-color dark RGB tint with Spine's alpha encoding flag in the fourth component.
     pub dark_color: [f32; 4],
 }
 
@@ -29,27 +33,40 @@ const _: () = {
 /// `texture_path` for human-readable inspection or fallback texture lookup.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draw {
+    /// Identity of the resolved atlas, if the attachment resolved to a usable atlas page.
     pub atlas_id: Option<AtlasId>,
+    /// Index of the resolved page in its atlas, if present.
     pub page_index: Option<usize>,
+    /// Shared atlas texture path or fallback attachment path.
     pub texture_path: Arc<str>,
+    /// Blend mode for the entire batch.
     pub blend: BlendMode,
+    /// Whether the texture and vertex tint use premultiplied alpha.
     pub premultiplied_alpha: bool,
+    /// Offset of the batch's first index in [`DrawList::indices`].
     pub first_index: usize,
+    /// Number of indices in the batch, with three indices per triangle.
     pub index_count: usize,
 }
 
+/// Reusable output buffers and ordered batches produced by [`SkeletonRenderer`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DrawList {
+    /// Vertex buffer shared by all batches in this list.
     pub vertices: Vec<Vertex>,
+    /// Triangle indices into [`Self::vertices`].
     pub indices: Vec<u32>,
+    /// Batches in submission order.
     pub draws: Vec<Draw>,
 }
 
 impl DrawList {
+    /// Creates an empty list ready to receive draws.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Removes all draws, indices, and vertices while retaining buffer capacity.
     pub fn clear(&mut self) {
         self.vertices.clear();
         self.indices.clear();
@@ -96,10 +113,12 @@ impl Default for SkeletonRenderer {
 }
 
 impl SkeletonRenderer {
+    /// Creates a renderer with the default batching options.
     pub fn new() -> Self {
         Self::with_options(DrawListOptions::default())
     }
 
+    /// Creates a renderer with custom batching options and empty scratch buffers.
     pub fn with_options(options: DrawListOptions) -> Self {
         Self {
             clipper: SkeletonClipper::new(),
@@ -110,10 +129,12 @@ impl SkeletonRenderer {
         }
     }
 
+    /// Returns the batching options in effect for subsequent rendering.
     pub fn options(&self) -> DrawListOptions {
         self.options
     }
 
+    /// Sets the batching options for subsequent rendering.
     pub fn set_options(&mut self, options: DrawListOptions) {
         self.options = options;
     }

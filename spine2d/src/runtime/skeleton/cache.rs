@@ -5,13 +5,20 @@ use crate::{
 
 use super::Skeleton;
 
+/// One operation in the cached order for updating bone transforms and solving constraints.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum UpdateCacheItem {
+    /// Recomputes a bone by its index in [`Skeleton::bones`].
     Bone(usize),
+    /// Solves an IK constraint by its index in [`Skeleton::ik_constraints`].
     Ik(usize),
+    /// Solves a transform constraint by its index in [`Skeleton::transform_constraints`].
     Transform(usize),
+    /// Solves a path constraint by its index in [`Skeleton::path_constraints`].
     Path(usize),
+    /// Applies a physics constraint by its index in [`Skeleton::physics_constraints`].
     Physics(usize),
+    /// Evaluates a slider constraint by its index in [`Skeleton::slider_constraints`].
     Slider(usize),
 }
 

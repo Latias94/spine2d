@@ -11,19 +11,33 @@ pub struct LoadLimits {
     pub max_input_bytes: usize,
     /// Cumulative decoded payload byte budget across vertices, frames, strings, and tables.
     pub max_decoded_bytes: usize,
+    /// Maximum bones per skeleton.
     pub max_bones: usize,
+    /// Maximum slots per skeleton.
     pub max_slots: usize,
+    /// Maximum skins per skeleton, including the default skin.
     pub max_skins: usize,
+    /// Maximum attachment entries in a single skin across all slots.
     pub max_attachments_per_skin: usize,
+    /// Maximum animations per skeleton.
     pub max_animations: usize,
+    /// Maximum timelines in a single animation.
     pub max_timelines_per_animation: usize,
+    /// Maximum keyframes in a single timeline.
     pub max_frames_per_timeline: usize,
+    /// Maximum vertices in one attachment, counted in coordinate pairs.
     pub max_vertices_per_attachment: usize,
+    /// Maximum depth while resolving a chain of linked mesh parents.
     pub max_linked_mesh_depth: usize,
+    /// Maximum number of images in an attachment sequence.
     pub max_sequence_count: usize,
+    /// Maximum zero-padding width for a sequence's numeric filename suffix.
     pub max_sequence_digits: usize,
+    /// Maximum texture pages in one atlas.
     pub max_atlas_pages: usize,
+    /// Maximum regions across all pages of one atlas.
     pub max_atlas_regions: usize,
+    /// Maximum nesting depth of JSON objects and arrays.
     pub max_json_depth: usize,
 }
 

@@ -3,17 +3,24 @@ use crate::{BoneData, Inherit};
 use super::posed::Posed;
 use super::{Skeleton, atan2_degrees, cos_f32, degrees_to_radians, sin_f32, sqrt_f32};
 
-/// Local transform parameters of a [`Bone`], shared cleanly by both raw (`pose`) and applied
-/// (`applied`) views so bone timelines operate on one unified struct instead of three duplicates.
+/// Parent-relative transform of a [`Bone`], used for both its raw and applied poses.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BoneLocalPose {
+    /// X translation relative to the parent in skeleton units.
     pub x: f32,
+    /// Y translation relative to the parent in skeleton units.
     pub y: f32,
+    /// Local rotation in degrees.
     pub rotation: f32,
+    /// Local X scale multiplier.
     pub scale_x: f32,
+    /// Local Y scale multiplier.
     pub scale_y: f32,
+    /// X-axis shear angle in degrees.
     pub shear_x: f32,
+    /// Y-axis shear angle in degrees.
     pub shear_y: f32,
+    /// Inheritance rule for the parent transform.
     pub inherit: Inherit,
 }
 
@@ -32,6 +39,10 @@ impl BoneLocalPose {
     }
 }
 
+/// Runtime bone with a local pose and a cached affine world transform.
+///
+/// For a local point `(x, y)`, the world transform yields `(a*x + b*y + world_x, c*x + d*y +
+/// world_y)`.
 #[derive(Clone, Debug)]
 pub struct Bone {
     pub(crate) data_index: usize,
@@ -66,22 +77,31 @@ impl Bone {
         }
     }
 
+    /// Returns the index of the corresponding setup bone in [`crate::SkeletonData::bones`].
     pub fn data_index(&self) -> usize {
         self.data_index
     }
 
+    /// Returns the parent bone's index, or `None` for a root bone.
     pub fn parent_index(&self) -> Option<usize> {
         self.parent
     }
 
+    /// Borrows the parent from the supplied skeleton, if present.
     pub fn parent<'a>(&self, skeleton: &'a Skeleton) -> Option<&'a Bone> {
         self.parent.and_then(|index| skeleton.bones.get(index))
     }
 
+    /// Borrows the setup bone from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no setup bone at this bone's data index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a BoneData {
         &skeleton.data.bones[self.data_index]
     }
 
+    /// Iterates over direct children of this bone in skeleton order.
     pub fn children<'a>(&self, skeleton: &'a Skeleton) -> impl Iterator<Item = &'a Bone> + 'a {
         skeleton
             .bone_children
@@ -90,10 +110,12 @@ impl Bone {
             .flat_map(|children| children.iter().filter_map(|&i| skeleton.bones.get(i)))
     }
 
+    /// Returns the active flag used by animation, constraints, and rendering.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next [`Skeleton::update_cache`].
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }
@@ -135,153 +157,190 @@ impl Bone {
     }
 
     // Ergonomic raw pose shortcuts
+    /// Returns the raw pose's parent transform inheritance rule.
     pub fn inherit(&self) -> Inherit {
         self.local.raw().inherit
     }
 
+    /// Sets the raw inheritance rule used on subsequent transform updates.
     pub fn set_inherit(&mut self, inherit: Inherit) {
         self.local.raw_mut().inherit = inherit;
     }
 
+    /// Returns the raw local X translation in skeleton units.
     pub fn x(&self) -> f32 {
         self.local.raw().x
     }
 
+    /// Sets the raw local X translation in skeleton units.
     pub fn set_x(&mut self, x: f32) {
         self.local.raw_mut().x = x;
     }
 
+    /// Returns the raw local Y translation in skeleton units.
     pub fn y(&self) -> f32 {
         self.local.raw().y
     }
 
+    /// Sets the raw local Y translation in skeleton units.
     pub fn set_y(&mut self, y: f32) {
         self.local.raw_mut().y = y;
     }
 
+    /// Sets both raw local translations in skeleton units.
     pub fn set_position(&mut self, x: f32, y: f32) {
         let p = self.local.raw_mut();
         p.x = x;
         p.y = y;
     }
 
+    /// Returns the raw local rotation in degrees.
     pub fn rotation(&self) -> f32 {
         self.local.raw().rotation
     }
 
+    /// Sets the raw local rotation in degrees.
     pub fn set_rotation(&mut self, rotation: f32) {
         self.local.raw_mut().rotation = rotation;
     }
 
+    /// Returns the raw local X scale multiplier.
     pub fn scale_x(&self) -> f32 {
         self.local.raw().scale_x
     }
 
+    /// Sets the raw local X scale multiplier.
     pub fn set_scale_x(&mut self, scale_x: f32) {
         self.local.raw_mut().scale_x = scale_x;
     }
 
+    /// Returns the raw local Y scale multiplier.
     pub fn scale_y(&self) -> f32 {
         self.local.raw().scale_y
     }
 
+    /// Sets the raw local Y scale multiplier.
     pub fn set_scale_y(&mut self, scale_y: f32) {
         self.local.raw_mut().scale_y = scale_y;
     }
 
+    /// Sets both raw local scales to the same multiplier.
     pub fn set_scale(&mut self, scale: f32) {
         let p = self.local.raw_mut();
         p.scale_x = scale;
         p.scale_y = scale;
     }
 
+    /// Sets independent X and Y scales in the raw local pose.
     pub fn set_scale_xy(&mut self, scale_x: f32, scale_y: f32) {
         let p = self.local.raw_mut();
         p.scale_x = scale_x;
         p.scale_y = scale_y;
     }
 
+    /// Returns the raw X-axis shear angle in degrees.
     pub fn shear_x(&self) -> f32 {
         self.local.raw().shear_x
     }
 
+    /// Sets the raw X-axis shear angle in degrees.
     pub fn set_shear_x(&mut self, shear_x: f32) {
         self.local.raw_mut().shear_x = shear_x;
     }
 
+    /// Returns the raw Y-axis shear angle in degrees.
     pub fn shear_y(&self) -> f32 {
         self.local.raw().shear_y
     }
 
+    /// Sets the raw Y-axis shear angle in degrees.
     pub fn set_shear_y(&mut self, shear_y: f32) {
         self.local.raw_mut().shear_y = shear_y;
     }
 
     // World matrix getters/setters
+    /// Returns the world X component of the local X axis.
     pub fn a(&self) -> f32 {
         self.a
     }
 
+    /// Directly sets the world X component of the local X axis.
     pub fn set_a(&mut self, a: f32) {
         self.a = a;
     }
 
+    /// Returns the world X component of the local Y axis.
     pub fn b(&self) -> f32 {
         self.b
     }
 
+    /// Directly sets the world X component of the local Y axis.
     pub fn set_b(&mut self, b: f32) {
         self.b = b;
     }
 
+    /// Returns the world Y component of the local X axis.
     pub fn c(&self) -> f32 {
         self.c
     }
 
+    /// Directly sets the world Y component of the local X axis.
     pub fn set_c(&mut self, c: f32) {
         self.c = c;
     }
 
+    /// Returns the world Y component of the local Y axis.
     pub fn d(&self) -> f32 {
         self.d
     }
 
+    /// Directly sets the world Y component of the local Y axis.
     pub fn set_d(&mut self, d: f32) {
         self.d = d;
     }
 
+    /// Returns the bone origin's world X coordinate.
     pub fn world_x(&self) -> f32 {
         self.world_x
     }
 
+    /// Directly sets the bone origin's world X coordinate.
     pub fn set_world_x(&mut self, world_x: f32) {
         self.world_x = world_x;
     }
 
+    /// Returns the bone origin's world Y coordinate.
     pub fn world_y(&self) -> f32 {
         self.world_y
     }
 
+    /// Directly sets the bone origin's world Y coordinate.
     pub fn set_world_y(&mut self, world_y: f32) {
         self.world_y = world_y;
     }
 
+    /// Returns the world angle of the transformed X axis in degrees.
     pub fn world_rotation_x(&self) -> f32 {
         atan2_degrees(self.c, self.a)
     }
 
+    /// Returns the world angle of the transformed Y axis in degrees.
     pub fn world_rotation_y(&self) -> f32 {
         atan2_degrees(self.d, self.b)
     }
 
+    /// Returns the length of the transformed X axis, including inherited scale.
     pub fn world_scale_x(&self) -> f32 {
         sqrt_f32(self.a * self.a + self.c * self.c)
     }
 
+    /// Returns the length of the transformed Y axis, including inherited scale.
     pub fn world_scale_y(&self) -> f32 {
         sqrt_f32(self.b * self.b + self.d * self.d)
     }
 
+    /// Converts a world point to bone-local coordinates using the inverse world transform.
+    /// Requires a nonsingular transform for finite results.
     pub fn world_to_local(&self, world_x: f32, world_y: f32) -> (f32, f32) {
         let det = self.a * self.d - self.b * self.c;
         let x = world_x - self.world_x;
@@ -292,6 +351,7 @@ impl Bone {
         )
     }
 
+    /// Transforms a bone-local point into world coordinates.
     pub fn local_to_world(&self, local_x: f32, local_y: f32) -> (f32, f32) {
         (
             local_x * self.a + local_y * self.b + self.world_x,
@@ -299,6 +359,8 @@ impl Bone {
         )
     }
 
+    /// Converts a world point into the parent's local space. For a root bone, returns the input
+    /// point.
     pub fn world_to_parent(&self, skeleton: &Skeleton, world_x: f32, world_y: f32) -> (f32, f32) {
         match self.parent.and_then(|index| skeleton.bones.get(index)) {
             Some(parent) => parent.world_to_local(world_x, world_y),
@@ -306,6 +368,7 @@ impl Bone {
         }
     }
 
+    /// Transforms a point from the parent's local space. For a root bone, returns the input point.
     pub fn parent_to_world(&self, skeleton: &Skeleton, parent_x: f32, parent_y: f32) -> (f32, f32) {
         match self.parent.and_then(|index| skeleton.bones.get(index)) {
             Some(parent) => parent.local_to_world(parent_x, parent_y),
@@ -313,6 +376,8 @@ impl Bone {
         }
     }
 
+    /// Converts a world rotation angle to local rotation in degrees using the applied pose and
+    /// basis.
     pub fn world_to_local_rotation(&self, world_rotation: f32) -> f32 {
         let applied = self.applied();
         let world_rotation = degrees_to_radians(world_rotation);
@@ -325,6 +390,8 @@ impl Bone {
             - applied.shear_x
     }
 
+    /// Converts a local rotation angle to world rotation in degrees using the applied pose and
+    /// basis.
     pub fn local_to_world_rotation(&self, local_rotation: f32) -> f32 {
         let applied = self.applied();
         let local_rotation =
@@ -337,6 +404,8 @@ impl Bone {
         )
     }
 
+    /// Rotates the cached world axes by `degrees` around the bone origin. The local pose is
+    /// preserved.
     pub fn rotate_world(&mut self, degrees: f32) {
         let degrees = degrees_to_radians(degrees);
         let sin_rot = sin_f32(degrees);

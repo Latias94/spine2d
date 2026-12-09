@@ -32,22 +32,36 @@ use posed::Posed;
 /// and runtime mix-and-match custom skins via [`Arc<SkinData>`].
 #[derive(Clone, Debug, Default)]
 pub enum ActiveSkin {
+    /// No explicitly selected skin. Attachment lookup can still use the default skin.
     #[default]
     None,
+    /// Skin selected by its index in [`SkeletonData::skins`].
     Named(usize),
+    /// Shared runtime skin, such as one assembled from multiple asset skins.
     Custom(Arc<SkinData>),
 }
 
+/// Borrowed runtime constraint of any supported kind.
 #[derive(Copy, Clone, Debug)]
 pub enum ConstraintRef<'a> {
+    /// Inverse kinematics solver.
     Ik(&'a IkConstraint),
+    /// Transform mapping solver.
     Transform(&'a TransformConstraint),
+    /// Path following solver.
     Path(&'a PathConstraint),
+    /// Bone physics simulation.
     Physics(&'a PhysicsConstraint),
+    /// Animation sampling slider.
     Slider(&'a SliderConstraint),
 }
 
 impl ConstraintRef<'_> {
+    /// Resolves the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the constraint's data index is out of range for its table in `skeleton`.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> ConstraintDataRef<'a> {
         match self {
             Self::Ik(c) => ConstraintDataRef::Ik(c.data_index, c.data(skeleton)),
@@ -80,6 +94,7 @@ impl ConstraintRef<'_> {
         }
     }
 
+    /// Returns whether the referenced constraint is active.
     pub fn is_active(&self) -> bool {
         match self {
             Self::Ik(c) => c.is_active(),
@@ -91,19 +106,26 @@ impl ConstraintRef<'_> {
     }
 }
 
+/// Mutable runtime constraint borrow paired with its immutable setup data.
 #[derive(Debug)]
 pub enum ConstraintRefMut<'a> {
+    /// Inverse kinematics solver and setup.
     Ik(&'a mut IkConstraint, &'a crate::IkConstraintData),
+    /// Transform mapping solver and setup.
     Transform(
         &'a mut TransformConstraint,
         &'a crate::TransformConstraintData,
     ),
+    /// Path following solver and setup.
     Path(&'a mut PathConstraint, &'a crate::PathConstraintData),
+    /// Bone physics simulation and setup.
     Physics(&'a mut PhysicsConstraint, &'a crate::PhysicsConstraintData),
+    /// Animation sampling slider and setup.
     Slider(&'a mut SliderConstraint, &'a crate::SliderConstraintData),
 }
 
 impl ConstraintRefMut<'_> {
+    /// Borrows the associated setup data and its index in the constraint table.
     pub fn data(&self) -> ConstraintDataRef<'_> {
         match self {
             Self::Ik(c, d) => ConstraintDataRef::Ik(c.data_index, d),
@@ -114,6 +136,7 @@ impl ConstraintRefMut<'_> {
         }
     }
 
+    /// Returns whether the referenced constraint is active.
     pub fn is_active(&self) -> bool {
         match self {
             Self::Ik(c, _) => c.is_active(),
@@ -130,9 +153,12 @@ struct OrderedConstraintRefMut<'a> {
     constraint: ConstraintRefMut<'a>,
 }
 
+/// Type-specific name lookup for live constraints on [`Skeleton`].
 #[doc(hidden)]
 pub trait SkeletonConstraintLookup: Sized {
+    /// Finds a live constraint in this type's table by its setup name.
     fn find_in<'a>(skeleton: &'a Skeleton, name: &str) -> Option<&'a Self>;
+    /// Finds a live constraint by setup name and borrows it mutably.
     fn find_in_mut<'a>(skeleton: &'a mut Skeleton, name: &str) -> Option<&'a mut Self>;
 }
 
@@ -197,6 +223,8 @@ pub(super) fn cos_f32(v: f32) -> f32 {
 }
 
 impl crate::PointAttachmentData {
+    /// Transforms this point into world coordinates using the supplied slot bone's current
+    /// transform.
     pub fn compute_world_position(&self, bone: &Bone) -> [f32; 2] {
         [
             bone.a * self.x + bone.b * self.y + bone.world_x,
@@ -204,6 +232,7 @@ impl crate::PointAttachmentData {
         ]
     }
 
+    /// Transforms this point's orientation into a world angle in degrees.
     pub fn compute_world_rotation(&self, bone: &Bone) -> f32 {
         let r = self.rotation.to_radians();
         let cos = cos_f32(r);
@@ -258,15 +287,11 @@ fn include_flat_vertices_in_bounds(
     }
 }
 
-/// Live mutable Spine 4.3 skeleton instance (`Send + Sync`, zero global mutable state).
+/// Mutable pose and constraint state for one instance of shared [`SkeletonData`].
 ///
-/// Recommended per-frame Spine 4.3 update order:
-/// ```ignore
-/// state.update(dt);
-/// state.apply(&mut skeleton);
-/// skeleton.update(dt);
-/// skeleton.update_world_transform(Physics::Update);
-/// ```
+/// Each frame, apply the animation pose, call [`Self::update`] to advance physics time, then call
+/// [`Self::update_world_transform`] with [`Physics::Update`]. See the crate's
+/// [animation example](crate#play-an-animation) for the complete order.
 #[derive(Clone, Debug)]
 pub struct Skeleton {
     pub(crate) data: Arc<SkeletonData>,
@@ -302,6 +327,8 @@ pub struct Skeleton {
 }
 
 impl Skeleton {
+    /// Creates an independent instance in the setup pose from shared skeleton data.
+    /// Call [`Self::update_world_transform`] to compute its first world pose.
     pub fn new(data: Arc<SkeletonData>) -> Self {
         let bones = data
             .bones
@@ -402,49 +429,60 @@ impl Skeleton {
         out
     }
 
+    /// Borrows the shared setup data used by this skeleton.
     pub fn data(&self) -> &SkeletonData {
         self.data.as_ref()
     }
 
+    /// Borrows the asset pointer for sharing the same setup data with another instance.
     pub fn data_arc(&self) -> &Arc<SkeletonData> {
         &self.data
     }
 
+    /// Returns the runtime bones in skeleton data order.
     pub fn bones(&self) -> &[Bone] {
         &self.bones
     }
 
+    /// Borrows the runtime bones mutably in skeleton data order.
     pub fn bones_mut(&mut self) -> &mut [Bone] {
         &mut self.bones
     }
 
+    /// Returns the first bone, if the skeleton has any bones.
     pub fn root_bone(&self) -> Option<&Bone> {
         self.bones.first()
     }
 
+    /// Finds the runtime instance of the named bone.
     pub fn find_bone(&self, name: &str) -> Option<&Bone> {
         let idx = self.data.find_bone_index(name)?;
         self.bones.get(idx)
     }
 
+    /// Finds the named bone for local pose edits.
     pub fn find_bone_mut(&mut self, name: &str) -> Option<&mut Bone> {
         let idx = self.data.find_bone_index(name)?;
         self.bones.get_mut(idx)
     }
 
+    /// Returns the runtime slots in skeleton data order. See [`Self::draw_order`] for render order.
     pub fn slots(&self) -> &[Slot] {
         &self.slots
     }
 
+    /// Borrows the runtime slots mutably in skeleton data order.
     pub fn slots_mut(&mut self) -> &mut [Slot] {
         &mut self.slots
     }
 
+    /// Finds the runtime instance of the named slot.
     pub fn find_slot(&self, name: &str) -> Option<&Slot> {
         let idx = self.data.find_slot_index(name)?;
         self.slots.get(idx)
     }
 
+    /// Finds the named slot for pose edits.
     pub fn find_slot_mut(&mut self, name: &str) -> Option<&mut Slot> {
         let idx = self.data.find_slot_index(name)?;
         self.slots.get_mut(idx)
@@ -460,6 +498,7 @@ impl Skeleton {
         self.draw_order.raw()
     }
 
+    /// Borrows the unconstrained order mutably. Supply a permutation of setup slot indices.
     pub fn draw_order_pose_mut(&mut self) -> &mut [usize] {
         self.draw_order.raw_mut()
     }
@@ -483,63 +522,78 @@ impl Skeleton {
         }
     }
 
+    /// Borrows the explicitly selected skin, if any.
     pub fn skin(&self) -> Option<&SkinData> {
         self.active_skin_ref()
     }
 
+    /// Returns the skin selection as an asset index, custom skin, or empty selection.
     pub fn active_skin(&self) -> &ActiveSkin {
         &self.active_skin
     }
 
+    /// Returns the RGBA tint multiplier applied across the skeleton's draw batches.
     pub fn color(&self) -> [f32; 4] {
         self.color
     }
 
+    /// Borrows the skeleton-wide RGBA tint mutably.
     pub fn color_mut(&mut self) -> &mut [f32; 4] {
         &mut self.color
     }
 
+    /// Sets the skeleton-wide RGBA tint multiplier.
     pub fn set_color(&mut self, color: [f32; 4]) {
         self.color = color;
     }
 
+    /// Returns whether the skeleton uses a downward-positive Y axis.
     pub fn is_y_down(&self) -> bool {
         self.y_down
     }
 
+    /// Selects the Y-axis convention used by subsequent world transform updates.
     pub fn set_y_down(&mut self, y_down: bool) {
         self.y_down = y_down;
     }
 
+    /// Returns the skeleton's X translation in world units.
     pub fn x(&self) -> f32 {
         self.x
     }
 
+    /// Sets the skeleton's X translation for subsequent world transform updates.
     pub fn set_x(&mut self, x: f32) {
         self.x = x;
     }
 
+    /// Returns the skeleton's Y translation in world units.
     pub fn y(&self) -> f32 {
         self.y
     }
 
+    /// Sets the skeleton's Y translation for subsequent world transform updates.
     pub fn set_y(&mut self, y: f32) {
         self.y = y;
     }
 
+    /// Returns the skeleton's `(x, y)` translation in world units.
     pub fn position(&self) -> (f32, f32) {
         (self.x, self.y)
     }
 
+    /// Sets both components of the skeleton's world translation.
     pub fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
     }
 
+    /// Returns the skeleton-wide X scale multiplier.
     pub fn scale_x(&self) -> f32 {
         self.scale_x
     }
 
+    /// Sets the skeleton-wide X scale multiplier.
     pub fn set_scale_x(&mut self, scale_x: f32) {
         self.scale_x = scale_x;
     }
@@ -555,10 +609,12 @@ impl Skeleton {
         self.scale_y
     }
 
+    /// Sets the stored Y scale multiplier before any Y-down sign change.
     pub fn set_scale_y(&mut self, scale_y: f32) {
         self.scale_y = scale_y;
     }
 
+    /// Sets both scale multipliers before applying the Y-axis convention.
     pub fn set_scale(&mut self, scale_x: f32, scale_y: f32) {
         self.scale_x = scale_x;
         self.scale_y = scale_y;
@@ -569,106 +625,131 @@ impl Skeleton {
         self.scale_y * if self.y_down { -1.0 } else { 1.0 }
     }
 
+    /// Returns the skeleton's physics clock in seconds.
     pub fn time(&self) -> f32 {
         self.time
     }
 
+    /// Sets the physics clock in seconds. Use [`Physics::Reset`] to also reset simulation state.
     pub fn set_time(&mut self, time: f32) {
         self.time = time;
     }
 
+    /// Advances the physics clock by `delta` seconds for the next world transform update.
     pub fn update(&mut self, delta: f32) {
         self.time += delta;
     }
 
+    /// Returns the X component of the shared wind vector.
     pub fn wind_x(&self) -> f32 {
         self.wind_x
     }
 
+    /// Sets the X component of the shared wind vector.
     pub fn set_wind_x(&mut self, v: f32) {
         self.wind_x = v;
     }
 
+    /// Returns the Y component of the shared wind vector.
     pub fn wind_y(&self) -> f32 {
         self.wind_y
     }
 
+    /// Sets the Y component of the shared wind vector.
     pub fn set_wind_y(&mut self, v: f32) {
         self.wind_y = v;
     }
 
+    /// Returns the X component of the shared gravity vector.
     pub fn gravity_x(&self) -> f32 {
         self.gravity_x
     }
 
+    /// Sets the X component of the shared gravity vector.
     pub fn set_gravity_x(&mut self, v: f32) {
         self.gravity_x = v;
     }
 
+    /// Returns the Y component of the shared gravity vector.
     pub fn gravity_y(&self) -> f32 {
         self.gravity_y
     }
 
+    /// Sets the Y component of the shared gravity vector.
     pub fn set_gravity_y(&mut self, v: f32) {
         self.gravity_y = v;
     }
 
+    /// Passes an external translation delta in skeleton units to all physics constraints.
     pub fn physics_translate(&mut self, x: f32, y: f32) {
         for c in &mut self.physics_constraints {
             c.translate(x, y);
         }
     }
 
+    /// Passes a rotation in degrees about world point `(x, y)` to all physics constraints.
     pub fn physics_rotate(&mut self, x: f32, y: f32, degrees: f32) {
         for c in &mut self.physics_constraints {
             c.rotate(x, y, degrees);
         }
     }
 
+    /// Returns live IK constraints in their setup table order.
     pub fn ik_constraints(&self) -> &[IkConstraint] {
         &self.ik_constraints
     }
 
+    /// Borrows live IK constraints mutably in their setup table order.
     pub fn ik_constraints_mut(&mut self) -> &mut [IkConstraint] {
         &mut self.ik_constraints
     }
 
+    /// Returns live transform constraints in their setup table order.
     pub fn transform_constraints(&self) -> &[TransformConstraint] {
         &self.transform_constraints
     }
 
+    /// Borrows live transform constraints mutably in their setup table order.
     pub fn transform_constraints_mut(&mut self) -> &mut [TransformConstraint] {
         &mut self.transform_constraints
     }
 
+    /// Returns live path constraints in their setup table order.
     pub fn path_constraints(&self) -> &[PathConstraint] {
         &self.path_constraints
     }
 
+    /// Borrows live path constraints mutably in their setup table order.
     pub fn path_constraints_mut(&mut self) -> &mut [PathConstraint] {
         &mut self.path_constraints
     }
 
+    /// Returns live physics constraints in their setup table order.
     pub fn physics_constraints(&self) -> &[PhysicsConstraint] {
         &self.physics_constraints
     }
 
+    /// Borrows live physics constraints mutably in their setup table order.
     pub fn physics_constraints_mut(&mut self) -> &mut [PhysicsConstraint] {
         &mut self.physics_constraints
     }
 
+    /// Returns live slider constraints in their setup table order.
     pub fn slider_constraints(&self) -> &[SliderConstraint] {
         &self.slider_constraints
     }
 
+    /// Borrows live slider constraints mutably in their setup table order.
     pub fn slider_constraints_mut(&mut self) -> &mut [SliderConstraint] {
         &mut self.slider_constraints
     }
 
+    /// Looks up a runtime constraint by name in the table for `T`.
     pub fn find_constraint<T: SkeletonConstraintLookup>(&self, name: &str) -> Option<&T> {
         T::find_in(self, name)
     }
 
+    /// Looks up a runtime constraint by name for mutation in the table for `T`.
     pub fn find_constraint_mut<T: SkeletonConstraintLookup>(
         &mut self,
         name: &str,
@@ -676,6 +757,7 @@ impl Skeleton {
         T::find_in_mut(self, name)
     }
 
+    /// Collects borrowed constraints of all kinds, sorted by evaluation order.
     pub fn constraints(&self) -> Vec<ConstraintRef<'_>> {
         let mut constraints = Vec::with_capacity(
             self.ik_constraints.len()
@@ -697,6 +779,8 @@ impl Skeleton {
         constraints
     }
 
+    /// Collects mutable constraint borrows paired with their setup data, sorted by evaluation
+    /// order.
     pub fn constraints_mut(&mut self) -> Vec<ConstraintRefMut<'_>> {
         let data = self.data.as_ref();
         let mut constraints = Vec::with_capacity(
@@ -745,6 +829,9 @@ impl Skeleton {
         constraints.into_iter().map(|e| e.constraint).collect()
     }
 
+    /// Rebuilds the world update order and recomputes active items from the current skin and
+    /// targets.
+    /// Call after editing runtime constraint dependencies. Skin changes rebuild it automatically.
     pub fn update_cache(&mut self) {
         for (i, bone) in self.bones.iter_mut().enumerate() {
             let required = self.data.bones.get(i).is_some_and(|b| b.skin_required);
@@ -873,11 +960,13 @@ impl Skeleton {
         }
     }
 
+    /// Returns the ordered bone and constraint operations used by [`Self::update_world_transform`].
     pub fn update_cache_items(&self) -> &[UpdateCacheItem] {
         &self.update_cache
     }
 
-    /// Sets the active skin by name from [`SkeletonData::skins`].
+    /// Sets the active skin by name from [`SkeletonData::skins`] and refreshes the update order.
+    /// Returns [`Error::UnknownSkin`] if the name is absent.
     pub fn set_skin(&mut self, skin_name: &str) -> Result<(), Error> {
         let Some(new_idx) = self.data.find_skin_index(skin_name) else {
             return Err(Error::UnknownSkin {
@@ -899,9 +988,9 @@ impl Skeleton {
         self.apply_skin_transition(ActiveSkin::None);
     }
 
-    /// Sets a custom runtime skin (e.g., assembled via `SkinData::add_skin` / `copy_skin`).
+    /// Activates a shared runtime skin assembled with methods such as [`SkinData::add_skin`].
     ///
-    /// Rejects skins bound to a different [`SkeletonDataId`].
+    /// Rejects skins bound to a different [`crate::SkeletonDataId`].
     pub fn set_custom_skin(&mut self, skin: Arc<SkinData>) -> Result<(), Error> {
         if let Some(id) = skin.skeleton_data_id()
             && id != self.data.id()
@@ -996,11 +1085,13 @@ impl Skeleton {
         self.update_cache();
     }
 
+    /// Restores bone, constraint, and slot pose values and draw order to the setup pose.
     pub fn setup_pose(&mut self) {
         self.setup_pose_bones();
         self.setup_pose_slots();
     }
 
+    /// Restores local bone transforms and constraint pose parameters to their setup values.
     pub fn setup_pose_bones(&mut self) {
         for (i, bone) in self.bones.iter_mut().enumerate() {
             let Some(data) = self.data.bones.get(i) else {
@@ -1039,6 +1130,8 @@ impl Skeleton {
         }
     }
 
+    /// Restores slot tints, setup attachments, and draw order using the current skin and default
+    /// fallback.
     pub fn setup_pose_slots(&mut self) {
         let active_skin_clone = self.active_skin.clone();
         let data = Arc::clone(&self.data);
@@ -1165,6 +1258,8 @@ impl Skeleton {
         None
     }
 
+    /// Resolves an attachment by slot name and placeholder, checking the active skin then the
+    /// default.
     pub fn attachment_by_slot_name(
         &self,
         slot_name: &str,
@@ -1174,7 +1269,10 @@ impl Skeleton {
         self.attachment(slot_index, attachment_name)
     }
 
-    /// Sets (or clears with `None`) a slot's attachment by name.
+    /// Resolves a placeholder against the active and default skins and sets it on the named slot.
+    ///
+    /// `None`, an empty name, or an unresolved placeholder clears the slot. Returns
+    /// [`Error::UnknownSlot`] if `slot_name` does not exist.
     pub fn set_attachment(
         &mut self,
         slot_name: &str,
@@ -1278,8 +1376,9 @@ impl Skeleton {
         has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
     }
 
-    /// Render-accurate AABB incorporating atlas trim offsets, applied slot poses, and clipping
-    /// attachments (including U6 handoff and `clip_end` even on inactive bones or empty slots).
+    /// Returns the renderable geometry's `(min_x, min_y, width, height)` in world units,
+    /// accounting for atlas trim and clipping. Call after computing world transforms.
+    /// Returns `None` when no vertices contribute to the bounds.
     pub fn render_bounds(
         &self,
         atlas: Option<&Atlas>,
@@ -1438,7 +1537,8 @@ impl Skeleton {
         has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
     }
 
-    /// Updates world transforms for all active bones and constraints with `physics`.
+    /// Refreshes applied poses from their raw values and updates world transforms in cache order.
+    /// The [`Physics`] mode controls how stateful simulations are applied.
     pub fn update_world_transform(&mut self, physics: Physics) {
         self.update_epoch = self.update_epoch.wrapping_add(1);
         if self.update_epoch == 0 {

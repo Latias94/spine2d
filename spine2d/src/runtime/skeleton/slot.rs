@@ -5,9 +5,8 @@ use crate::{AttachmentData, SlotData};
 use super::posed::Posed;
 use super::{Bone, Skeleton};
 
-/// Slot pose state storing an `Option<Arc<AttachmentData>>` directly alongside its placeholder
-/// name and source skin for O(1) rendering, custom runtime skin support, exact attachment identity
-/// checks, and zero-allocation steady-state resets via `clone_from`.
+/// Attachment selection, tint, sequence frame, and vertex deformation for a slot pose.
+/// The resolved attachment is shared with the skin through an `Arc`.
 #[derive(Clone, Debug)]
 pub struct SlotPose {
     pub(crate) attachment: Option<Arc<AttachmentData>>,
@@ -45,54 +44,68 @@ impl SlotPose {
         self.dark_color = other.dark_color;
     }
 
+    /// Returns the selected skin placeholder name, if any.
     pub fn attachment_name(&self) -> Option<&str> {
         self.attachment_name.as_deref()
     }
 
+    /// Borrows the attachment resolved for this pose, if any.
     pub fn attachment(&self) -> Option<&AttachmentData> {
         self.attachment.as_deref()
     }
 
+    /// Borrows the resolved attachment pointer, which can be cloned to retain the attachment.
     pub fn attachment_arc(&self) -> Option<&Arc<AttachmentData>> {
         self.attachment.as_ref()
     }
 
+    /// Returns the sequence frame index. `-1` selects the attachment's setup frame.
     pub fn sequence_index(&self) -> i32 {
         self.sequence_index
     }
 
+    /// Selects the sequence frame, or `-1` for the setup frame.
     pub fn set_sequence_index(&mut self, sequence_index: i32) {
         self.sequence_index = sequence_index;
     }
 
+    /// Returns interleaved XY deform data. Unweighted geometry stores local positions and weighted
+    /// geometry stores offsets per influence. An empty slice uses setup geometry.
     pub fn deform(&self) -> &[f32] {
         &self.deform
     }
 
+    /// Borrows the deform buffer mutably for editing in the active attachment's vertex layout.
     pub fn deform_mut(&mut self) -> &mut Vec<f32> {
         &mut self.deform
     }
 
+    /// Returns the light RGBA tint, including alpha.
     pub fn color(&self) -> [f32; 4] {
         self.color
     }
 
+    /// Borrows the light RGBA tint mutably.
     pub fn color_mut(&mut self) -> &mut [f32; 4] {
         &mut self.color
     }
 
+    /// Returns whether this pose uses the dark tint for two-color rendering.
     pub fn has_dark_color(&self) -> bool {
         self.has_dark
     }
 
+    /// Enables or disables the dark RGB tint.
     pub fn set_has_dark_color(&mut self, has_dark: bool) {
         self.has_dark = has_dark;
     }
 
+    /// Returns the dark RGB tint used when two-color rendering is enabled.
     pub fn dark_color(&self) -> [f32; 3] {
         self.dark_color
     }
 
+    /// Borrows the dark RGB tint mutably.
     pub fn dark_color_mut(&mut self) -> &mut [f32; 3] {
         &mut self.dark_color
     }
@@ -139,6 +152,7 @@ impl SlotPose {
     }
 }
 
+/// Runtime slot holding an attachment and appearance on a bone.
 #[derive(Clone, Debug)]
 pub struct Slot {
     pub(crate) data_index: usize,
@@ -157,34 +171,51 @@ impl Slot {
         }
     }
 
+    /// Returns the slot's index in [`crate::SkeletonData::slots`].
     pub fn data_index(&self) -> usize {
         self.data_index
     }
 
+    /// Returns the index of the bone that drives the slot.
     pub fn bone_index(&self) -> usize {
         self.bone
     }
 
+    /// Borrows the driving bone from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no bone at the slot's bone index.
     pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.bone]
     }
 
+    /// Borrows the setup slot from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no setup slot at this slot's data index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a SlotData {
         &skeleton.data.slots[self.data_index]
     }
 
+    /// Borrows the raw slot pose that animation tracks modify.
     pub fn pose(&self) -> &SlotPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw slot pose mutably.
     pub fn pose_mut(&mut self) -> &mut SlotPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the slot pose used by rendering and bounds queries. Aliases [`Self::pose`] when
+    /// unconstrained.
     pub fn applied(&self) -> &SlotPose {
         self.pose.applied()
     }
 
+    /// Borrows the applied slot pose mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut SlotPose {
         self.pose.applied_mut()
     }
@@ -210,78 +241,97 @@ impl Slot {
     }
 
     // Ergonomic shortcuts
+    /// Returns the raw pose's attachment placeholder, if any.
     pub fn attachment_name(&self) -> Option<&str> {
         self.pose.raw().attachment_name()
     }
 
+    /// Returns the applied pose's attachment placeholder, if any.
     pub fn applied_attachment_name(&self) -> Option<&str> {
         self.pose.applied().attachment_name()
     }
 
+    /// Borrows the resolved attachment in the raw pose.
     pub fn attachment(&self) -> Option<&AttachmentData> {
         self.pose.raw().attachment()
     }
 
+    /// Borrows the resolved attachment used for rendering and bounds queries.
     pub fn applied_attachment(&self) -> Option<&AttachmentData> {
         self.pose.applied().attachment()
     }
 
+    /// Returns the raw sequence frame index. `-1` selects the setup frame.
     pub fn sequence_index(&self) -> i32 {
         self.pose.raw().sequence_index
     }
 
+    /// Sets the raw sequence frame index. Use `-1` for the setup frame.
     pub fn set_sequence_index(&mut self, sequence_index: i32) {
         self.pose.raw_mut().sequence_index = sequence_index;
     }
 
+    /// Returns the applied sequence frame index used for atlas lookup.
     pub fn applied_sequence_index(&self) -> i32 {
         self.pose.applied().sequence_index
     }
 
+    /// Returns the raw pose's deform slice in the format described by [`SlotPose::deform`].
     pub fn deform(&self) -> &[f32] {
         &self.pose.raw().deform
     }
 
+    /// Borrows the raw pose's deform buffer mutably.
     pub fn deform_mut(&mut self) -> &mut Vec<f32> {
         &mut self.pose.raw_mut().deform
     }
 
+    /// Returns the applied deform slice used to compute world vertices.
     pub fn applied_deform(&self) -> &[f32] {
         &self.pose.applied().deform
     }
 
+    /// Returns the raw light RGBA tint.
     pub fn color(&self) -> [f32; 4] {
         self.pose.raw().color
     }
 
+    /// Borrows the raw light RGBA tint mutably.
     pub fn color_mut(&mut self) -> &mut [f32; 4] {
         &mut self.pose.raw_mut().color
     }
 
+    /// Returns the applied light RGBA tint used by rendering.
     pub fn applied_color(&self) -> [f32; 4] {
         self.pose.applied().color
     }
 
+    /// Returns whether the raw pose has the dark tint enabled.
     pub fn has_dark_color(&self) -> bool {
         self.pose.raw().has_dark
     }
 
+    /// Enables or disables the dark tint in the raw pose.
     pub fn set_has_dark_color(&mut self, has_dark: bool) {
         self.pose.raw_mut().has_dark = has_dark;
     }
 
+    /// Returns whether the applied pose uses the dark tint.
     pub fn applied_has_dark_color(&self) -> bool {
         self.pose.applied().has_dark
     }
 
+    /// Returns the raw dark RGB tint.
     pub fn dark_color(&self) -> [f32; 3] {
         self.pose.raw().dark_color
     }
 
+    /// Borrows the raw dark RGB tint mutably.
     pub fn dark_color_mut(&mut self) -> &mut [f32; 3] {
         &mut self.pose.raw_mut().dark_color
     }
 
+    /// Returns the applied dark RGB tint used by rendering.
     pub fn applied_dark_color(&self) -> [f32; 3] {
         self.pose.applied().dark_color
     }

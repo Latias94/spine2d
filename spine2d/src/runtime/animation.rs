@@ -12,13 +12,19 @@ use crate::{
     TranslateXTimeline, TranslateYTimeline, Vec2Frame,
 };
 
+/// Easing curve applied to normalized progress through an animation mix.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub enum MixInterpolation {
+    /// Advances blend weight in direct proportion to mix progress.
     #[default]
     Linear,
+    /// Uses cubic smoothstep to ease both ends of the mix.
     Smooth,
+    /// Uses quadratic ease-in, starting slowly and accelerating.
     SlowFast,
+    /// Uses quadratic ease-out, starting quickly and decelerating.
     FastSlow,
+    /// Uses circular ease-in-out for a steep transition near the midpoint.
     Circle,
 }
 
@@ -42,10 +48,14 @@ impl MixInterpolation {
     }
 }
 
+/// Chooses the base pose when evaluating an animation timeline.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum MixFrom {
+    /// Blends from the current pose, leaving channels unchanged before their first key.
     Current,
+    /// Blends from the setup pose, using the setup value before the first key.
     Setup,
+    /// Blends from the current pose and toward setup before the first key for continuous channels.
     First,
 }
 

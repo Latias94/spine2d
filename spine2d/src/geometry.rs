@@ -10,10 +10,13 @@ pub struct Triangulator {
 }
 
 impl Triangulator {
+    /// Creates a triangulator with reusable scratch buffers.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Triangulates a simple polygon of interleaved `[x, y]` pairs.
+    /// The returned indices form triples and address vertices, starting at zero.
     pub fn triangulate(&mut self, vertices: &[f32]) -> &[u32] {
         self.triangulate_inner(vertices);
         &self.triangles
@@ -156,6 +159,8 @@ impl Triangulator {
         active
     }
 
+    /// Merges triangles from `vertices` into owned convex polygons of interleaved `[x, y]` pairs.
+    /// Pass triples of vertex indices from a triangulation of the same polygon.
     pub fn decompose(&mut self, vertices: &[f32], triangles: &[u32]) -> Vec<Vec<f32>> {
         let n = decompose_pooled(
             vertices,
@@ -360,6 +365,7 @@ pub struct SkeletonClipper {
 }
 
 impl SkeletonClipper {
+    /// Creates an inactive clipper with reusable scratch buffers.
     pub fn new() -> Self {
         Self::default()
     }
@@ -422,6 +428,7 @@ impl SkeletonClipper {
         true
     }
 
+    /// Stops clipping and releases the active mask for reuse.
     pub fn clip_end(&mut self) {
         self.clipping = false;
         self.active_polygons = 0;
@@ -431,18 +438,22 @@ impl SkeletonClipper {
         self.scratch.clear();
     }
 
+    /// Returns whether a clipping mask is active.
     pub fn is_clipping(&self) -> bool {
         self.clipping
     }
 
+    /// Returns interleaved `[x, y]` pairs from the last clipping operation.
     pub fn clipped_vertices(&self) -> &[f32] {
         &self.clipped_vertices
     }
 
+    /// Returns interpolated `[u, v]` pairs from the last UV-aware clipping operation.
     pub fn clipped_uvs(&self) -> &[f32] {
         &self.clipped_uvs
     }
 
+    /// Returns triangle index triples addressing [`Self::clipped_vertices`].
     pub fn clipped_triangles(&self) -> &[u32] {
         &self.clipped_triangles
     }

@@ -1,5 +1,5 @@
-//! Spine 4.3 JSON skeleton loader with [`crate::LoadLimits`] resource budgets and
-//! post-load [`crate::SkeletonData::validate`] enforcement.
+//! Load Spine 4.3 JSON exports with [`crate::SkeletonData::from_json_str`] or supply a scale
+//! factor and resource budget with [`crate::SkeletonData::from_json_str_with_limits`].
 
 mod animations;
 mod attachments;
@@ -14,14 +14,27 @@ use serde::de::DeserializeOwned;
 use crate::{Error, LoadLimits, SkeletonData};
 
 impl SkeletonData {
+    /// Loads a shared Spine 4.3 JSON skeleton at its exported scale with default [`LoadLimits`].
+    /// See [`Self::from_json_str_with_limits`] for the validation and error behavior.
     pub fn from_json_str(input: &str) -> Result<Arc<Self>, Error> {
         Self::from_json_str_with_limits(input, 1.0, LoadLimits::default())
     }
 
+    /// Loads a shared Spine 4.3 JSON skeleton with default [`LoadLimits`] and a spatial scale
+    /// factor.
+    /// The scale must be finite and positive. See [`Self::from_json_str_with_limits`].
     pub fn from_json_str_with_scale(input: &str, scale: f32) -> Result<Arc<Self>, Error> {
         Self::from_json_str_with_limits(input, scale, LoadLimits::default())
     }
 
+    /// Loads and validates a shared Spine 4.3 JSON skeleton under custom resource limits.
+    ///
+    /// `scale` multiplies spatial values such as bone translations and attachment vertices.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid scale, unsupported export version, malformed or inconsistent
+    /// data, or a resource budget overrun.
     pub fn from_json_str_with_limits(
         input: &str,
         scale: f32,

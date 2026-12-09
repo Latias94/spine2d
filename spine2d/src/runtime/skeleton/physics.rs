@@ -3,7 +3,7 @@ use crate::{PhysicsConstraintData, ScaleYMode};
 use super::posed::Posed;
 use super::{Bone, Skeleton};
 
-/// Determines how physics constraints are processed during `update_world_transform_with_physics`.
+/// Controls physics evaluation during [`Skeleton::update_world_transform`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
 pub enum Physics {
     /// Physics are neither updated nor applied.
@@ -17,14 +17,22 @@ pub enum Physics {
     Pose,
 }
 
+/// Keyable force and blend parameters of a bone's physics simulation.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PhysicsConstraintPose {
+    /// Multiplier for pose motion fed into the simulation as inertia.
     pub inertia: f32,
+    /// Spring strength pulling the simulation back toward the pose.
     pub strength: f32,
+    /// Fraction of velocity retained per 1/60 of a second.
     pub damping: f32,
+    /// Reciprocal of the simulated mass.
     pub mass_inverse: f32,
+    /// Multiplier for the skeleton's wind vector.
     pub wind: f32,
+    /// Multiplier for the skeleton's gravity vector.
     pub gravity: f32,
+    /// Weight of the simulation offsets applied to the pose.
     pub mix: f32,
 }
 
@@ -42,6 +50,7 @@ impl PhysicsConstraintPose {
     }
 }
 
+/// Runtime simulation state and keyable parameters for secondary motion on one bone.
 #[derive(Clone, Debug)]
 pub struct PhysicsConstraint {
     pub(crate) data_index: usize,
@@ -104,30 +113,45 @@ impl PhysicsConstraint {
         }
     }
 
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no physics constraint data at this constraint's index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a PhysicsConstraintData {
         &skeleton.data.physics_constraints[self.data_index]
     }
 
+    /// Borrows the simulated bone from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bone index is out of range for `skeleton`.
     pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.bone]
     }
 
+    /// Selects the simulated bone. Call [`Skeleton::update_cache`] to refresh dependencies.
     pub fn set_bone(&mut self, bone: &Bone) {
         self.bone = bone.data_index;
     }
 
+    /// Borrows the raw physics parameters targeted by animation tracks.
     pub fn pose(&self) -> &PhysicsConstraintPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw physics parameters mutably.
     pub fn pose_mut(&mut self) -> &mut PhysicsConstraintPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the parameters used by the simulation. Aliases [`Self::pose`] when unconstrained.
     pub fn applied(&self) -> &PhysicsConstraintPose {
         self.pose.applied()
     }
 
+    /// Borrows the simulation parameters mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut PhysicsConstraintPose {
         self.pose.applied_mut()
     }
@@ -147,78 +171,97 @@ impl PhysicsConstraint {
         self.pose.reset_constrained();
     }
 
+    /// Returns the raw multiplier for the bone's pose motion entering the simulation.
     pub fn inertia(&self) -> f32 {
         self.pose.raw().inertia
     }
 
+    /// Sets the raw inertia multiplier.
     pub fn set_inertia(&mut self, v: f32) {
         self.pose.raw_mut().inertia = v;
     }
 
+    /// Returns the raw spring strength toward the bone pose.
     pub fn strength(&self) -> f32 {
         self.pose.raw().strength
     }
 
+    /// Sets the raw spring strength.
     pub fn set_strength(&mut self, v: f32) {
         self.pose.raw_mut().strength = v;
     }
 
+    /// Returns the raw velocity retention factor per 1/60 of a second.
     pub fn damping(&self) -> f32 {
         self.pose.raw().damping
     }
 
+    /// Sets the raw velocity retention factor per 1/60 of a second.
     pub fn set_damping(&mut self, v: f32) {
         self.pose.raw_mut().damping = v;
     }
 
+    /// Returns the reciprocal of the raw simulated mass.
     pub fn mass_inverse(&self) -> f32 {
         self.pose.raw().mass_inverse
     }
 
+    /// Sets the reciprocal of the simulated mass in the raw pose.
     pub fn set_mass_inverse(&mut self, v: f32) {
         self.pose.raw_mut().mass_inverse = v;
     }
 
+    /// Returns the raw multiplier for the skeleton's wind force.
     pub fn wind(&self) -> f32 {
         self.pose.raw().wind
     }
 
+    /// Sets the raw wind multiplier.
     pub fn set_wind(&mut self, v: f32) {
         self.pose.raw_mut().wind = v;
     }
 
+    /// Returns the raw multiplier for the skeleton's gravity force.
     pub fn gravity(&self) -> f32 {
         self.pose.raw().gravity
     }
 
+    /// Sets the raw gravity multiplier.
     pub fn set_gravity(&mut self, v: f32) {
         self.pose.raw_mut().gravity = v;
     }
 
+    /// Returns the raw blend weight of the physics offsets.
     pub fn mix(&self) -> f32 {
         self.pose.raw().mix
     }
 
+    /// Sets the raw weight of the simulated offsets on the bone pose.
     pub fn set_mix(&mut self, v: f32) {
         self.pose.raw_mut().mix = v;
     }
 
+    /// Returns how physics adjustments to X scale affect Y scale.
     pub fn scale_y_mode(&self) -> ScaleYMode {
         self.scale_y_mode
     }
 
+    /// Sets the Y-scale response to simulated X scaling.
     pub fn set_scale_y_mode(&mut self, v: ScaleYMode) {
         self.scale_y_mode = v;
     }
 
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }
 
+    /// Offsets the simulation's reference positions for an external translation in skeleton units.
     pub fn translate(&mut self, x: f32, y: f32) {
         self.ux -= x;
         self.uy -= y;
@@ -226,6 +269,7 @@ impl PhysicsConstraint {
         self.cy -= y;
     }
 
+    /// Offsets the simulation for an external rotation in degrees about the world point `(x, y)`.
     pub fn rotate(&mut self, x: f32, y: f32, degrees: f32) {
         let r = degrees.to_radians();
         let cos = r.cos();

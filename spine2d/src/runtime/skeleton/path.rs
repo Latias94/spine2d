@@ -6,12 +6,18 @@ use crate::{
 use super::posed::Posed;
 use super::{Skeleton, Slot, vertices::compute_attachment_world_vertices, wrap_pi};
 
+/// Keyable position, spacing, and blend weights of an active path constraint.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PathConstraintPose {
+    /// Starting distance or fraction along the path, in the configured position mode's units.
     pub position: f32,
+    /// Distance or fraction between samples, in the configured spacing mode's units.
     pub spacing: f32,
+    /// Blend weight of the rotations derived from the path.
     pub mix_rotate: f32,
+    /// Blend weight of the X translations derived from the path.
     pub mix_x: f32,
+    /// Blend weight of the Y translations derived from the path.
     pub mix_y: f32,
 }
 
@@ -27,6 +33,7 @@ impl PathConstraintPose {
     }
 }
 
+/// Runtime solver that poses a bone chain along an attachment path.
 #[derive(Clone, Debug)]
 pub struct PathConstraint {
     pub(crate) data_index: usize,
@@ -47,38 +54,56 @@ impl PathConstraint {
         }
     }
 
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no path constraint data at this constraint's index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a PathConstraintData {
         &skeleton.data.path_constraints[self.data_index]
     }
 
+    /// Returns the bone indices in the order they follow the path.
     pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
+    /// Borrows the bone chain mutably. Call [`Skeleton::update_cache`] after changing it.
     pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
 
+    /// Borrows the slot whose current attachment supplies the path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the target slot index is out of range for `skeleton`.
     pub fn slot<'a>(&self, skeleton: &'a Skeleton) -> &'a Slot {
         &skeleton.slots[self.target]
     }
 
+    /// Selects the slot supplying the path. Call [`Skeleton::update_cache`] to refresh
+    /// dependencies.
     pub fn set_slot(&mut self, slot: &Slot) {
         self.target = slot.data_index;
     }
 
+    /// Borrows the raw path parameters targeted by animation tracks.
     pub fn pose(&self) -> &PathConstraintPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw path parameters mutably.
     pub fn pose_mut(&mut self) -> &mut PathConstraintPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the parameters used by the solver. Aliases [`Self::pose`] when unconstrained.
     pub fn applied(&self) -> &PathConstraintPose {
         self.pose.applied()
     }
 
+    /// Borrows the solver parameters mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut PathConstraintPose {
         self.pose.applied_mut()
     }
@@ -98,50 +123,63 @@ impl PathConstraint {
         self.pose.reset_constrained();
     }
 
+    /// Returns the raw starting position in the units selected by
+    /// [`PathConstraintData::position_mode`].
     pub fn position(&self) -> f32 {
         self.pose.raw().position
     }
 
+    /// Sets the raw starting position in the configured position mode's units.
     pub fn set_position(&mut self, v: f32) {
         self.pose.raw_mut().position = v;
     }
 
+    /// Returns the raw spacing in the units selected by [`PathConstraintData::spacing_mode`].
     pub fn spacing(&self) -> f32 {
         self.pose.raw().spacing
     }
 
+    /// Sets the raw spacing in the configured spacing mode's units.
     pub fn set_spacing(&mut self, v: f32) {
         self.pose.raw_mut().spacing = v;
     }
 
+    /// Returns the raw weight for applying the path's rotation.
     pub fn mix_rotate(&self) -> f32 {
         self.pose.raw().mix_rotate
     }
 
+    /// Sets the raw rotation weight.
     pub fn set_mix_rotate(&mut self, v: f32) {
         self.pose.raw_mut().mix_rotate = v;
     }
 
+    /// Returns the raw weight for following the path along X.
     pub fn mix_x(&self) -> f32 {
         self.pose.raw().mix_x
     }
 
+    /// Sets the raw X translation weight.
     pub fn set_mix_x(&mut self, v: f32) {
         self.pose.raw_mut().mix_x = v;
     }
 
+    /// Returns the raw weight for following the path along Y.
     pub fn mix_y(&self) -> f32 {
         self.pose.raw().mix_y
     }
 
+    /// Sets the raw Y translation weight.
     pub fn set_mix_y(&mut self, v: f32) {
         self.pose.raw_mut().mix_y = v;
     }
 
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }

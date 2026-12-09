@@ -3,8 +3,11 @@ use crate::Skeleton;
 /// Host runtime world transform sampled by [`SkeletonPhysicsMovement`].
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct PhysicsMovementTransform {
+    /// X coordinate in host world units.
     pub x: f32,
+    /// Y coordinate in host world units.
     pub y: f32,
+    /// Z coordinate in host world units, passed to the adapter's projection.
     pub z: f32,
     /// Rotation around the skeleton plane normal in degrees (Spine physics convention).
     pub rotation: f32,
@@ -44,10 +47,13 @@ pub struct SkeletonPhysicsMovement {
 }
 
 impl SkeletonPhysicsMovement {
+    /// Creates a tracker with inheritance disabled and no sampled transform.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Creates a tracker with the supplied translation and rotation multipliers.
+    /// The first valid sample establishes the transform baseline.
     pub fn with_inheritance(
         position_inheritance_x: f32,
         position_inheritance_y: f32,
@@ -61,14 +67,17 @@ impl SkeletonPhysicsMovement {
         }
     }
 
+    /// Returns the multiplier applied to movement along the skeleton's X axis.
     pub fn position_inheritance_x(&self) -> f32 {
         self.position_inheritance_x
     }
 
+    /// Returns the multiplier applied to movement along the skeleton's Y axis.
     pub fn position_inheritance_y(&self) -> f32 {
         self.position_inheritance_y
     }
 
+    /// Returns the multiplier applied to the shortest angular delta from the host.
     pub fn rotation_inheritance(&self) -> f32 {
         self.rotation_inheritance
     }
@@ -100,6 +109,7 @@ impl SkeletonPhysicsMovement {
         }
     }
 
+    /// Resamples the host position as the baseline for the next movement update.
     pub fn reset_position(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let read_rotation = !self.has_last_transform && self.rotation_inheritance != 0.0;
         let t = adapter.read_transform(read_rotation);
@@ -120,6 +130,7 @@ impl SkeletonPhysicsMovement {
         self.has_last_transform = true;
     }
 
+    /// Resamples the host rotation as the baseline for the next movement update.
     pub fn reset_rotation(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let t = adapter.read_transform(true);
         if !t.rotation.is_finite() {
@@ -139,6 +150,7 @@ impl SkeletonPhysicsMovement {
         self.has_last_transform = true;
     }
 
+    /// Resamples both position and rotation so the next update measures movement from this point.
     pub fn reset_transform(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let t = adapter.read_transform(true);
         if !t.x.is_finite() || !t.y.is_finite() || !t.z.is_finite() || !t.rotation.is_finite() {
