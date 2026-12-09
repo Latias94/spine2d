@@ -8,11 +8,11 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
 use serde::Deserialize;
 use spine2d_bevy::{
     Spine, Spine2dPlugin, SpineAnimationCommand, SpineAnimationStateConfig, SpineRuntimeState,
-    SpineTrackEntrySettings,
+    SpineSystemSet, SpineTrackEntrySettings,
 };
 use std::{fs, path::Path};
 
-const ASSET_ROOT: &str = "..";
+const ASSET_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const MANIFEST_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../assets/spine-runtimes/web_manifest.json"
@@ -117,13 +117,21 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin {
+            register_plain_json_extension: true,
+            ..default()
+        })
         .add_plugins(EguiPlugin::default())
         .init_resource::<PresetDemo>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (handle_keyboard, run_auto_demo, fit_camera_to_spine),
+            (
+                (handle_keyboard, run_auto_demo)
+                    .chain()
+                    .before(SpineSystemSet::Commands),
+                fit_camera_to_spine.after(SpineSystemSet::Update),
+            ),
         )
         .add_systems(EguiPrimaryContextPass, preset_panel)
         .run();
@@ -324,21 +332,21 @@ fn preset_panel(
             ui.separator();
             if let Some(state) = runtime_state {
                 let current = state
-                    .get_tracks()
+                    .tracks()
                     .first()
-                    .map(|track| track.get_animation_name())
+                    .map(|track| track.animation_name())
                     .unwrap_or("<none>");
                 ui.label(format!("current: {current}"));
-                ui.label(format!("tracks: {}", state.get_tracks().len()));
-                for track in state.get_tracks() {
+                ui.label(format!("tracks: {}", state.tracks().len()));
+                for track in state.tracks() {
                     ui.label(format!(
                         "track {}: {}, time: {:.2}, mix: {:.2}/{:.2}, alpha: {:.2}",
-                        track.get_track_index(),
-                        track.get_animation_name(),
-                        track.get_track_time(),
-                        track.get_mix_time(),
-                        track.get_mix_duration(),
-                        track.get_alpha()
+                        track.track_index(),
+                        track.animation_name(),
+                        track.track_time(),
+                        track.mix_time(),
+                        track.mix_duration(),
+                        track.alpha()
                     ));
                 }
             }
@@ -474,13 +482,13 @@ fn fit_camera_to_spine(
         return;
     };
 
-    let size = state.get_bounds().size();
+    let size = state.bounds().size();
     if size.x <= 0.0 || size.y <= 0.0 {
         return;
     }
 
-    camera_transform.translation.x = state.get_bounds().center().x;
-    camera_transform.translation.y = state.get_bounds().center().y;
+    camera_transform.translation.x = state.bounds().center().x;
+    camera_transform.translation.y = state.bounds().center().y;
     let viewport = Vec2::new(window.width().max(1.0), window.height().max(1.0));
     let fit_scale = (size.x / viewport.x)
         .max(size.y / viewport.y)
@@ -528,7 +536,7 @@ fn manifest_mixing_assets() -> Result<MixingAssetSet, String> {
         .find(|entry| entry.name == PREFERRED_EXAMPLE)
         .or_else(|| manifest.examples.first())
         .ok_or_else(|| "manifest has no examples".to_owned())?;
-    let skeleton_path = Path::new(&base).join(&entry.skeleton);
+    let skeleton_path = Path::new(ASSET_ROOT).join(&base).join(&entry.skeleton);
     let text = fs::read_to_string(&skeleton_path)
         .map_err(|err| format!("read {}: {err}", skeleton_path.display()))?;
     let skeleton_json = serde_json::from_str::<serde_json::Value>(&text)

@@ -12,7 +12,8 @@ fn main() {
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: "../spine2d-web/assets".to_owned(),
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../spine2d-web/assets")
+                        .to_owned(),
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -24,7 +25,10 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin {
+            register_plain_json_extension: true,
+            ..default()
+        })
         .init_resource::<MetadataLogged>()
         .add_systems(Startup, setup)
         .add_systems(Update, log_loaded_metadata)
