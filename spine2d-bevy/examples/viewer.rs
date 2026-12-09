@@ -1,67 +1,90 @@
+//! Browse Spine models, animations, and skins, or render a deterministic screenshot.
+//!
+//! Run with `cargo run --locked -p spine2d-bevy --example viewer` for the interactive viewer.
+//! Use Left/Right to switch models, A/D to switch animations, and S to cycle skins.
+//! Space pauses or resumes playback, −/+ sets the speed, R restarts, and F refits the camera.
+//!
+//! The viewer looks for the imported web manifest, then exports under
+//! `SPINE2D_UPSTREAM_EXAMPLES_DIR` or `repo-ref/spine-runtimes/examples`, then the bundled demo.
+//! Run `cargo run --locked -p spine2d-bevy --example viewer -- --help` for the capture CLI.
+
+#[path = "support/app.rs"]
+mod app;
+#[path = "support/assets.rs"]
+mod assets;
 mod capture;
+#[path = "support/hud.rs"]
+mod hud;
 
 use bevy::{
     app::AppExit,
-    asset::{AssetPlugin, LoadState, RecursiveDependencyLoadState, UntypedAssetId},
-    camera::{OrthographicProjection, Projection},
+    asset::{LoadState, RecursiveDependencyLoadState, UntypedAssetId},
+    camera::Projection,
     prelude::*,
-    window::WindowPlugin,
+    window::PrimaryWindow,
 };
-use serde::Deserialize;
 use spine2d_bevy::{
-    Spine, Spine2dPlugin, SpineAnimation, SpineAnimationCommand, SpineBounds, SpineReady,
-    SpineSkeletonAsset, SpineSkin, SpineSystemSet,
+    Spine, SpineAnimation, SpineAnimationCommand, SpineBounds, SpineReady, SpineSkeletonAsset,
+    SpineSkeletonInfo, SpineSkin, SpineSystemSet,
 };
-use std::{fmt::Display, fs};
+use std::fmt::Display;
 
-const ASSET_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-const MANIFEST_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../assets/spine-runtimes/web_manifest.json"
-);
 const FIT_MARGIN: f32 = 1.25;
-const MIN_CAMERA_SCALE: f32 = 0.1;
-const AUTO_OPTION_COUNT: usize = 1;
-const SKIN_NONE_OPTION_COUNT: usize = 1;
+const INTERACTIVE_FIT_MARGIN: f32 = 1.45;
 
 #[derive(Component)]
-struct ViewerSpine;
-
-#[derive(Component)]
-struct ViewerCamera;
-
-#[derive(Component)]
-struct StatusText;
+struct ViewerSpine(usize);
 
 #[derive(Resource)]
 struct ViewerState {
-    examples: Vec<ExampleEntry>,
-    example_index: usize,
-    animation_index: usize,
-    skin_index: usize,
+    examples: Vec<assets::Example>,
+    model: usize,
+    animation: usize,
+    skin: usize,
     playing: bool,
-    speed: f32,
+    speed_tenths: u8,
     fit_pending: bool,
 }
 
-#[derive(Clone, Debug)]
-struct ExampleEntry {
-    name: String,
-    skeleton: String,
-    atlas: String,
-}
+impl ViewerState {
+    fn example(&self) -> &assets::Example {
+        &self.examples[self.model]
+    }
 
-#[derive(Deserialize)]
-struct WebManifest {
-    base: Option<String>,
-    examples: Vec<WebManifestEntry>,
-}
+    fn speed(&self) -> f32 {
+        f32::from(self.speed_tenths) / 10.0
+    }
 
-#[derive(Deserialize)]
-struct WebManifestEntry {
-    name: String,
-    skeleton: String,
-    atlas: String,
+    fn animation_name<'a>(&self, names: &'a SpineSkeletonInfo<'a>) -> Option<&'a str> {
+        if self.animation == 0 {
+            [
+                "dance",
+                "flying",
+                "animation",
+                "run",
+                "walk",
+                "idle",
+                "spin",
+            ]
+            .into_iter()
+            .find(|name| names.animations.contains(name))
+            .or_else(|| names.animations.first().copied())
+        } else {
+            names.animations.get(self.animation - 1).copied()
+        }
+    }
+
+    fn skin_name<'a>(
+        &self,
+        names: &'a SpineSkeletonInfo<'a>,
+        asset: &'a SpineSkeletonAsset,
+    ) -> Option<&'a str> {
+        match self.skin {
+            0 => auto_skin(&self.example().name, asset),
+            1 => None,
+            index => names.skins.get(index - 2).copied(),
+        }
+    }
 }
 
 fn main() -> AppExit {
@@ -87,133 +110,53 @@ fn run() -> Result<AppExit, String> {
 }
 
 fn run_interactive() -> Result<AppExit, String> {
-    let examples = manifest_examples()?;
-    Ok(App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: ASSET_ROOT.to_owned(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "spine2d-bevy viewer".into(),
-                        resolution: (1100, 760).into(),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
-        .add_plugins(Spine2dPlugin {
-            register_plain_json_extension: true,
-            ..default()
-        })
-        .insert_resource(ViewerState {
-            examples,
-            example_index: 0,
-            animation_index: 0,
-            skin_index: 0,
-            playing: true,
-            speed: 1.0,
-            fit_pending: true,
-        })
-        .add_systems(Startup, setup)
-        .add_systems(
-            Update,
-            (handle_keyboard, sync_viewer_selection)
-                .chain()
-                .before(SpineSystemSet::Spawn),
-        )
-        .add_systems(Update, fit_camera_to_spine.after(SpineSystemSet::Update))
-        .add_systems(
-            Update,
-            (report_asset_failure, update_status_text).after(sync_viewer_selection),
-        )
-        .run())
+    let catalog = assets::catalogs()
+        .next()
+        .ok_or("no Spine assets discovered")?;
+    Ok(app::create(
+        catalog.root.to_string_lossy(),
+        "Spine · Viewer",
+        (1100, 760),
+    )
+    .insert_resource(ViewerState {
+        examples: catalog.examples,
+        model: 0,
+        animation: 0,
+        skin: 0,
+        playing: true,
+        speed_tenths: 10,
+        fit_pending: true,
+    })
+    .add_systems(Startup, setup)
+    .add_systems(
+        Update,
+        (handle_keyboard, sync_selection)
+            .chain()
+            .before(SpineSystemSet::Spawn),
+    )
+    .add_systems(
+        Update,
+        (fit_camera, update_hud)
+            .chain()
+            .after(SpineSystemSet::Render),
+    )
+    .run())
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>, state: Res<ViewerState>) {
+fn setup(mut commands: Commands, assets: Res<AssetServer>, state: Res<ViewerState>) {
+    commands.spawn(Camera2d);
     commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scale: 1.0,
-            ..OrthographicProjection::default_2d()
-        }),
-        ViewerCamera,
-    ));
-
-    commands.spawn((
-        Text::new("Loading Spine viewer..."),
-        TextFont {
-            font_size: FontSize::Px(15.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.88, 0.9, 0.92)),
-        TextShadow::default(),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(14),
-            top: px(12),
-            max_width: px(620),
-            ..default()
-        },
-        StatusText,
-    ));
-
-    let example = state.current_example();
-    commands.spawn((
-        Spine::new(
-            asset_server.load(example.skeleton.clone()),
-            asset_server.load(example.atlas.clone()),
-        ),
+        state.example().load(&assets),
+        ViewerSpine(state.model),
         SpineAnimation::default(),
         SpineSkin::default(),
-        Transform::from_xyz(0.0, 0.0, 0.0),
-        ViewerSpine,
     ));
-}
-
-fn manifest_examples() -> Result<Vec<ExampleEntry>, String> {
-    let text =
-        fs::read_to_string(MANIFEST_PATH).map_err(|err| format!("read {MANIFEST_PATH}: {err}"))?;
-    let manifest = serde_json::from_str::<WebManifest>(&text)
-        .map_err(|err| format!("parse {MANIFEST_PATH}: {err}"))?;
-    if manifest.examples.is_empty() {
-        return Err(format!("manifest {MANIFEST_PATH} contains no examples"));
-    }
-    let base = manifest
-        .base
-        .unwrap_or_else(|| "assets/spine-runtimes".to_owned());
-
-    Ok(manifest
-        .examples
-        .into_iter()
-        .map(|entry| ExampleEntry {
-            name: entry.name,
-            skeleton: format!("{base}/{}", entry.skeleton),
-            atlas: format!("{base}/{}", entry.atlas),
-        })
-        .collect())
-}
-
-fn report_asset_failure(
-    state: Res<ViewerState>,
-    server: Res<AssetServer>,
-    spines: Query<&Spine, With<ViewerSpine>>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    let Ok(spine) = spines.single() else { return };
-    let example = state.current_example();
-    if let Some(error) = asset_failure(
-        &server,
-        spine.skeleton_handle().id().untyped(),
-        &example.skeleton,
-    )
-    .or_else(|| asset_failure(&server, spine.atlas_handle().id().untyped(), &example.atlas))
-    {
-        eprintln!("Spine viewer: {error}");
-        exit.write(AppExit::error());
-    }
+    hud::spawn(
+        &mut commands,
+        "Spine viewer",
+        "Loading model...",
+        "Left / Right  Model    A / D  Animation    S  Next skin\nSpace  Play / pause    - / +  Speed    R  Restart    F  Refit",
+    );
 }
 
 fn asset_failure(server: &AssetServer, id: UntypedAssetId, path: impl Display) -> Option<String> {
@@ -230,10 +173,9 @@ fn asset_failure(server: &AssetServer, id: UntypedAssetId, path: impl Display) -
 fn handle_keyboard(
     keyboard: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<ViewerState>,
-    skeleton_assets: Res<Assets<SpineSkeletonAsset>>,
-    spine_query: Query<&Spine, With<ViewerSpine>>,
-    mut animation_commands: MessageWriter<SpineAnimationCommand>,
-    ready_query: Query<Entity, (With<ViewerSpine>, With<SpineReady>)>,
+    skeletons: Res<Assets<SpineSkeletonAsset>>,
+    spine: Single<(Entity, &Spine)>,
+    mut commands: MessageWriter<SpineAnimationCommand>,
 ) {
     if keyboard.just_pressed(KeyCode::Space) {
         state.playing = !state.playing;
@@ -241,342 +183,214 @@ fn handle_keyboard(
     if keyboard.just_pressed(KeyCode::KeyF) {
         state.fit_pending = true;
     }
-    if keyboard.just_pressed(KeyCode::Equal) {
-        state.speed = (state.speed + 0.1).min(3.0);
+    if keyboard.any_just_pressed([KeyCode::Equal, KeyCode::NumpadAdd]) {
+        state.speed_tenths = (state.speed_tenths + 1).min(30);
     }
-    if keyboard.just_pressed(KeyCode::Minus) {
-        state.speed = (state.speed - 0.1).max(0.0);
-    }
-
-    if keyboard.just_pressed(KeyCode::KeyE) || keyboard.just_pressed(KeyCode::ArrowRight) {
-        state.example_index = wrap_next(state.example_index, state.examples.len());
-        state.animation_index = 0;
-        state.skin_index = 0;
-        state.fit_pending = true;
-    }
-    if keyboard.just_pressed(KeyCode::KeyQ) || keyboard.just_pressed(KeyCode::ArrowLeft) {
-        state.example_index = wrap_prev(state.example_index, state.examples.len());
-        state.animation_index = 0;
-        state.skin_index = 0;
-        state.fit_pending = true;
+    if keyboard.any_just_pressed([KeyCode::Minus, KeyCode::NumpadSubtract]) {
+        state.speed_tenths = state.speed_tenths.saturating_sub(1);
     }
 
-    let Some(asset) = current_skeleton_asset(&state, &spine_query, &skeleton_assets) else {
-        return;
-    };
-    let animations = sorted_names(asset.animations());
-    let skins = sorted_names(asset.skins());
-
-    if keyboard.just_pressed(KeyCode::KeyA) {
-        state.animation_index =
-            wrap_next(state.animation_index, animation_option_count(&animations));
-    }
-    if keyboard.just_pressed(KeyCode::KeyZ) {
-        state.animation_index =
-            wrap_prev(state.animation_index, animation_option_count(&animations));
-    }
-    if keyboard.just_pressed(KeyCode::KeyS) {
-        state.skin_index = wrap_next(state.skin_index, skin_option_count(&skins));
-        state.fit_pending = true;
-    }
-    if keyboard.just_pressed(KeyCode::KeyX) {
-        state.skin_index = wrap_prev(state.skin_index, skin_option_count(&skins));
-        state.fit_pending = true;
-    }
-
-    if keyboard.just_pressed(KeyCode::KeyR) {
-        let Some(animation) = selected_animation(&state, asset, &animations) else {
-            return;
-        };
-        for entity in &ready_query {
-            animation_commands.write(SpineAnimationCommand::set_animation(
-                entity, 0, animation, true,
-            ));
-        }
-    }
-}
-
-fn sync_viewer_selection(
-    state: Res<ViewerState>,
-    asset_server: Res<AssetServer>,
-    skeleton_assets: Res<Assets<SpineSkeletonAsset>>,
-    mut query: Query<(&mut Spine, &mut SpineAnimation, &mut SpineSkin), With<ViewerSpine>>,
-) {
-    let Ok((mut spine, mut animation, mut skin)) = query.single_mut() else {
-        return;
-    };
-
-    let example = state.current_example();
-    if state.is_changed() {
-        let skeleton = asset_server.load(example.skeleton.clone());
-        let atlas = asset_server.load(example.atlas.clone());
-        if spine.skeleton_handle() != &skeleton || spine.atlas_handle() != &atlas {
-            spine.set_skeleton_handle(skeleton);
-            spine.set_atlas_handle(atlas);
-            spine.set_changed();
-        }
-    }
-
-    let Some(asset) = skeleton_assets.get(spine.skeleton_handle()) else {
-        animation.set_time_scale(0.0);
-        return;
-    };
-
-    let animations = sorted_names(asset.animations());
-    let skins = sorted_names(asset.skins());
-    let animation_name = selected_animation(&state, asset, &animations).map(str::to_owned);
-    let skin_name = selected_skin(&state, example, asset, &skins).map(str::to_owned);
-    let speed = if state.playing { state.speed } else { 0.0 };
-
-    if animation.name() != animation_name.as_deref()
-        || !animation.looped()
-        || (animation.time_scale() - speed).abs() > f32::EPSILON
+    if let Some(index) = cycle(
+        &keyboard,
+        state.model,
+        state.examples.len(),
+        [KeyCode::ArrowLeft, KeyCode::KeyQ],
+        [KeyCode::ArrowRight, KeyCode::KeyE],
+    ) && index != state.model
     {
-        animation.set_name(animation_name);
-        animation.set_loop(true);
-        animation.set_time_scale(speed);
-        animation.set_changed();
+        state.model = index;
+        state.animation = 0;
+        state.skin = 0;
+        state.fit_pending = true;
+        return;
     }
 
-    if skin.name() != skin_name.as_deref() {
-        skin.set_name(skin_name);
-        skin.set_changed();
+    if !keyboard.any_just_pressed([
+        KeyCode::KeyA,
+        KeyCode::KeyD,
+        KeyCode::KeyZ,
+        KeyCode::KeyS,
+        KeyCode::KeyX,
+        KeyCode::KeyR,
+    ]) {
+        return;
+    }
+    let (entity, spine) = *spine;
+    let Some(asset) = skeletons.get(spine.skeleton_handle()) else {
+        return;
+    };
+    let names = asset.info();
+    if let Some(index) = cycle(
+        &keyboard,
+        state.animation,
+        names.animations.len() + 1,
+        [KeyCode::KeyA, KeyCode::KeyZ],
+        [KeyCode::KeyD],
+    ) {
+        state.animation = index;
+    }
+    if let Some(index) = cycle(
+        &keyboard,
+        state.skin,
+        names.skins.len() + 2,
+        [KeyCode::KeyX],
+        [KeyCode::KeyS],
+    ) {
+        state.skin = index;
+        state.fit_pending = true;
+    }
+    if keyboard.just_pressed(KeyCode::KeyR)
+        && let Some(animation) = state.animation_name(&names)
+    {
+        commands.write(SpineAnimationCommand::set_animation(
+            entity, 0, animation, true,
+        ));
     }
 }
 
-fn fit_camera_to_spine(
-    mut state: ResMut<ViewerState>,
-    mut camera_query: Query<(&mut Transform, &mut Projection), With<ViewerCamera>>,
-    spine_query: Query<(&GlobalTransform, &SpineBounds), With<ViewerSpine>>,
-    window_query: Query<&Window>,
+fn cycle(
+    keyboard: &ButtonInput<KeyCode>,
+    index: usize,
+    count: usize,
+    previous: impl IntoIterator<Item = KeyCode>,
+    next: impl IntoIterator<Item = KeyCode>,
+) -> Option<usize> {
+    if keyboard.any_just_pressed(previous) {
+        Some((index + count - 1) % count)
+    } else if keyboard.any_just_pressed(next) {
+        Some((index + 1) % count)
+    } else {
+        None
+    }
+}
+
+fn sync_selection(
+    state: Res<ViewerState>,
+    server: Res<AssetServer>,
+    skeletons: Res<Assets<SpineSkeletonAsset>>,
+    spine: Single<(
+        &mut ViewerSpine,
+        &mut Spine,
+        &mut SpineAnimation,
+        &mut SpineSkin,
+    )>,
 ) {
-    if !state.fit_pending {
+    if !state.is_changed() && !skeletons.is_changed() {
         return;
     }
+    let (mut loaded_model, mut spine, mut animation, mut skin) = spine.into_inner();
+    if loaded_model.0 != state.model {
+        loaded_model.0 = state.model;
+        *spine = state.example().load(&server);
+    }
+    let Some(asset) = skeletons.get(spine.skeleton_handle()) else {
+        return;
+    };
+    let names = asset.info();
+    let speed = if state.playing { state.speed() } else { 0.0 };
+    let mut selected_animation = SpineAnimation::default().with_time_scale(speed);
+    selected_animation.set_name(state.animation_name(&names));
+    animation.set_if_neq(selected_animation);
+    let mut selected_skin = SpineSkin::default();
+    selected_skin.set_name(state.skin_name(&names, asset));
+    skin.set_if_neq(selected_skin);
+}
 
-    let Ok((spine_transform, bounds)) = spine_query.single() else {
-        return;
-    };
-    let Ok((mut camera_transform, mut projection)) = camera_query.single_mut() else {
-        return;
-    };
-    let Ok(window) = window_query.single() else {
-        return;
-    };
-
-    let bounds_size = bounds.size();
-    if bounds_size.x <= 0.0 || bounds_size.y <= 0.0 {
+fn fit_camera(
+    mut state: ResMut<ViewerState>,
+    camera: Single<(&mut Transform, &mut Projection), With<Camera2d>>,
+    bounds: Single<&SpineBounds, With<ViewerSpine>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut fitted_viewport: Local<Vec2>,
+) {
+    let viewport = Vec2::new(window.width(), window.height());
+    if !state.fit_pending && viewport == *fitted_viewport {
         return;
     }
-
-    let scale = spine_transform.to_scale_rotation_translation().0.truncate();
-    let center = spine_transform.translation().truncate() + bounds.center() * scale;
-    camera_transform.translation.x = center.x;
-    camera_transform.translation.y = center.y;
-
-    let viewport = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    let scaled_size = bounds_size * scale.abs();
-    let fit_scale = (scaled_size.x / viewport.x)
-        .max(scaled_size.y / viewport.y)
-        .max(MIN_CAMERA_SCALE)
-        * FIT_MARGIN;
-
+    let size = bounds.size();
+    if size.min_element() <= 0.0 || viewport.min_element() <= 0.0 {
+        return;
+    }
+    let top_margin = 125.0_f32.min(viewport.y * 0.28);
+    let preview = viewport - Vec2::new(0.0, top_margin);
+    let scale = ((size / preview).max_element() * INTERACTIVE_FIT_MARGIN).max(0.1);
+    let center = bounds.center() + Vec2::new(0.0, top_margin * scale * 0.5);
+    let (mut transform, mut projection) = camera.into_inner();
+    transform.translation.x = center.x;
+    transform.translation.y = center.y;
     if let Projection::Orthographic(orthographic) = &mut *projection {
-        orthographic.scale = fit_scale;
+        orthographic.scale = scale;
     }
+    *fitted_viewport = viewport;
     state.fit_pending = false;
 }
 
-fn update_status_text(
+fn update_hud(
     state: Res<ViewerState>,
-    skeleton_assets: Res<Assets<SpineSkeletonAsset>>,
-    spine_query: Query<&Spine, With<ViewerSpine>>,
-    mut text_query: Query<&mut Text, With<StatusText>>,
+    server: Res<AssetServer>,
+    skeletons: Res<Assets<SpineSkeletonAsset>>,
+    spine: Single<(&Spine, Has<SpineReady>)>,
+    mut status: Single<&mut Text, With<hud::Status>>,
+    mut was_ready: Local<bool>,
 ) {
-    if !state.is_changed() && !skeleton_assets.is_changed() {
+    let (spine, ready) = *spine;
+    let readiness_changed = ready != *was_ready;
+    *was_ready = ready;
+    if ready && !readiness_changed && !state.is_changed() && !skeletons.is_changed() {
         return;
     }
-
-    let Ok(mut text) = text_query.single_mut() else {
-        return;
-    };
-
-    let example = state.current_example();
-    let Some(asset) = current_skeleton_asset(&state, &spine_query, &skeleton_assets) else {
-        **text = format!(
-            "Example: {}\nLoading {}\n\nQ/E or Left/Right: example    A/Z: animation    S/X: skin\nSpace: play/pause    R: restart    -/=: speed    F: fit",
-            example.name, example.skeleton
-        );
-        return;
-    };
-
-    let animations = sorted_names(asset.animations());
-    let skins = sorted_names(asset.skins());
-    let animation = selected_animation_label(&state, asset, &animations);
-    let skin = selected_skin_label(&state, example, asset, &skins);
-    let playback = if state.playing { "playing" } else { "paused" };
-    let animation_count = animation_option_count(&animations);
-    let skin_count = skin_option_count(&skins);
-
-    **text = format!(
-        "Example: {} ({}/{})\nAnimation: {} ({}/{})    Skin: {} ({}/{})\nPlayback: {}    Speed: {:.2}x\n\nQ/E or Left/Right: example    A/Z: animation    S/X: skin\nSpace: play/pause    R: restart    -/=: speed    F: fit",
+    let example = state.example();
+    let model = format!(
+        "{}  |  Model {}/{}",
         example.name,
-        state.example_index + 1,
-        state.examples.len(),
-        animation,
-        selected_display_index(state.animation_index, animation_count),
-        animation_count,
-        skin,
-        selected_display_index(state.skin_index, skin_count),
-        skin_count,
-        playback,
-        state.speed,
+        state.model + 1,
+        state.examples.len()
     );
-}
-
-fn current_skeleton_asset<'a>(
-    state: &ViewerState,
-    spine_query: &Query<&Spine, With<ViewerSpine>>,
-    skeleton_assets: &'a Assets<SpineSkeletonAsset>,
-) -> Option<&'a SpineSkeletonAsset> {
-    let spine = spine_query.single().ok()?;
-    let asset = skeleton_assets.get(spine.skeleton_handle())?;
-    let expected = state.current_example();
-    let path = spine.skeleton_handle().path()?.path().to_string_lossy();
-    (path == expected.skeleton).then_some(asset)
-}
-
-fn selected_animation<'a>(
-    state: &ViewerState,
-    asset: &'a SpineSkeletonAsset,
-    animations: &'a [&'a str],
-) -> Option<&'a str> {
-    if state.animation_index == 0 {
-        auto_animation(asset, animations)
+    let detail = if ready && let Some(asset) = skeletons.get(spine.skeleton_handle()) {
+        let names = asset.info();
+        let animation = state.animation_name(&names).unwrap_or("Setup pose");
+        let skin = state.skin_name(&names, asset).unwrap_or("Default");
+        let playback = if state.playing && state.speed_tenths > 0 {
+            "Playing"
+        } else {
+            "Paused"
+        };
+        format!(
+            "Animation  {animation}    Skin  {skin}\n{playback}  |  {:.1}x",
+            state.speed()
+        )
     } else {
-        animations
-            .get(state.animation_index - AUTO_OPTION_COUNT)
-            .copied()
-    }
-}
-
-fn selected_animation_label(
-    state: &ViewerState,
-    asset: &SpineSkeletonAsset,
-    animations: &[&str],
-) -> String {
-    match state.animation_index {
-        0 => selected_animation(state, asset, animations)
-            .map(|name| format!("auto: {name}"))
-            .unwrap_or_else(|| "auto: <none>".to_owned()),
-        _ => selected_animation(state, asset, animations)
-            .map(str::to_owned)
-            .unwrap_or_else(|| "<none>".to_owned()),
-    }
-}
-
-fn selected_skin<'a>(
-    state: &ViewerState,
-    example: &ExampleEntry,
-    asset: &'a SpineSkeletonAsset,
-    skins: &'a [&'a str],
-) -> Option<&'a str> {
-    match state.skin_index {
-        0 => auto_skin(example, asset),
-        1 => None,
-        _ => skins
-            .get(state.skin_index - AUTO_OPTION_COUNT - SKIN_NONE_OPTION_COUNT)
-            .copied(),
-    }
-}
-
-fn selected_skin_label(
-    state: &ViewerState,
-    example: &ExampleEntry,
-    asset: &SpineSkeletonAsset,
-    skins: &[&str],
-) -> String {
-    match state.skin_index {
-        0 => selected_skin(state, example, asset, skins)
-            .map(|name| format!("auto: {name}"))
-            .unwrap_or_else(|| "auto: <none>".to_owned()),
-        1 => "<none>".to_owned(),
-        _ => selected_skin(state, example, asset, skins)
-            .map(str::to_owned)
-            .unwrap_or_else(|| "<none>".to_owned()),
-    }
-}
-
-fn auto_animation<'a>(asset: &'a SpineSkeletonAsset, animations: &'a [&'a str]) -> Option<&'a str> {
-    [
-        "dance",
-        "flying",
-        "animation",
-        "run",
-        "walk",
-        "idle",
-        "spin",
-    ]
-    .into_iter()
-    .find(|name| asset.has_animation(name))
-    .or_else(|| animations.first().copied())
-}
-
-fn auto_skin<'a>(example: &ExampleEntry, asset: &'a SpineSkeletonAsset) -> Option<&'a str> {
-    recommended_skin(example, asset)
-        .or_else(|| asset.data().find_skin("default").map(|skin| skin.name()))
+        asset_failure(
+            &server,
+            spine.skeleton_handle().id().untyped(),
+            example.skeleton.display(),
+        )
         .or_else(|| {
-            asset
-                .data()
-                .skins()
-                .iter()
-                .filter_map(|skin| {
-                    let attachment_count = skin.attachments().count();
-                    (attachment_count > 0).then_some((skin.name(), attachment_count))
-                })
-                .max_by_key(|(_, attachment_count)| *attachment_count)
-                .map(|(name, _)| name)
+            asset_failure(
+                &server,
+                spine.atlas_handle().id().untyped(),
+                example.atlas.display(),
+            )
         })
+        .unwrap_or_else(|| "Loading skeleton and atlas...".to_owned())
+    };
+    status.set_if_neq(Text::new(format!("{model}\n{detail}")));
 }
 
-fn recommended_skin<'a>(example: &ExampleEntry, asset: &'a SpineSkeletonAsset) -> Option<&'a str> {
-    let name = match example.name.as_str() {
+fn auto_skin<'a>(model: &str, asset: &'a SpineSkeletonAsset) -> Option<&'a str> {
+    let data = asset.data();
+    let recommended = match model {
         "goblins" => "goblin",
         "mix-and-match" => "full-skins/girl-blue-cape",
         "chibi-stickers" => "spineboy",
-        _ => return None,
+        _ => "default",
     };
-    asset.data().find_skin(name).map(|skin| skin.name())
-}
-
-fn animation_option_count(animations: &[&str]) -> usize {
-    animations.len() + AUTO_OPTION_COUNT
-}
-
-fn skin_option_count(skins: &[&str]) -> usize {
-    skins.len() + AUTO_OPTION_COUNT + SKIN_NONE_OPTION_COUNT
-}
-
-fn sorted_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut names = names.collect::<Vec<_>>();
-    names.sort_unstable();
-    names
-}
-
-fn wrap_next(index: usize, len: usize) -> usize {
-    if len == 0 { 0 } else { (index + 1) % len }
-}
-
-fn wrap_prev(index: usize, len: usize) -> usize {
-    if len == 0 { 0 } else { (index + len - 1) % len }
-}
-
-fn selected_display_index(index: usize, len: usize) -> usize {
-    if len == 0 { 0 } else { index.min(len - 1) + 1 }
-}
-
-impl ViewerState {
-    fn current_example(&self) -> &ExampleEntry {
-        &self.examples[self.example_index.min(self.examples.len() - 1)]
-    }
+    data.find_skin(recommended)
+        .or_else(|| data.find_skin("default"))
+        .or_else(|| {
+            data.skins()
+                .iter()
+                .max_by_key(|skin| skin.attachments().count())
+        })
+        .map(|skin| skin.name())
 }

@@ -7,20 +7,24 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+/// Parsed, immutable skeleton data shared by all instances using this asset.
 #[derive(Asset, TypePath, Debug)]
 pub struct SpineSkeletonAsset {
     data: Arc<SkeletonData>,
 }
 
 impl SpineSkeletonAsset {
+    /// Wraps parsed skeleton data for insertion into Bevy's asset storage.
     pub fn new(data: Arc<SkeletonData>) -> Self {
         Self { data }
     }
 
+    /// Returns the shared skeleton data, including bones, slots, and constraints.
     pub fn data(&self) -> &Arc<SkeletonData> {
         &self.data
     }
 
+    /// Collects sorted names for animations, skins, and authored events.
     pub fn info(&self) -> SpineSkeletonInfo<'_> {
         let mut animations = self
             .data
@@ -52,6 +56,7 @@ impl SpineSkeletonAsset {
         }
     }
 
+    /// Iterates animation names in skeleton data order.
     pub fn animations(&self) -> impl Iterator<Item = &str> {
         self.data
             .animations()
@@ -59,31 +64,40 @@ impl SpineSkeletonAsset {
             .map(|animation| animation.name())
     }
 
+    /// Iterates skin names in skeleton data order.
     pub fn skins(&self) -> impl Iterator<Item = &str> {
         self.data.skins().iter().map(|skin| skin.name())
     }
 
+    /// Iterates authored event names in skeleton data order.
     pub fn events(&self) -> impl Iterator<Item = &str> {
         self.data.events().iter().map(|event| event.name())
     }
 
+    /// Checks whether an animation has the given name.
     pub fn has_animation(&self, name: &str) -> bool {
         self.data.find_animation(name).is_some()
     }
 
+    /// Checks whether a skin has the given name.
     pub fn has_skin(&self, name: &str) -> bool {
         self.data.find_skin(name).is_some()
     }
 
+    /// Checks whether an authored event has the given name.
     pub fn has_event(&self, name: &str) -> bool {
         self.data.find_event(name).is_some()
     }
 }
 
+/// Names collected from a [`SpineSkeletonAsset`], sorted within each list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpineSkeletonInfo<'a> {
+    /// Available animation names.
     pub animations: Vec<&'a str>,
+    /// Available skin names.
     pub skins: Vec<&'a str>,
+    /// Authored event names.
     pub events: Vec<&'a str>,
 }
 
@@ -98,6 +112,11 @@ pub struct SpineAtlasAsset {
 }
 
 impl SpineAtlasAsset {
+    /// Pairs a parsed atlas with its image dependencies in atlas page order.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpineAssetError::PageCount`] if the image count differs from the page count.
     pub fn new(
         atlas: impl Into<Arc<Atlas>>,
         page_images: Vec<Handle<Image>>,
@@ -117,10 +136,12 @@ impl SpineAtlasAsset {
         })
     }
 
+    /// Returns the parsed atlas, which may still have deferred page dimensions.
     pub fn atlas(&self) -> &Arc<Atlas> {
         &self.atlas
     }
 
+    /// Returns image handles in atlas page order.
     pub fn page_images(&self) -> &[Handle<Image>] {
         &self.page_images
     }
@@ -129,6 +150,9 @@ impl SpineAtlasAsset {
         self.revision
     }
 
+    /// Looks up the image for a zero-based page index in the given atlas.
+    ///
+    /// Returns `None` for a different atlas identity or an out-of-range index.
     pub fn page_image(&self, atlas_id: AtlasId, page_index: usize) -> Option<&Handle<Image>> {
         if atlas_id != self.atlas.id() {
             return None;
@@ -174,18 +198,29 @@ impl SpineAtlasAsset {
     }
 }
 
+/// Errors from loading or constructing Spine assets.
 #[derive(Debug, thiserror::Error)]
 pub enum SpineAssetError {
+    /// The asset reader failed to read the input.
     #[error("failed to read Spine asset: {0}")]
     Io(#[from] std::io::Error),
+    /// A text asset contained invalid UTF-8.
     #[error("Spine asset is not UTF-8: {0}")]
     Encoding(#[from] std::str::Utf8Error),
+    /// The Spine parser rejected the input or a load budget was exceeded.
     #[error(transparent)]
     Spine(#[from] spine2d::Error),
+    /// An atlas page path could not be resolved relative to the atlas.
     #[error("invalid atlas page path: {0}")]
     PagePath(#[from] bevy::asset::ParseAssetPathError),
+    /// The number of supplied image handles differs from the atlas page count.
     #[error("atlas has {pages} pages, but {images} image handles were supplied")]
-    PageCount { pages: usize, images: usize },
+    PageCount {
+        /// Pages declared by the atlas.
+        pages: usize,
+        /// Image handles supplied by the caller.
+        images: usize,
+    },
 }
 
 // Bound the read itself, so even oversized files are rejected before an unbounded allocation.
@@ -206,9 +241,12 @@ async fn read_limited(
     Ok(bytes)
 }
 
+/// Bevy asset loader for `.spine.json` skeleton exports.
 #[derive(Default, TypePath)]
 pub struct JsonSkeletonLoader {
+    /// Budgets for reading and parsing the skeleton.
     pub limits: LoadLimits,
+    /// Whether to also recognize the plain `.json` extension.
     pub register_plain_json_extension: bool,
 }
 
@@ -241,8 +279,10 @@ impl AssetLoader for JsonSkeletonLoader {
     }
 }
 
+/// Bevy asset loader for binary `.skel` skeleton exports.
 #[derive(Default, TypePath)]
 pub struct BinarySkeletonLoader {
+    /// Budgets for reading and parsing the skeleton.
     pub limits: LoadLimits,
 }
 
@@ -267,8 +307,10 @@ impl AssetLoader for BinarySkeletonLoader {
     }
 }
 
+/// Bevy asset loader for `.atlas` documents and their page image dependencies.
 #[derive(Default, TypePath)]
 pub struct AtlasLoader {
+    /// Budgets for reading and parsing the atlas document.
     pub limits: LoadLimits,
 }
 

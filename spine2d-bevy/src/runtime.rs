@@ -78,30 +78,37 @@ impl SpineRuntime {
         }
     }
 
+    /// Returns the asset identities and revisions used by this runtime.
     pub fn generation(&self) -> SpineAssetGeneration {
         self.generation
     }
 
+    /// Returns the live skeleton, with its current pose and physics state.
     pub fn skeleton(&self) -> &Skeleton {
         &self.skeleton
     }
 
+    /// Returns the mixer and its current and queued animation tracks.
     pub fn animation_state(&self) -> &AnimationState {
         &self.state
     }
 
+    /// Returns the atlas with all page dimensions resolved.
     pub fn atlas(&self) -> &Atlas {
         &self.atlas
     }
 
+    /// Returns the latest Spine draw list in skeleton coordinates.
     pub fn draw_list(&self) -> &DrawList {
         &self.draw_list
     }
 
+    /// Returns the effective solver controls, including command overrides.
     pub fn control(&self) -> &SpineSkeletonControl {
         &self.control
     }
 
+    /// Returns the host movement tracker when [`SpinePhysicsMovement`] is configured.
     pub fn physics_movement(&self) -> Option<&SkeletonPhysicsMovement> {
         self.movement.as_ref()
     }
