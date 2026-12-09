@@ -126,7 +126,7 @@ impl SpineRuntime {
         }
 
         if self.requested_mixes.as_ref() != config.mixes {
-            let data = self.state.data_mut();
+            let mut data = self.state.data_mut();
             data.clear();
             if let Some(mixes) = config.mixes {
                 warn_on_error(entity, data.set_default_mix(mixes.default_mix()));

@@ -279,3 +279,45 @@ fn decoded_count_limits_are_forwarded_to_core_loaders() {
         "max_atlas_pages",
     );
 }
+
+#[test]
+fn bundled_web_demo_atlas_loads_single_page_and_reaches_ready() {
+    let root = Dir::default();
+    root.insert_asset_text(
+        Path::new("demo.spine.json"),
+        include_str!("../../../spine2d-web/assets/demo.json"),
+    );
+    root.insert_asset_text(
+        Path::new("demo.atlas"),
+        include_str!("../../../spine2d-web/assets/demo.atlas"),
+    );
+    root.insert_asset(
+        Path::new("page.png"),
+        include_bytes!("../../../spine2d-web/assets/page.png").as_slice(),
+    );
+    let mut app = loader_app(&root, Spine2dPlugin::default());
+    let server = app.world().resource::<AssetServer>().clone();
+    let skeleton = server.load::<SpineSkeletonAsset>("demo.spine.json");
+    let atlas = server.load::<SpineAtlasAsset>("demo.atlas");
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(skeleton.clone(), atlas.clone()))
+        .id();
+
+    await_asset(&mut app, &skeleton).expect("demo skeleton should load");
+    await_asset(&mut app, &atlas).expect("demo atlas + page.png should load");
+    let atlas_asset = app
+        .world()
+        .resource::<Assets<SpineAtlasAsset>>()
+        .get(&atlas)
+        .expect("atlas asset present");
+    assert_eq!(atlas_asset.atlas().pages().len(), 1);
+    assert_eq!(atlas_asset.atlas().pages()[0].texture_path, "page.png");
+    assert!(atlas_asset.atlas().find_region("mesh0").is_some());
+
+    app.update();
+    assert!(
+        app.world().get::<SpineReady>(entity).is_some(),
+        "bundled demo entity must reach SpineReady"
+    );
+}

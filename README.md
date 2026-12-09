@@ -107,14 +107,14 @@ Create a `SpineRenderer` for the target format using your existing wgpu device. 
 
 ```rust,no_run
 use spine2d::{Atlas, DrawList};
-use spine2d_wgpu::{AtlasTextureMap, PreparedDraw, SpineRenderer, wgpu};
+use spine2d_wgpu::{AtlasTextureMap, PrepareError, PreparedDraw, SpineRenderer, wgpu};
 
 fn prepare_frame(
     renderer: &mut SpineRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     draws: &DrawList,
-) -> PreparedDraw {
+) -> Result<PreparedDraw, PrepareError> {
     // Call begin_frame once per frame, then prepare as many draw lists as needed.
     renderer.begin_frame();
     renderer.update_globals_ortho_centered(queue, 1280.0, 720.0);
