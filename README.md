@@ -11,7 +11,7 @@
 Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89) with a safe (`#![forbid(unsafe_code)]`), `Send + Sync`, zero-steady-state-allocation core and first-class integrations for **wgpu 31**, **Bevy 0.20**, and **WebAssembly** (WebGPU with WebGL2 fallback). Requires **Rust 1.98+** (2024 edition).
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Latias94/spine2d/main/screenshots/spine2d.gif" alt="spine2d skeletal animation preview" width="720" />
+  <img src="https://raw.githubusercontent.com/Latias94/spine2d/main/screenshots/spine2d.gif" alt="spine2d v0.6 runtime showcase: Spineboy, Snowglobe and Celestial Circus" width="860" />
 </p>
 
 ## Workspace Crates
