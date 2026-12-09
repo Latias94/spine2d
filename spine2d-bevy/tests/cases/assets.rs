@@ -1,6 +1,6 @@
 use bevy::{
     asset::{
-        AssetLoadError, AssetMetaCheck, AssetPlugin, LoadState,
+        AssetLoadError, AssetMetaCheck, AssetPlugin, LoadState, RecursiveDependencyLoadState,
         io::{
             AssetSourceBuilder, AssetSourceId,
             memory::{Dir, MemoryAssetReader},
@@ -8,6 +8,7 @@ use bevy::{
     },
     image::{CompressedImageFormats, ImageLoader, ImagePlugin},
     prelude::*,
+    render::render_resource::TextureFormat,
 };
 use spine2d::{Error, LoadLimits};
 use spine2d_bevy::*;
@@ -119,14 +120,14 @@ fn json_extension_is_opt_in_and_binary_and_atlas_dependencies_load() {
         atlas.page_images()[0].path().unwrap().path(),
         Path::new("sub/sheet.png")
     );
-    assert_eq!(
-        app.world()
-            .resource::<Assets<Image>>()
-            .get(&atlas.page_images()[0])
-            .unwrap()
-            .width(),
-        4
-    );
+    let page = app
+        .world()
+        .resource::<Assets<Image>>()
+        .get(&atlas.page_images()[0])
+        .unwrap();
+    assert_eq!(page.width(), 4);
+    assert_eq!(page.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(&page.data.as_ref().unwrap()[..4], &[180, 100, 40, 255]);
 
     let mut app = loader_app(
         &root,
@@ -144,6 +145,68 @@ fn json_extension_is_opt_in_and_binary_and_atlas_dependencies_load() {
             .resource::<Assets<SpineSkeletonAsset>>()
             .contains(&plain)
     );
+}
+
+#[test]
+fn terminal_skeleton_atlas_and_image_failures_discard_commands_until_recovery() {
+    let root = Dir::default();
+    root.insert_asset_text(Path::new("missing-page.atlas"), super::fixtures::ATLAS);
+    let mut app = loader_app(&root, Spine2dPlugin::default());
+    let server = app.world().resource::<AssetServer>().clone();
+    let missing_skeleton = server.load::<SpineSkeletonAsset>("missing.spine.json");
+    let missing_atlas = server.load::<SpineAtlasAsset>("missing.atlas");
+    let missing_page = server.load::<SpineAtlasAsset>("missing-page.atlas");
+    let valid = super::fixtures::assets(&mut app, true);
+    let entities = [
+        Spine::new(missing_skeleton.clone(), valid.atlas.clone()),
+        Spine::new(valid.skeleton.clone(), missing_atlas.clone()),
+        Spine::new(valid.skeleton.clone(), missing_page.clone()),
+    ]
+    .map(|spine| {
+        app.world_mut()
+            .spawn(spine.with_animation_name("first", true))
+            .id()
+    });
+
+    let send_commands = |app: &mut App| {
+        for entity in entities {
+            app.world_mut()
+                .write_message(SpineAnimationCommand::set_animation(
+                    entity, 0, "second", false,
+                ));
+            app.world_mut()
+                .write_message(SpineSkeletonCommand::set_wind(entity, Vec2::ONE));
+        }
+    };
+    send_commands(&mut app);
+    await_asset(&mut app, &missing_skeleton).unwrap_err();
+    await_asset(&mut app, &missing_atlas).unwrap_err();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(
+        server.recursive_dependency_load_state(missing_page.id()),
+        RecursiveDependencyLoadState::Failed(_)
+    ) {
+        app.update();
+        assert!(Instant::now() < deadline, "page image load did not fail");
+        thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..64 {
+        send_commands(&mut app);
+        app.update();
+    }
+    for entity in entities {
+        assert!(app.world().get::<SpineReady>(entity).is_none());
+        let mut spine = app.world_mut().get_mut::<Spine>(entity).unwrap();
+        spine.set_skeleton_handle(valid.skeleton.clone());
+        spine.set_atlas_handle(valid.atlas.clone());
+    }
+    app.update();
+    for entity in entities {
+        assert!(app.world().get::<SpineReady>(entity).is_some());
+        let state = app.world().get::<SpineRuntimeState>(entity).unwrap();
+        assert_eq!(state.tracks()[0].animation_name(), "first");
+        assert_eq!(state.wind(), SpineSkeletonControl::default().wind());
+    }
 }
 
 fn assert_limit(error: Arc<AssetLoadError>, expected: &str) {

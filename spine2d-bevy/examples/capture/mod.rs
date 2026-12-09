@@ -18,10 +18,14 @@ use spine2d_bevy::{
 use std::{
     ffi::OsString,
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
+
+const SKELETON_SOURCE: &str = "capture_skeleton";
+const ATLAS_SOURCE: &str = "capture_atlas";
 
 pub(super) const USAGE: &str = "Usage: viewer [--skeleton <path.json|path.skel> --atlas <path.atlas> \
 --anim <name> --screenshot <out.png> [--anim2 <name>] [--skin <name>] [--time <seconds>] \
@@ -112,11 +116,12 @@ impl Options {
 struct FrozenPose(bool);
 
 pub(super) fn run(options: Options) -> Result<(), String> {
+    reject_input_overwrite(&options.output, [&options.skeleton, &options.atlas])?;
     let mut app = App::new();
     // Register each requested file's directory as an asset source. Atlas page dependencies
     // remain relative to the atlas even when its skeleton lives in another directory.
-    let skeleton_path = file_source(&mut app, "capture_skeleton", &options.skeleton)?;
-    let atlas_path = file_source(&mut app, "capture_atlas", &options.atlas)?;
+    let skeleton_path = file_source(&mut app, SKELETON_SOURCE, &options.skeleton)?;
+    let atlas_path = file_source(&mut app, ATLAS_SOURCE, &options.atlas)?;
     app.add_plugins(gpu::plugins().set(AssetPlugin {
         meta_check: AssetMetaCheck::Never,
         watch_for_changes_override: Some(false),
@@ -158,6 +163,16 @@ pub(super) fn run(options: Options) -> Result<(), String> {
         thread::sleep(Duration::from_millis(1));
     }
 
+    let atlas_asset = app
+        .world()
+        .resource::<Assets<SpineAtlasAsset>>()
+        .get(&atlas)
+        .ok_or("atlas asset is unavailable")?;
+    let input_paths = capture_input_paths(
+        &options,
+        atlas_asset.page_images().iter().filter_map(Handle::path),
+    )?;
+    reject_input_overwrite(&options.output, &input_paths)?;
     let asset = app
         .world()
         .resource::<Assets<SpineSkeletonAsset>>()
@@ -264,6 +279,7 @@ pub(super) fn run(options: Options) -> Result<(), String> {
     let image = gpu::screenshot(&mut app, target)?
         .try_into_dynamic()
         .map_err(|error| error.to_string())?;
+    reject_input_overwrite(&options.output, &input_paths)?;
     image
         .to_rgb8()
         .save_with_format(&options.output, image::ImageFormat::Png)
@@ -285,6 +301,55 @@ pub(super) fn run(options: Options) -> Result<(), String> {
             "output_path": options.output,
         })
     );
+    Ok(())
+}
+
+fn capture_input_paths<'a>(
+    options: &Options,
+    pages: impl Iterator<Item = &'a AssetPath<'static>>,
+) -> Result<Vec<PathBuf>, String> {
+    let skeleton = std::path::absolute(&options.skeleton).map_err(|error| error.to_string())?;
+    let atlas_file = std::path::absolute(&options.atlas).map_err(|error| error.to_string())?;
+    let skeleton_dir = skeleton
+        .parent()
+        .ok_or("skeleton has no parent directory")?;
+    let atlas_dir = atlas_file.parent().ok_or("atlas has no parent directory")?;
+    let default_dir = FileAssetReader::get_base_path().join(AssetPlugin::default().file_path);
+    let mut paths = vec![skeleton.clone(), atlas_file.clone()];
+    paths.extend(pages.filter_map(|path| {
+        let root = match path.source().as_str() {
+            Some(ATLAS_SOURCE) => atlas_dir,
+            Some(SKELETON_SOURCE) => skeleton_dir,
+            None => &default_dir,
+            // Embedded assets have no writable input path.
+            Some(_) => return None,
+        };
+        Some(root.join(path.path()))
+    }));
+    Ok(paths)
+}
+
+fn reject_input_overwrite(
+    output: &Path,
+    inputs: impl IntoIterator<Item = impl AsRef<Path>>,
+) -> Result<(), String> {
+    let destination = match output.canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("resolve {}: {error}", output.display())),
+    };
+    for input in inputs {
+        let input = input.as_ref();
+        let asset = input
+            .canonicalize()
+            .map_err(|error| format!("resolve {}: {error}", input.display()))?;
+        if destination == asset {
+            return Err(format!(
+                "--screenshot would overwrite input asset {}",
+                input.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -313,4 +378,34 @@ fn file_source(
         AssetSourceBuilder::new(move || Box::new(FileAssetReader::new(&directory))),
     );
     Ok(AssetPath::from_path_buf(PathBuf::from(filename)).with_source(source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_path_cannot_alias_the_skeleton_atlas_or_a_page() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spine2d-web/assets");
+        let options = Options {
+            skeleton: assets.join("demo.json"),
+            atlas: assets.join("demo.atlas"),
+            animation: "spin".into(),
+            animation2: None,
+            skin: None,
+            time: 0.0,
+            physics: Physics::None,
+            width: 32,
+            height: 32,
+            output: assets.join("capture.png"),
+        };
+        let page = AssetPath::parse("capture_atlas://page.png").into_owned();
+        let paths = capture_input_paths(&options, [&page].into_iter()).unwrap();
+        for input in ["demo.json", "demo.atlas", "page.png"] {
+            let alias = assets.join("../assets").join(input);
+            let error = reject_input_overwrite(&alias, &paths).unwrap_err();
+            assert!(error.contains("would overwrite input asset"), "{error}");
+        }
+        reject_input_overwrite(&options.output, &paths).unwrap();
+    }
 }

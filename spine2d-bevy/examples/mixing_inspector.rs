@@ -274,7 +274,9 @@ fn inspector_panel(
                             false,
                             0.0,
                         )
-                        .with_entry_settings(entry_settings(&controls, controls.queued_mix)),
+                        .with_entry_settings(
+                            entry_settings(&controls, controls.queued_mix).with_delay(0.0),
+                        ),
                     );
                 }
                 if ui.button("Fade to setup").clicked() {

@@ -1,13 +1,23 @@
 pub(crate) mod render;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::sync::Arc;
 
 use bevy::{
-    asset::{AssetEvent, AssetId},
-    ecs::{lifecycle::RemovedComponents, query::QueryData},
+    asset::{AssetEvent, AssetId, LoadState, UntypedAssetId},
+    ecs::{
+        change_detection::Tick,
+        entity_disabling::Disabled,
+        lifecycle::RemovedComponents,
+        query::{Allow, QueryData},
+        system::SystemParam,
+    },
     prelude::*,
+    sprite_render::check_entities_needing_specialization,
+    transform::TransformSystems,
     transform::helper::TransformHelper,
 };
+use spine2d::{Atlas, SkeletonDataId};
 
 use crate::{
     Spine, SpineAnimation, SpineAnimationCommand, SpineAnimationEvent, SpineAnimationStateConfig,
@@ -21,50 +31,116 @@ use render::SpineMeshPool;
 
 #[derive(Resource, Default)]
 struct AssetGenerations {
-    skeletons: AssetRevisions<SpineSkeletonAsset>,
-    atlases: AssetRevisions<SpineAtlasAsset>,
-}
-
-struct AssetRevisions<A: Asset> {
     next: u64,
-    live: HashMap<AssetId<A>, u64>,
+    observed_assets: [Tick; 3],
+    skeletons: HashMap<AssetId<SpineSkeletonAsset>, (SkeletonDataId, u64)>,
+    atlases: HashMap<AssetId<SpineAtlasAsset>, ResolvedAtlas>,
 }
 
-impl<A: Asset> Default for AssetRevisions<A> {
-    fn default() -> Self {
-        Self {
-            next: 0,
-            live: HashMap::new(),
-        }
-    }
+struct ResolvedAtlas {
+    source_revision: u64,
+    generation: u64,
+    atlas: Arc<Atlas>,
 }
 
-impl<A: Asset> AssetRevisions<A> {
-    fn advance(&mut self, id: AssetId<A>) -> u64 {
-        self.next += 1;
-        self.live.insert(id, self.next);
-        self.next
-    }
-
-    fn revision(&mut self, id: AssetId<A>) -> u64 {
-        match self.live.get(&id) {
-            Some(&revision) => revision,
-            None => self.advance(id),
-        }
-    }
-
-    fn collect(&mut self, events: impl Iterator<Item = AssetEvent<A>>, assets: &Assets<A>) {
-        for event in events {
-            if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
-                if assets.contains(id) {
-                    self.advance(id);
-                } else {
-                    // The global revision counter survives removal, so reinserting the same
-                    // asset ID still produces a distinct generation without retaining dead IDs.
-                    self.live.remove(&id);
-                }
+impl AssetGenerations {
+    fn skeleton(&mut self, id: AssetId<SpineSkeletonAsset>, data_id: SkeletonDataId) -> u64 {
+        let entry = self.skeletons.entry(id);
+        match entry {
+            Entry::Occupied(entry) if entry.get().0 == data_id => entry.get().1,
+            entry => {
+                self.next += 1;
+                entry.insert_entry((data_id, self.next));
+                self.next
             }
         }
+    }
+
+    fn atlas(
+        &mut self,
+        id: AssetId<SpineAtlasAsset>,
+        asset: &SpineAtlasAsset,
+        images: &Assets<Image>,
+    ) -> Option<&ResolvedAtlas> {
+        let entry = self.atlases.entry(id);
+        match entry {
+            Entry::Occupied(entry)
+                if entry.get().source_revision == asset.revision()
+                    && asset.matches_resolved_atlas(&entry.get().atlas, images) =>
+            {
+                Some(entry.into_mut())
+            }
+            entry => {
+                let Some(atlas) = asset.resolved_atlas(images) else {
+                    if let Entry::Occupied(stale) = entry {
+                        stale.remove();
+                    }
+                    return None;
+                };
+                self.next += 1;
+                Some(
+                    entry
+                        .insert_entry(ResolvedAtlas {
+                            source_revision: asset.revision(),
+                            generation: self.next,
+                            atlas,
+                        })
+                        .into_mut(),
+                )
+            }
+        }
+    }
+}
+
+#[derive(SystemParam)]
+pub(super) struct SpineAssets<'w> {
+    skeletons: Res<'w, Assets<SpineSkeletonAsset>>,
+    atlases: Res<'w, Assets<SpineAtlasAsset>>,
+    images: Res<'w, Assets<Image>>,
+}
+
+impl SpineAssets<'_> {
+    fn change_ticks(&self) -> [Tick; 3] {
+        [
+            self.skeletons.last_changed(),
+            self.atlases.last_changed(),
+            self.images.last_changed(),
+        ]
+    }
+
+    fn matches_runtime(&self, spine: &Spine, runtime: &SpineRuntime) -> bool {
+        let generation = runtime.generation();
+        generation.skeleton_asset_id == spine.skeleton_handle().id()
+            && generation.atlas_asset_id == spine.atlas_handle().id()
+            && self
+                .skeletons
+                .get(spine.skeleton_handle())
+                .is_some_and(|asset| asset.data().id() == runtime.skeleton().data().id())
+            && self.atlases.get(spine.atlas_handle()).is_some_and(|asset| {
+                asset.revision() == runtime.atlas_revision
+                    && asset.matches_resolved_atlas(runtime.atlas(), &self.images)
+            })
+    }
+
+    fn failed_dependency(&self, spine: &Spine, server: &AssetServer) -> Option<UntypedAssetId> {
+        let skeleton = spine.skeleton_handle().id();
+        let atlas_id = spine.atlas_handle().id();
+        let atlas = self.atlases.get(atlas_id);
+        let missing = [
+            (!self.skeletons.contains(skeleton)).then_some(skeleton.untyped()),
+            atlas.is_none().then_some(atlas_id.untyped()),
+        ];
+        missing
+            .into_iter()
+            .flatten()
+            .chain(
+                atlas
+                    .into_iter()
+                    .flat_map(SpineAtlasAsset::page_images)
+                    .filter(|image| !self.images.contains(*image))
+                    .map(|image| image.id().untyped()),
+            )
+            .find(|id| matches!(server.get_load_state(*id), Some(LoadState::Failed(_))))
     }
 }
 
@@ -83,17 +159,30 @@ pub(crate) fn install(app: &mut App) {
                 .chain(),
         )
         .add_observer(release_despawned_runtime)
+        .add_observer(render::cleanup_detached_children_on_despawn)
         .add_systems(
             Update,
             (
                 (cleanup_removed_spines, collect_asset_changes).in_set(SpineSystemSet::Cleanup),
                 reconcile_runtimes.in_set(SpineSystemSet::Spawn),
                 collect_commands.in_set(SpineSystemSet::Commands),
+                // Config and command-producing systems can replace assets during Update.
+                // Reconcile those changes before the parallel step sees the old runtime.
+                reconcile_runtimes
+                    .run_if(assets_changed_since_reconciliation)
+                    .after(SpineSystemSet::Commands)
+                    .before(SpineSystemSet::Update),
                 update_runtimes.in_set(SpineSystemSet::Update),
                 (publish_animation_events, render::sync_meshes)
                     .chain()
                     .in_set(SpineSystemSet::Render),
             ),
+        )
+        .add_systems(
+            PostUpdate,
+            render::refresh_draw_depths
+                .after(TransformSystems::Propagate)
+                .before(check_entities_needing_specialization::<crate::SpineMaterial>),
         );
 }
 
@@ -119,7 +208,7 @@ struct RemovedSpine {
 fn cleanup_removed_spines(
     mut commands: Commands,
     mut removed: RemovedComponents<Spine>,
-    mut query: Query<RemovedSpine>,
+    mut query: Query<RemovedSpine, Allow<Disabled>>,
     mut events: MessageWriter<SpineLifecycleEvent>,
 ) {
     let mut seen = HashSet::new();
@@ -145,7 +234,7 @@ fn cleanup_removed_spines(
         if let Some(mut pool) = pool {
             for child in pool.children.drain(..) {
                 if let Ok(mut child) = commands.get_entity(child) {
-                    child.despawn();
+                    child.try_despawn();
                 }
             }
         }
@@ -155,8 +244,7 @@ fn cleanup_removed_spines(
             owner.remove::<(SpineMeshPool, SpinePendingCommands)>();
         } else if let Some(mut pending) = pending {
             // Removal followed by reinsertion before this schedule still starts a fresh instance.
-            pending.skeleton.clear();
-            pending.animation.clear();
+            *pending = SpinePendingCommands::default();
         }
     }
 }
@@ -170,63 +258,74 @@ fn collect_asset_changes(
     atlases: Res<Assets<SpineAtlasAsset>>,
     mut cache: ResMut<SpineMaterialCache>,
 ) {
-    generations
-        .skeletons
-        .collect(skeleton_events.read().copied(), &skeletons);
-    generations
-        .atlases
-        .collect(atlas_events.read().copied(), &atlases);
-    // If a page's dimensions were deferred to the image, a resized image also invalidates
-    // that atlas's resolved UVs. Rebind materials whenever a GPU image can have changed.
-    for event in image_events.read().copied() {
-        cache.invalidate_images(std::iter::once(event));
-        if let AssetEvent::Modified { id } | AssetEvent::Removed { id } = event {
-            for (atlas_id, atlas) in atlases.iter() {
-                if atlas
-                    .atlas()
-                    .pages()
-                    .iter()
-                    .zip(atlas.page_images())
-                    .any(|(page, image)| image.id() == id && (page.width == 0 || page.height == 0))
-                {
-                    generations.atlases.advance(atlas_id);
-                }
-            }
+    // Reconciliation reads the current asset data. Modified messages can arrive after that
+    // data has already been used to rebuild, so only use these messages to retire dead IDs.
+    for event in skeleton_events.read() {
+        if let AssetEvent::Removed { id } = event
+            && !skeletons.contains(*id)
+        {
+            generations.skeletons.remove(id);
         }
     }
+    for event in atlas_events.read() {
+        if let AssetEvent::Removed { id } = event
+            && !atlases.contains(*id)
+        {
+            generations.atlases.remove(id);
+        }
+    }
+    cache.invalidate_images(image_events.read().copied());
     cache.prune();
 }
 
 fn reconcile_runtimes(
     mut commands: Commands,
-    query: Query<(Entity, &Spine, Option<&SpineRuntime>)>,
-    skeletons: Res<Assets<SpineSkeletonAsset>>,
-    atlases: Res<Assets<SpineAtlasAsset>>,
-    images: Res<Assets<Image>>,
+    mut query: Query<(
+        Entity,
+        &Spine,
+        Option<&SpineRuntime>,
+        &mut SpinePendingCommands,
+    )>,
+    assets: SpineAssets,
+    server: Res<AssetServer>,
     mut generations: ResMut<AssetGenerations>,
     mut events: MessageWriter<SpineLifecycleEvent>,
 ) {
-    for (entity, spine, runtime) in &query {
+    generations.observed_assets = assets.change_ticks();
+    for (entity, spine, runtime, mut pending) in &mut query {
         let skeleton_asset_id = spine.skeleton_handle().id();
         let atlas_asset_id = spine.atlas_handle().id();
-        let assets = skeletons
-            .get(skeleton_asset_id)
-            .zip(atlases.get(atlas_asset_id));
-        let assets = assets.filter(|(_, atlas)| {
-            atlas
-                .page_images()
-                .iter()
-                .all(|image| images.contains(image))
-        });
-        let generation = assets.map(|_| SpineAssetGeneration {
-            skeleton_asset_id,
-            skeleton_generation: generations.skeletons.revision(skeleton_asset_id),
-            atlas_asset_id,
-            atlas_generation: generations.atlases.revision(atlas_asset_id),
-        });
-        if generation.is_some()
-            && runtime.is_some_and(|runtime| Some(runtime.generation()) == generation)
-        {
+        let skeleton = assets.skeletons.get(skeleton_asset_id);
+        let skeleton_generation =
+            skeleton.map(|asset| generations.skeleton(skeleton_asset_id, asset.data().id()));
+        if skeleton.is_none() {
+            generations.skeletons.remove(&skeleton_asset_id);
+        }
+        let atlas = assets.atlases.get(atlas_asset_id);
+        if atlas.is_none() {
+            generations.atlases.remove(&atlas_asset_id);
+        }
+        let atlas =
+            atlas.and_then(|asset| generations.atlas(atlas_asset_id, asset, &assets.images));
+        let generation = skeleton_generation
+            .zip(atlas)
+            .map(|(skeleton_generation, atlas)| SpineAssetGeneration {
+                skeleton_asset_id,
+                skeleton_generation,
+                atlas_asset_id,
+                atlas_generation: atlas.generation,
+            });
+        if generation.is_none() {
+            record_asset_failure(
+                entity,
+                &mut pending,
+                assets.failed_dependency(spine, &server),
+                &server,
+            );
+        } else if pending.failed_dependency.is_some() {
+            pending.failed_dependency = None;
+        }
+        if runtime.is_some_and(|runtime| Some(runtime.generation()) == generation) {
             continue;
         }
         if let Some(runtime) = runtime {
@@ -246,13 +345,15 @@ fn reconcile_runtimes(
                 .entity(entity)
                 .remove::<(SpineRuntime, SpineReady, SpineBounds, SpineRuntimeState)>();
         }
-        let Some(((skeleton, atlas), generation)) = assets.zip(generation) else {
+        let Some(((skeleton, atlas), generation)) = skeleton.zip(atlas).zip(generation) else {
             continue;
         };
-        let Some(atlas) = atlas.resolved_atlas(&images) else {
-            continue;
-        };
-        let runtime = SpineRuntime::new(generation, skeleton.data().clone(), atlas);
+        let runtime = SpineRuntime::new(
+            generation,
+            Arc::clone(skeleton.data()),
+            Arc::clone(&atlas.atlas),
+            atlas.source_revision,
+        );
         let bounds = runtime.bounds();
         let mut snapshot = SpineRuntimeState::new(
             true,
@@ -274,21 +375,67 @@ fn reconcile_runtimes(
     }
 }
 
+fn assets_changed_since_reconciliation(
+    assets: SpineAssets,
+    revisions: Res<AssetGenerations>,
+) -> bool {
+    assets.change_ticks() != revisions.observed_assets
+}
+
 fn collect_commands(
     mut skeletons: MessageReader<SpineSkeletonCommand>,
     mut animations: MessageReader<SpineAnimationCommand>,
-    mut query: Query<&mut SpinePendingCommands, With<Spine>>,
+    mut query: Query<(&Spine, &mut SpinePendingCommands)>,
+    assets: SpineAssets,
+    server: Res<AssetServer>,
 ) {
     // Pending commands live on the owning entity, including while its assets are loading.
     for message in skeletons.read() {
-        if let Ok(mut pending) = query.get_mut(message.entity) {
+        if let Ok((spine, mut pending)) = query.get_mut(message.entity)
+            && accepts_commands(spine, &pending, &assets, &server)
+        {
             pending.skeleton.push(message.command.clone());
         }
     }
     for message in animations.read() {
-        if let Ok(mut pending) = query.get_mut(message.entity) {
+        if let Ok((spine, mut pending)) = query.get_mut(message.entity)
+            && accepts_commands(spine, &pending, &assets, &server)
+        {
             pending.animation.push(message.command.clone());
         }
+    }
+}
+
+fn accepts_commands(
+    spine: &Spine,
+    pending: &SpinePendingCommands,
+    assets: &SpineAssets,
+    server: &AssetServer,
+) -> bool {
+    // Config systems can swap handles after reconciliation. Allow commands for a replacement
+    // even if the previous dependency has failed.
+    pending.failed_dependency.is_none() || assets.failed_dependency(spine, server).is_none()
+}
+
+fn record_asset_failure(
+    entity: Entity,
+    pending: &mut SpinePendingCommands,
+    failure: Option<UntypedAssetId>,
+    server: &AssetServer,
+) {
+    if pending.failed_dependency != failure {
+        pending.failed_dependency = failure;
+        if let Some(id) = failure
+            && let Some(LoadState::Failed(error)) = server.get_load_state(id)
+        {
+            bevy::log::warn!(
+                "Spine entity {entity:?}: discarding commands for failed asset: {error}"
+            );
+        }
+    }
+    if failure.is_some() && !(pending.skeleton.is_empty() && pending.animation.is_empty()) {
+        pending.skeleton = Vec::new();
+        pending.animation = Vec::new();
     }
 }
 
@@ -309,9 +456,17 @@ struct UpdateSpine {
     snapshot: &'static mut SpineRuntimeState,
 }
 
-fn update_runtimes(mut query: Query<UpdateSpine>, time: Res<Time>, transforms: TransformHelper) {
+fn update_runtimes(
+    mut query: Query<UpdateSpine>,
+    time: Res<Time>,
+    transforms: TransformHelper,
+    assets: SpineAssets,
+) {
     let delta = time.delta_secs();
     query.par_iter_mut().for_each(|mut item| {
+        if !assets.matches_runtime(item.spine, &item.runtime) {
+            return;
+        }
         let config = RuntimeConfig {
             spine: item.spine,
             animation: item.animation,

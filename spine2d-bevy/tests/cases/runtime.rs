@@ -1,5 +1,11 @@
-use bevy::{ecs::message::Messages, prelude::*};
-use spine2d::{AnimationState, DrawList, Physics, Skeleton, SkeletonRenderer, TrackEntryHandle};
+use bevy::{
+    ecs::{entity_disabling::Disabled, message::Messages},
+    prelude::*,
+    sprite_render::MeshMaterial2d,
+};
+use spine2d::{
+    AnimationState, DrawList, Physics, Skeleton, SkeletonData, SkeletonRenderer, TrackEntryHandle,
+};
 use spine2d_bevy::*;
 use std::{
     io::Write,
@@ -191,19 +197,26 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
     let original = runtime(&app, entity).generation();
     let old_entry = entry(&app, entity);
     let pool = children(&app, entity);
+    let replacement = skeleton_asset();
+    let replacement_id = replacement.data().id();
     app.world_mut()
         .resource_mut::<Assets<SpineSkeletonAsset>>()
-        .insert(handles.skeleton.id(), skeleton_asset())
+        .insert(handles.skeleton.id(), replacement)
         .unwrap();
-    // Asset events are flushed by Bevy in PostUpdate and consumed in the next Update.
-    step(&mut app, 0.0);
+    app.world_mut()
+        .write_message(SpineAnimationCommand::set_animation(
+            entity, 0, "second", false,
+        ));
+    // The replacement is already visible in Assets. Its Modified message arrives next Update.
     step(&mut app, 0.0);
     let reloaded = runtime(&app, entity);
     let generation = reloaded.generation();
     assert_eq!(generation.skeleton_asset_id, original.skeleton_asset_id);
     assert!(generation.skeleton_generation > original.skeleton_generation);
     assert_eq!(generation.atlas_generation, original.atlas_generation);
+    assert_eq!(reloaded.skeleton().data().id(), replacement_id);
     assert!(old_entry.entry(reloaded.animation_state()).is_none());
+    assert_eq!(track(&app, entity, 0).animation_name(), "second");
     assert_eq!(children(&app, entity), pool);
     assert_eq!(
         lifecycle(&mut app, entity),
@@ -212,12 +225,18 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
             SpineLifecycleEventKind::Ready
         ]
     );
+    step(&mut app, 0.15);
+    assert_eq!(runtime(&app, entity).generation(), generation);
+    assert_eq!(track(&app, entity, 0).animation_name(), "second");
+    approx(track(&app, entity, 0).track_time(), 0.15);
+    assert!(lifecycle(&mut app, entity).is_empty());
 
+    let replacement = atlas_asset(&handles.image);
+    let replacement_id = replacement.atlas().id();
     app.world_mut()
         .resource_mut::<Assets<SpineAtlasAsset>>()
-        .insert(handles.atlas.id(), atlas_asset(&handles.image))
+        .insert(handles.atlas.id(), replacement)
         .unwrap();
-    step(&mut app, 0.0);
     step(&mut app, 0.0);
     let atlas_generation = runtime(&app, entity).generation();
     assert!(atlas_generation.atlas_generation > generation.atlas_generation);
@@ -225,7 +244,20 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
         atlas_generation.skeleton_generation,
         generation.skeleton_generation
     );
+    assert_eq!(runtime(&app, entity).atlas().id(), replacement_id);
+    assert_eq!(runtime(&app, entity).draw_list().draws.len(), pool.len());
     assert_eq!(children(&app, entity), pool);
+    for &child in &pool {
+        assert_eq!(
+            app.world().get::<Visibility>(child),
+            Some(&Visibility::Inherited)
+        );
+        assert!(
+            app.world()
+                .get::<MeshMaterial2d<SpineMaterial>>(child)
+                .is_some()
+        );
+    }
     assert_eq!(
         lifecycle(&mut app, entity),
         [
@@ -233,17 +265,20 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
             SpineLifecycleEventKind::Ready
         ]
     );
+    step(&mut app, 0.0);
+    assert_eq!(runtime(&app, entity).generation(), atlas_generation);
+    assert!(lifecycle(&mut app, entity).is_empty());
 
     app.world_mut()
         .resource_mut::<Assets<Image>>()
         .insert(handles.image.id(), image(8))
         .unwrap();
     step(&mut app, 0.0);
-    step(&mut app, 0.0);
     assert_eq!(runtime(&app, entity).atlas().pages()[1].width, 8);
     assert!(
         runtime(&app, entity).generation().atlas_generation > atlas_generation.atlas_generation
     );
+    let resized_generation = runtime(&app, entity).generation();
     assert_eq!(
         lifecycle(&mut app, entity),
         [
@@ -251,6 +286,9 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
             SpineLifecycleEventKind::Ready
         ]
     );
+    step(&mut app, 0.0);
+    assert_eq!(runtime(&app, entity).generation(), resized_generation);
+    assert!(lifecycle(&mut app, entity).is_empty());
 
     let removed = app
         .world_mut()
@@ -280,6 +318,307 @@ fn hot_reload_recreates_runtime_with_new_generations_and_preserves_pool() {
     );
     step(&mut app, 0.0);
     assert!(lifecycle(&mut app, entity).is_empty());
+}
+
+#[test]
+fn same_frame_asset_swap_after_spawn_preserves_commands_for_new_runtime() {
+    for replace_in_place in [false, true] {
+        let mut app = app();
+        let handles = assets(&mut app, true);
+        let replacement_handle = app
+            .world_mut()
+            .resource_mut::<Assets<SpineSkeletonAsset>>()
+            .add(skeleton_asset());
+        let entity = app
+            .world_mut()
+            .spawn(
+                Spine::new(handles.skeleton.clone(), handles.atlas)
+                    .with_animation_name("first", true),
+            )
+            .id();
+        step(&mut app, 0.0);
+        lifecycle(&mut app, entity);
+        let old = entry(&app, entity);
+        let previous = runtime(&app, entity).generation();
+        let mut replacement = Some(skeleton_asset());
+        app.add_systems(
+            Update,
+            (move |mut spines: Query<&mut Spine>,
+                   mut skeletons: ResMut<Assets<SpineSkeletonAsset>>| {
+                let Some(asset) = replacement.take() else {
+                    return;
+                };
+                let mut spine = spines.get_mut(entity).unwrap();
+                if replace_in_place {
+                    skeletons
+                        .insert(spine.skeleton_handle().id(), asset)
+                        .unwrap();
+                } else {
+                    spine.set_skeleton_handle(replacement_handle.clone());
+                }
+            })
+            .in_set(SpineSystemSet::Config),
+        );
+        let wind = Vec2::new(3.0, 5.0);
+        app.world_mut()
+            .write_message(SpineAnimationCommand::set_animation(
+                entity, 0, "second", false,
+            ));
+        app.world_mut()
+            .write_message(SpineSkeletonCommand::set_wind(entity, wind));
+        step(&mut app, 0.0);
+        if !replace_in_place {
+            assert_eq!(entry(&app, entity), old);
+            assert_eq!(
+                runtime(&app, entity).control().wind(),
+                SpineSkeletonControl::default().wind()
+            );
+            step(&mut app, 0.0);
+        }
+        let generation = runtime(&app, entity).generation();
+        assert_ne!(generation, previous);
+        assert_eq!(track(&app, entity, 0).animation_name(), "second");
+        assert_eq!(runtime(&app, entity).control().wind(), wind);
+        assert_ne!(entry(&app, entity), old);
+        assert_eq!(runtime(&app, entity).draw_list().draws.len(), 3);
+        assert_eq!(lifecycle(&mut app, entity).len(), 2);
+        step(&mut app, 0.0);
+        assert_eq!(runtime(&app, entity).generation(), generation);
+        assert!(lifecycle(&mut app, entity).is_empty());
+    }
+}
+
+#[test]
+fn pixel_only_image_update_rebinds_materials_without_restarting_animation() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas).with_animation_name("first", true))
+        .id();
+    step(&mut app, 0.0);
+    step(&mut app, 0.2);
+    lifecycle(&mut app, entity);
+    let old_entry = entry(&app, entity);
+    let generation = runtime(&app, entity).generation();
+    let child = children(&app, entity)[0];
+    let material = |app: &App| {
+        app.world()
+            .get::<MeshMaterial2d<SpineMaterial>>(child)
+            .unwrap()
+            .0
+            .id()
+    };
+    let old_material = material(&app);
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .get_mut(&handles.image)
+        .unwrap()
+        .data
+        .as_mut()
+        .unwrap()[0] = 100;
+    step(&mut app, 0.1);
+    step(&mut app, 0.1);
+    assert_ne!(material(&app), old_material);
+    assert_eq!(runtime(&app, entity).generation(), generation);
+    assert_eq!(runtime(&app, entity).atlas().pages()[1].width, 4);
+    assert_eq!(entry(&app, entity), old_entry);
+    approx(track(&app, entity, 0).track_time(), 0.4);
+    assert!(app.world().get::<SpineReady>(entity).is_some());
+    assert!(lifecycle(&mut app, entity).is_empty());
+}
+
+#[test]
+fn removing_spine_from_a_disabled_entity_releases_runtime_and_pool() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas))
+        .id();
+    step(&mut app, 0.0);
+    lifecycle(&mut app, entity);
+    let pool = children(&app, entity);
+    assert_eq!(pool.len(), 3);
+    app.world_mut().entity_mut(pool[0]).remove::<ChildOf>();
+    app.world_mut()
+        .entity_mut(entity)
+        .insert(Disabled)
+        .remove::<Spine>();
+    step(&mut app, 0.0);
+    assert!(app.world().get::<SpineRuntime>(entity).is_none());
+    assert!(app.world().get::<SpineReady>(entity).is_none());
+    for child in pool {
+        assert!(app.world().get_entity(child).is_err());
+    }
+    assert_eq!(
+        lifecycle(&mut app, entity),
+        [SpineLifecycleEventKind::Released(
+            SpineReleaseReason::ComponentRemoved
+        )]
+    );
+}
+
+#[test]
+fn invalid_animation_commands_preserve_tracks_queue_and_events() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas).with_animation_name("first", true))
+        .id();
+    step(&mut app, 0.0);
+    let active = entry(&app, entity);
+    let queued = |app: &App| active.next(runtime(app, entity).animation_state());
+    app.world_mut()
+        .write_message(SpineAnimationCommand::add_animation(
+            entity, 0, "second", false, 0.0,
+        ));
+    step(&mut app, 0.15);
+    let original_queue = queued(&app).unwrap();
+    app.world_mut()
+        .resource_mut::<Messages<SpineAnimationEvent>>()
+        .clear();
+
+    for settings in [
+        SpineTrackEntrySettings::new().with_mix_duration(-0.1),
+        SpineTrackEntrySettings::new().with_mix_duration(f32::NAN),
+        SpineTrackEntrySettings::new().with_mix_duration(f32::INFINITY),
+        SpineTrackEntrySettings::new().with_alpha(f32::NAN),
+        SpineTrackEntrySettings::new().with_delay(f32::NEG_INFINITY),
+        SpineTrackEntrySettings::new().with_animation_end(f32::NAN),
+    ] {
+        for command in [
+            SpineAnimationCommand::set_animation(entity, 0, "hide", false),
+            SpineAnimationCommand::add_animation(entity, 0, "hide", false, 0.0),
+            SpineAnimationCommand::add_animation(entity, 1, "hide", false, 0.0),
+        ] {
+            app.world_mut()
+                .write_message(command.with_entry_settings(settings.clone()));
+        }
+    }
+    app.world_mut()
+        .write_message(SpineAnimationCommand::add_animation(
+            entity,
+            1,
+            "hide",
+            false,
+            f32::NAN,
+        ));
+    step(&mut app, 0.0);
+    let state = runtime(&app, entity).animation_state();
+    assert_eq!(state.track(0), Some(active));
+    assert_eq!(active.next(state), Some(original_queue));
+    assert!(original_queue.next(state).is_none());
+    assert!(state.track(1).is_none());
+    approx(track(&app, entity, 0).track_time(), 0.15);
+    assert!(
+        app.world()
+            .resource::<Messages<SpineAnimationEvent>>()
+            .is_empty()
+    );
+}
+
+#[test]
+fn queued_mix_duration_adjusts_automatic_delay() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn((
+            Spine::new(handles.skeleton, handles.atlas).with_animation_name("first", true),
+            SpineAnimationStateConfig::new().with_default_mix(0.1),
+        ))
+        .id();
+    step(&mut app, 0.0);
+    app.world_mut().write_message(
+        SpineAnimationCommand::add_animation(entity, 0, "second", false, 0.0).with_entry_settings(
+            SpineTrackEntrySettings::new()
+                .with_mix_duration(0.4)
+                .with_delay(0.0),
+        ),
+    );
+    step(&mut app, 0.0);
+    let state = runtime(&app, entity).animation_state();
+    let queued = entry(&app, entity)
+        .next(state)
+        .unwrap()
+        .entry(state)
+        .unwrap();
+    approx(queued.delay(), 0.6);
+    approx(queued.mix_duration(), 0.4);
+}
+
+#[test]
+fn enabling_or_disabling_rotation_keeps_position_inheritance_and_rejects_invalid_hosts() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let data = SkeletonData::from_json_str(
+        r#"{
+        "bones":[{"name":"root"},{"name":"pendulum","parent":"root","x":2,"length":4}],
+        "constraints":[{"type":"physics","name":"spring","bone":"pendulum","x":1,"y":1,
+            "rotate":1,"limit":50,"strength":0,"inertia":1,"gravity":0,"wind":0}]
+    }"#,
+    )
+    .unwrap();
+    let skeleton = app
+        .world_mut()
+        .resource_mut::<Assets<SpineSkeletonAsset>>()
+        .add(SpineSkeletonAsset::new(data));
+    let mut spawn = || {
+        app.world_mut()
+            .spawn((
+                Spine::new(skeleton.clone(), handles.atlas.clone()),
+                SpineSkeletonControl::new().with_physics(Physics::Update),
+                SpinePhysicsMovement {
+                    position_inheritance: Vec2::ONE,
+                    rotation_inheritance: 0.0,
+                },
+            ))
+            .id()
+    };
+    let moving = spawn();
+    let control = spawn();
+    step(&mut app, 0.0);
+    let world_x = |app: &App, entity| {
+        runtime(app, entity)
+            .skeleton()
+            .find_bone("pendulum")
+            .unwrap()
+            .world_x()
+    };
+    let initial_x = world_x(&app, moving);
+    for (x, rotation) in [(4.0, 1.0), (8.0, 0.0)] {
+        app.world_mut()
+            .get_mut::<SpinePhysicsMovement>(moving)
+            .unwrap()
+            .rotation_inheritance = rotation;
+        for entity in [moving, control] {
+            app.world_mut()
+                .get_mut::<Transform>(entity)
+                .unwrap()
+                .translation
+                .x = x;
+        }
+        step(&mut app, 0.125);
+        approx(world_x(&app, moving), world_x(&app, control));
+        assert!(world_x(&app, moving) < initial_x);
+    }
+
+    for (moving_x, control_x) in [(f32::NAN, 8.0), (80.0, 8.0), (84.0, 12.0)] {
+        app.world_mut()
+            .get_mut::<Transform>(moving)
+            .unwrap()
+            .translation
+            .x = moving_x;
+        app.world_mut()
+            .get_mut::<Transform>(control)
+            .unwrap()
+            .translation
+            .x = control_x;
+        step(&mut app, 0.125);
+        approx(world_x(&app, moving), world_x(&app, control));
+    }
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use bevy::{
     asset::{AssetEvent, AssetId, RenderAssetUsages},
     camera::{primitives::Aabb, visibility::RenderLayers},
+    core_pipeline::tonemapping::Tonemapping,
     ecs::message::Messages,
     mesh::{Indices, VertexAttributeValues},
     prelude::*,
@@ -9,7 +10,7 @@ use bevy::{
     },
     sprite_render::MeshMaterial2d,
 };
-use spine2d::{Atlas, BlendMode, SkeletonData};
+use spine2d::{Atlas, AtlasFilter, AtlasWrap, BlendMode, SkeletonData};
 use spine2d_bevy::*;
 
 use super::fixtures::*;
@@ -238,6 +239,33 @@ fn ordinal_pool_reuses_meshes_and_releases_unused_sampler_keyed_materials() {
 }
 
 #[test]
+fn detached_pool_children_are_despawned_and_replaced() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas))
+        .id();
+    step(&mut app, 0.0);
+    let pool = children(&app, entity);
+    let orphan = pool[1];
+    app.world_mut().entity_mut(orphan).remove::<ChildOf>();
+    step(&mut app, 0.0);
+    assert!(app.world().get_entity(orphan).is_err());
+    let replacement_pool = children(&app, entity);
+    assert_eq!(replacement_pool.len(), 3);
+    assert!(replacement_pool.contains(&pool[0]) && replacement_pool.contains(&pool[2]));
+
+    // A child also belongs to the pool when its owner despawns before the next mesh sync.
+    app.world_mut().entity_mut(pool[0]).remove::<ChildOf>();
+    app.world_mut().despawn(entity);
+    step(&mut app, 0.0);
+    for child in replacement_pool {
+        assert!(app.world().get_entity(child).is_err());
+    }
+}
+
+#[test]
 fn draw_depth_ranges_do_not_interleave_even_with_equal_z_and_scaled_parents() {
     let mut app = app();
     let handles = assets(&mut app, true);
@@ -291,6 +319,63 @@ fn draw_depth_ranges_do_not_interleave_even_with_equal_z_and_scaled_parents() {
 }
 
 #[test]
+fn large_owner_depths_keep_distinct_draws_in_available_world_z_values() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let z = 16_777_216.0_f32;
+    let entities = [z, z + 6.0].map(|z| {
+        app.world_mut()
+            .spawn((
+                Spine::new(handles.skeleton.clone(), handles.atlas.clone()),
+                Transform::from_xyz(0.0, 0.0, z),
+            ))
+            .id()
+    });
+    step(&mut app, 0.0);
+    let draw_depths = entities
+        .iter()
+        .flat_map(|entity| children(&app, *entity))
+        .map(|child| {
+            app.world()
+                .get::<GlobalTransform>(child)
+                .unwrap()
+                .translation()
+                .z
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        draw_depths,
+        [z, z + 2.0, z + 4.0, z + 6.0, z + 8.0, z + 10.0]
+    );
+}
+
+#[test]
+fn only_mipmap_filters_enable_lower_mip_levels() {
+    let descriptor = |min_filter| {
+        SpineSamplerKey {
+            min_filter,
+            mag_filter: AtlasFilter::Nearest,
+            wrap_u: AtlasWrap::ClampToEdge,
+            wrap_v: AtlasWrap::ClampToEdge,
+        }
+        .descriptor()
+    };
+    for filter in [
+        AtlasFilter::Unknown,
+        AtlasFilter::Nearest,
+        AtlasFilter::Linear,
+    ] {
+        assert_eq!(descriptor(filter).lod_max_clamp, 0.0);
+    }
+    for filter in [
+        AtlasFilter::MipMapNearestNearest,
+        AtlasFilter::MipMapLinearLinear,
+    ] {
+        assert!(descriptor(filter).lod_max_clamp > 0.0);
+    }
+}
+
+#[test]
 fn material_blend_factors_cover_all_eight_pipeline_keys() {
     for pma in [false, true] {
         let source = if pma {
@@ -326,11 +411,11 @@ fn material_blend_factors_cover_all_eight_pipeline_keys() {
 
 const LIGHT: [u8; 4] = [180, 212, 90, 160];
 const DARK: [u8; 3] = [40, 60, 100];
-const BACKGROUND: [u8; 3] = [51, 77, 102];
+const BACKGROUND: [u8; 4] = [51, 77, 102, 96];
 const TEXTURES: [([u8; 4], [u8; 4], bool, bool); 3] = [
     ([172, 100, 40, 128], [63, 224, 125, 0], false, true),
     ([86, 50, 20, 128], [0, 0, 0, 0], true, true),
-    ([53, 16, 3, 128], [0, 0, 0, 0], true, false),
+    ([86, 50, 20, 128], [0, 0, 0, 0], true, false),
 ];
 const BLENDS: [&str; 4] = ["normal", "additive", "multiply", "screen"];
 
@@ -352,20 +437,35 @@ fn encode(linear: f32) -> u8 {
     (srgb * 255.0).round() as u8
 }
 
-fn expected_pixel(pixel: [u8; 4], pma: bool, srgb: bool, blend: &str) -> [u8; 3] {
-    let alpha = f32::from(pixel[3]) / 255.0;
+fn from_byte(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}
+
+fn to_byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn expected_pixel(pixel: [u8; 4], pma: bool, blend: &str) -> [u8; 4] {
+    let alpha = from_byte(pixel[3]);
     if alpha == 0.0 {
         return BACKGROUND;
     }
-    let coverage = alpha * f32::from(LIGHT[3]) / 255.0;
+    let coverage = alpha * from_byte(LIGHT[3]);
     std::array::from_fn(|channel| {
-        let rgb = f32::from(pixel[channel]) / 255.0;
+        if channel == 3 {
+            let dst_factor = if blend == "additive" {
+                1.0
+            } else {
+                1.0 - coverage
+            };
+            return to_byte(coverage + from_byte(BACKGROUND[3]) * dst_factor);
+        }
+        let rgb = from_byte(pixel[channel]);
         let straight = if pma { rgb / alpha } else { rgb };
-        let texture = if srgb { decode(straight) } else { straight };
-        let light = decode(f32::from(LIGHT[channel]) / 255.0);
-        let dark = decode(f32::from(DARK[channel]) / 255.0);
-        let tint = (texture * light + (1.0 - texture) * dark) * coverage;
-        let dst = decode(f32::from(BACKGROUND[channel]) / 255.0);
+        let light = from_byte(LIGHT[channel]);
+        let dark = from_byte(DARK[channel]);
+        let tint = decode(straight * light + (1.0 - straight) * dark) * coverage;
+        let dst = decode(from_byte(BACKGROUND[channel]));
         let final_color = match blend {
             "normal" => tint + dst * (1.0 - coverage),
             "additive" => tint + dst,
@@ -377,88 +477,391 @@ fn expected_pixel(pixel: [u8; 4], pma: bool, srgb: bool, blend: &str) -> [u8; 3]
     })
 }
 
-#[test]
-fn gpu_wesl_tints_and_blends_match_linear_reference_pixels() {
-    // The CPU tests run everywhere. Enable this test on a machine with a working GPU adapter.
+fn gpu_app(clear: [u8; 4]) -> Option<App> {
     if std::env::var_os("SPINE2D_BEVY_GPU_TESTS").is_none() {
-        eprintln!("Set SPINE2D_BEVY_GPU_TESTS=1 to run the GPU pixel test");
-        return;
+        eprintln!("Set SPINE2D_BEVY_GPU_TESTS=1 to run the GPU pixel tests");
+        return None;
     }
     let mut app = App::new();
     app.add_plugins(super::gpu::plugins().disable::<bevy::log::LogPlugin>())
         .add_plugins(Spine2dPlugin::default())
-        .insert_resource(ClearColor(Color::srgb_u8(
-            BACKGROUND[0],
-            BACKGROUND[1],
-            BACKGROUND[2],
+        .insert_resource(ClearColor(Color::srgba_u8(
+            clear[0], clear[1], clear[2], clear[3],
         )));
     super::gpu::finish(&mut app).unwrap();
-    let mut slots = Vec::new();
-    let mut attachments = serde_json::Map::new();
-    let mut atlas = String::new();
-    let mut images = Vec::new();
-    for (row, (pixel, transparent, pma, srgb)) in TEXTURES.into_iter().enumerate() {
-        let page = format!("page{row}");
-        atlas.push_str(&format!("{page}.png\nsize: 2,1\nfilter: Nearest,Nearest\npma: {pma}\n{page}\nbounds: 0,0,2,1\n\n"));
-        let image = Image::new(
-            Extent3d {
-                width: 2,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            TextureDimension::D2,
-            [pixel, transparent].concat(),
-            if srgb {
-                TextureFormat::Rgba8UnormSrgb
-            } else {
-                TextureFormat::Rgba8Unorm
-            },
-            RenderAssetUsages::default(),
-        );
-        images.push(app.world_mut().resource_mut::<Assets<Image>>().add(image));
-        for (column, blend) in BLENDS.into_iter().enumerate() {
-            let name = format!("slot{row}_{column}");
-            slots.push(serde_json::json!({"name": name, "bone": "root", "attachment": "quad", "blend": blend, "color": "b4d45aa0", "dark": "283c64"}));
-            attachments.insert(name, serde_json::json!({"quad": {"path": page, "x": column as i32 * 48 - 72, "y": 48 - row as i32 * 48, "width": 32, "height": 32}}));
-        }
-    }
-    let json = serde_json::json!({"skeleton": {"spine": "4.3.00"}, "bones": [{"name": "root"}], "slots": slots, "skins": {"default": attachments}, "animations": {}});
-    let skeleton = app
-        .world_mut()
-        .resource_mut::<Assets<SpineSkeletonAsset>>()
-        .add(SpineSkeletonAsset::new(
-            SkeletonData::from_json_str(&json.to_string()).unwrap(),
-        ));
-    let atlas = app
-        .world_mut()
-        .resource_mut::<Assets<SpineAtlasAsset>>()
-        .add(SpineAtlasAsset::new(atlas.parse::<Atlas>().unwrap(), images).unwrap());
-    let entity = app.world_mut().spawn(Spine::new(skeleton, atlas)).id();
-    let target = super::gpu::render_target(&mut app, 192, 144).unwrap();
-    app.world_mut()
-        .spawn((Camera2d, super::gpu::camera_target(&target), Msaa::Off));
-    super::gpu::wait_for_draws(&mut app, 12).unwrap();
-    assert_eq!(runtime(&app, entity).draw_list().draws.len(), 12);
-    let screenshot = super::gpu::screenshot(&mut app, target)
+    Some(app)
+}
+
+fn target(app: &mut App, width: u32, height: u32) -> Handle<Image> {
+    let target = super::gpu::render_target(app, width, height).unwrap();
+    app.world_mut().spawn((
+        Camera2d,
+        super::gpu::camera_target(&target),
+        Msaa::Off,
+        Tonemapping::None,
+    ));
+    target
+}
+
+fn readback(app: &mut App, target: &Handle<Image>) -> image::RgbaImage {
+    super::gpu::screenshot(app, target.clone())
         .unwrap()
         .try_into_dynamic()
         .unwrap()
-        .to_rgb8();
+        .to_rgba8()
+}
+
+fn assert_pixel(actual: [u8; 4], expected: [u8; 4], label: impl std::fmt::Display) {
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
+        "{label}: {actual:?} != {expected:?}"
+    );
+}
+
+fn add_image(app: &mut App, size: [u32; 2], bytes: Vec<u8>, srgb: bool) -> Handle<Image> {
+    let image = Image::new(
+        Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        RenderAssetUsages::default(),
+    );
+    app.world_mut().resource_mut::<Assets<Image>>().add(image)
+}
+
+#[derive(Default)]
+struct Scene {
+    slots: Vec<serde_json::Value>,
+    attachments: serde_json::Map<String, serde_json::Value>,
+    atlas: String,
+    images: Vec<Handle<Image>>,
+}
+
+impl Scene {
+    fn quad(&mut self, page: &str, center: [i32; 2], size: i32, light: &str, dark: &str) {
+        let name = format!("slot{}", self.slots.len());
+        self.slots.push(
+            serde_json::json!({"name": name, "bone": "root", "attachment": "quad",
+            "color": light, "dark": dark}),
+        );
+        self.attachments.insert(
+            name,
+            serde_json::json!({"quad": {"path": page,
+            "x": center[0], "y": center[1], "width": size, "height": size}}),
+        );
+    }
+
+    fn spine(self, app: &mut App) -> Spine {
+        let json = serde_json::json!({"skeleton": {"spine": "4.3.00"}, "bones": [{"name": "root"}],
+            "slots": self.slots, "skins": {"default": self.attachments}, "animations": {}});
+        let skeleton = app
+            .world_mut()
+            .resource_mut::<Assets<SpineSkeletonAsset>>()
+            .add(SpineSkeletonAsset::new(
+                SkeletonData::from_json_str(&json.to_string()).unwrap(),
+            ));
+        let atlas = app
+            .world_mut()
+            .resource_mut::<Assets<SpineAtlasAsset>>()
+            .add(SpineAtlasAsset::new(self.atlas.parse::<Atlas>().unwrap(), self.images).unwrap());
+        Spine::new(skeleton, atlas)
+    }
+}
+
+#[test]
+fn gpu_wesl_tints_and_blends_match_linear_reference_pixels() {
+    let Some(mut app) = gpu_app(BACKGROUND) else {
+        return;
+    };
+    let mut scene = Scene::default();
     for (row, (pixel, transparent, pma, srgb)) in TEXTURES.into_iter().enumerate() {
+        let page = format!("page{row}");
+        scene.atlas.push_str(&format!("{page}.png\nsize: 2,1\nfilter: Nearest,Nearest\npma: {pma}\n{page}\nbounds: 0,0,2,1\n\n"));
+        scene.images.push(add_image(
+            &mut app,
+            [2, 1],
+            [pixel, transparent].concat(),
+            srgb,
+        ));
+        for (column, blend) in BLENDS.into_iter().enumerate() {
+            let name = format!("slot{row}_{column}");
+            scene.slots.push(serde_json::json!({"name": name, "bone": "root", "attachment": "quad", "blend": blend, "color": "b4d45aa0", "dark": "283c64"}));
+            scene.attachments.insert(name, serde_json::json!({"quad": {"path": page, "x": column as i32 * 48 - 72, "y": 48 - row as i32 * 48, "width": 32, "height": 32}}));
+        }
+    }
+    let spine = scene.spine(&mut app);
+    let entity = app.world_mut().spawn(spine).id();
+    let target = target(&mut app, 192, 144);
+    super::gpu::wait_for_draws(&mut app, 12).unwrap();
+    assert_eq!(runtime(&app, entity).draw_list().draws.len(), 12);
+    let screenshot = readback(&mut app, &target);
+    for (row, (pixel, transparent, pma, _)) in TEXTURES.into_iter().enumerate() {
         for (column, blend) in BLENDS.into_iter().enumerate() {
             for (offset, texel) in [(16, pixel), (32, transparent)] {
                 let actual = screenshot
                     .get_pixel(column as u32 * 48 + offset, row as u32 * 48 + 24)
                     .0;
-                let expected = expected_pixel(texel, pma, srgb, blend);
-                assert!(
-                    actual
-                        .iter()
-                        .zip(expected)
-                        .all(|(actual, expected)| actual.abs_diff(expected) <= 2),
-                    "row {row}, {blend}, texel {texel:?}: {actual:?} != {expected:?}"
+                assert_pixel(
+                    actual,
+                    expected_pixel(texel, pma, blend),
+                    format_args!("row {row}, {blend}, texel {texel:?}"),
                 );
             }
         }
     }
+}
+
+#[test]
+fn gpu_linear_pma_edges_and_two_color_tint_use_encoded_texels() {
+    let Some(mut app) = gpu_app([0; 4]) else {
+        return;
+    };
+    let mut scene = Scene::default();
+    let gray = [128, 128, 128, 255];
+    let black = [0, 0, 0, 255];
+    let transparent = [0; 4];
+    let midpoint = [encode(decode(from_byte(128)) * 0.5); 3];
+    let edge = [midpoint[0], midpoint[1], midpoint[2], 128];
+    let tinted = [127, 127, 127, 255];
+    let half_alpha_tint = [
+        encode(from_byte(128)),
+        encode(from_byte(128)),
+        encode(from_byte(128)),
+        128,
+    ];
+    let cases = [
+        (
+            "raw PMA edge",
+            [gray, transparent],
+            true,
+            false,
+            "ffffffff",
+            "000000",
+            0,
+            "none",
+            edge,
+        ),
+        (
+            "sRGB PMA edge",
+            [gray, transparent],
+            true,
+            true,
+            "ffffffff",
+            "000000",
+            0,
+            "none",
+            edge,
+        ),
+        (
+            "opaque two-color tint",
+            [gray, gray],
+            true,
+            false,
+            "000000ff",
+            "ffffff",
+            0,
+            "none",
+            tinted,
+        ),
+        (
+            "straight half-alpha tint",
+            [black, black],
+            false,
+            false,
+            "00000080",
+            "ffffff",
+            0,
+            "none",
+            half_alpha_tint,
+        ),
+        (
+            "PMA half-alpha tint",
+            [black, black],
+            true,
+            true,
+            "00000080",
+            "ffffff",
+            0,
+            "none",
+            half_alpha_tint,
+        ),
+        (
+            "sRGB clamp edge",
+            [gray, transparent],
+            true,
+            true,
+            "ffffffff",
+            "000000",
+            1,
+            "none",
+            transparent,
+        ),
+        (
+            "sRGB repeat seam",
+            [gray, transparent],
+            true,
+            true,
+            "ffffffff",
+            "000000",
+            1,
+            "x",
+            edge,
+        ),
+    ];
+    for (column, (_, pixels, pma, srgb, light, dark, u, repeat, _)) in cases.into_iter().enumerate()
+    {
+        let page = format!("page{column}");
+        scene.atlas.push_str(&format!("{page}.png\nsize: 2,1\nfilter: Linear,Linear\nrepeat: {repeat}\npma: {pma}\n{page}\nbounds: {u},0,2,1\n\n"));
+        scene
+            .images
+            .push(add_image(&mut app, [2, 1], pixels.concat(), srgb));
+        scene.quad(&page, [20 * column as i32 - 60, 0], 16, light, dark);
+    }
+    let spine = scene.spine(&mut app);
+    app.world_mut().spawn(spine);
+    let target = target(&mut app, 141, 33);
+    super::gpu::wait_for_draws(&mut app, cases.len()).unwrap();
+    let screenshot = readback(&mut app, &target);
+    for (column, (label, _, _, _, _, _, _, _, expected)) in cases.into_iter().enumerate() {
+        assert_pixel(
+            screenshot.get_pixel(10 + 20 * column as u32, 16).0,
+            expected,
+            label,
+        );
+    }
+}
+
+#[test]
+fn gpu_atlas_lod_clamp_keeps_non_mipmap_filters_at_level_zero() {
+    let Some(mut app) = gpu_app([0; 4]) else {
+        return;
+    };
+    let mut scene = Scene::default();
+    let base = [0, 255, 0, 255];
+    let mip = [255, 0, 0, 255];
+    let filters = [
+        "Nearest",
+        "Linear",
+        "MipMapNearestNearest",
+        "MipMapLinearLinear",
+    ];
+    for (row, srgb) in [false, true].into_iter().enumerate() {
+        let image = add_image(&mut app, [16, 16], base.repeat(16 * 16), srgb);
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            let mut image = images.get_mut(&image).unwrap();
+            image.texture_descriptor.mip_level_count = 2;
+            image.data.as_mut().unwrap().extend(mip.repeat(8 * 8));
+        }
+        for (column, filter) in filters.into_iter().enumerate() {
+            let page = format!("page{row}_{column}");
+            scene.atlas.push_str(&format!(
+                "{page}.png\nsize: 16,16\nfilter: {filter},Nearest\n{page}\nbounds: 0,0,16,16\n\n"
+            ));
+            scene.images.push(image.clone());
+            scene.quad(
+                &page,
+                [column as i32 * 8 - 12, 4 - row as i32 * 8],
+                2,
+                "ffffffff",
+                "000000",
+            );
+        }
+    }
+    let spine = scene.spine(&mut app);
+    app.world_mut().spawn(spine);
+    let target = target(&mut app, 33, 17);
+    super::gpu::wait_for_draws(&mut app, 8).unwrap();
+    let screenshot = readback(&mut app, &target);
+    for row in 0..2 {
+        for (column, filter) in filters.into_iter().enumerate() {
+            let expected = if filter.starts_with("MipMap") {
+                mip
+            } else {
+                base
+            };
+            assert_pixel(
+                screenshot.get_pixel(4 + 8 * column as u32, 4 + 8 * row).0,
+                expected,
+                format_args!("row {row}, {filter}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn gpu_static_overlapping_instances_reorder_after_world_z_swap() {
+    let Some(mut app) = gpu_app([0; 4]) else {
+        return;
+    };
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let mut spine = |pixel: [u8; 4]| {
+        let mut scene = Scene {
+            atlas: "page.png\nsize: 1,1\nfilter: Nearest,Nearest\nquad\nbounds: 0,0,1,1\n".into(),
+            images: vec![add_image(&mut app, [1, 1], pixel.to_vec(), false)],
+            ..default()
+        };
+        scene.quad("quad", [0, 0], 16, "ffffffff", "000000");
+        scene.spine(&mut app)
+    };
+    let (red_spine, blue_spine) = (spine(red), spine(blue));
+    let parent = app
+        .world_mut()
+        .spawn(Transform::from_xyz(0.0, 0.0, 1.0))
+        .id();
+    let red_owner = app.world_mut().spawn((red_spine, ChildOf(parent))).id();
+    let blue_owner = app
+        .world_mut()
+        .spawn((blue_spine, Transform::from_xyz(0.0, 0.0, 2.0)))
+        .id();
+    let target = target(&mut app, 33, 33);
+    super::gpu::wait_for_draws(&mut app, 2).unwrap();
+    assert_pixel(
+        readback(&mut app, &target).get_pixel(16, 16).0,
+        blue,
+        "initial overlap",
+    );
+
+    let entities = [red_owner, blue_owner];
+    let children_before = entities.map(|owner| children(&app, owner)[0]);
+    let meshes_before = children_before.map(|child| mesh_id(&app, child));
+    let materials_before = children_before.map(|child| material_id(&app, child));
+    app.world_mut()
+        .get_mut::<Transform>(parent)
+        .unwrap()
+        .translation
+        .z = 2.0;
+    app.world_mut()
+        .get_mut::<Transform>(blue_owner)
+        .unwrap()
+        .translation
+        .z = 1.0;
+    assert_pixel(
+        readback(&mut app, &target).get_pixel(16, 16).0,
+        red,
+        "overlap after swapping Z",
+    );
+
+    let children_after = entities.map(|owner| children(&app, owner)[0]);
+    assert_eq!(children_after, children_before);
+    assert_eq!(
+        children_after.map(|child| mesh_id(&app, child)),
+        meshes_before
+    );
+    assert_eq!(
+        children_after.map(|child| material_id(&app, child)),
+        materials_before
+    );
 }
