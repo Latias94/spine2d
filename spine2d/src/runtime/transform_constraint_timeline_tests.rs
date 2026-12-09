@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation};
+use crate::{MixFrom, Skeleton, SkeletonData};
 
 const SKELETON_TRANSFORM_WITH_TIMELINE: &str = r#"
 {
@@ -94,8 +93,19 @@ fn transform_timeline_mix_zero_disables_rotation() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    skeleton.update_world_transform(crate::Physics::None);
 
     assert_angle_approx(bone_world_rotation_degrees(&skeleton, 1), 0.0);
 }
@@ -107,8 +117,19 @@ fn transform_timeline_interpolates_mix_rotate() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    skeleton.update_world_transform(crate::Physics::None);
 
     assert_angle_approx(bone_world_rotation_degrees(&skeleton, 1), 45.0);
 }
@@ -120,9 +141,20 @@ fn transform_timeline_applies_negative_alpha_like_cpp() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(anim, &mut skeleton, 0.5, false, -0.5, MixBlend::Replace);
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        -0.5,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_angle_approx(skeleton.transform_constraints[0].get_mix_rotate(), -0.25);
+    assert_angle_approx(skeleton.transform_constraints[0].mix_rotate(), -0.25);
 }
 
 #[test]
@@ -132,8 +164,19 @@ fn transform_timeline_mix_scale_y_uses_official_default_value() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_eq!(skeleton.transform_constraints[0].get_mix_scale_x(), 0.25);
-    assert_eq!(skeleton.transform_constraints[0].get_mix_scale_y(), 1.0);
+    assert_eq!(skeleton.transform_constraints[0].mix_scale_x(), 0.25);
+    assert_eq!(skeleton.transform_constraints[0].mix_scale_y(), 1.0);
 }

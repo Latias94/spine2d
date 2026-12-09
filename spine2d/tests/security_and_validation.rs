@@ -1,0 +1,576 @@
+use std::sync::Arc;
+
+use spine2d::{
+    Animation, AnimationState, AnimationStateData, Atlas, Error, LoadLimits, SkeletonData,
+};
+
+fn assert_limit<T: std::fmt::Debug>(result: Result<T, Error>, expected_limit: &str) {
+    let error = result.expect_err(expected_limit);
+    assert!(
+        matches!(&error, Error::LimitExceeded { limit, actual, max, .. }
+            if *limit == expected_limit && actual > max),
+        "expected {expected_limit}, got {error}"
+    );
+}
+
+#[test]
+fn atlas_enforces_input_page_region_and_cumulative_budgets() {
+    const PAGE: &str = "page.png\nsize: 32,32\npatch\nbounds: 0,0,8,8\n";
+    let input = format!("{PAGE}\n{PAGE}");
+    let atlas = Atlas::parse(&input).unwrap();
+    assert_eq!(atlas.pages().len(), 2);
+    assert_eq!(atlas.regions().len(), 2);
+
+    let mut limits = LoadLimits {
+        max_input_bytes: input.len() - 1,
+        ..LoadLimits::default()
+    };
+    assert_limit(Atlas::parse_with_limits(&input, &limits), "max_input_bytes");
+
+    limits.max_input_bytes = input.len();
+    limits.max_atlas_pages = 1;
+    assert_limit(Atlas::parse_with_limits(&input, &limits), "max_atlas_pages");
+
+    limits.max_atlas_pages = 2;
+    limits.max_atlas_regions = 1;
+    assert_limit(
+        Atlas::parse_with_limits(&input, &limits),
+        "max_atlas_regions",
+    );
+
+    limits.max_atlas_regions = 2;
+    limits.max_decoded_bytes = std::mem::size_of::<spine2d::AtlasPage>()
+        + 2 * "page.png".len()
+        + std::mem::size_of::<spine2d::AtlasRegion>()
+        + "patch".len();
+    Atlas::parse_with_limits(PAGE, &limits).unwrap();
+    assert_limit(
+        Atlas::parse_with_limits(&input, &limits),
+        "max_decoded_bytes",
+    );
+}
+
+#[test]
+fn invalid_mix_durations_are_rejected_without_mutating_the_state() {
+    let data = Arc::new(SkeletonData::default());
+    let animation = Arc::new(Animation::new("idle"));
+    let mut config = AnimationStateData::new(data);
+    config.set_default_mix(0.125).unwrap();
+    config.set_mix(&animation, &animation, 0.25).unwrap();
+    let mut state = AnimationState::new(config);
+    let entry = state.set_animation(0, &animation, true).unwrap();
+    entry.set_mix_duration(&mut state, 0.5).unwrap();
+
+    for invalid in [-0.25, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let results = [
+            state.data_mut().set_default_mix(invalid),
+            state.data_mut().set_mix(&animation, &animation, invalid),
+            state.set_empty_animation(0, invalid).map(|_| ()),
+            state.add_empty_animation(0, invalid, 0.0).map(|_| ()),
+            state.set_empty_animations(invalid),
+            entry.set_mix_duration(&mut state, invalid),
+            entry.set_mix_duration_with_delay(&mut state, invalid, 0.0),
+        ];
+        for result in results {
+            assert!(
+                matches!(result, Err(Error::InvalidMixDuration { value })
+                if value.to_bits() == invalid.to_bits()),
+                "{result:?}"
+            );
+        }
+        assert_eq!(state.data().default_mix(), 0.125);
+        assert_eq!(state.data().mix(&animation, &animation), 0.25);
+        assert_eq!(state.track(0), Some(entry));
+        assert_eq!(entry.next(&state), None);
+        assert_eq!(entry.entry(&state).unwrap().mix_duration(), 0.5);
+    }
+    entry.set_mix_duration(&mut state, 0.0).unwrap();
+    assert_eq!(entry.entry(&state).unwrap().mix_duration(), 0.0);
+}
+
+#[cfg(any(feature = "json", feature = "binary"))]
+fn assert_skeleton_limits(
+    input_bytes: usize,
+    load: impl Fn(LoadLimits) -> Result<Arc<SkeletonData>, Error>,
+) {
+    let data = load(LoadLimits::default()).unwrap();
+    data.validate().unwrap();
+    assert_eq!(data.bones().len(), 2);
+    assert_eq!(data.slots().len(), 2);
+    assert_eq!(data.skins().len(), 2);
+    assert_eq!(data.animations()[0].timelines().len(), 2);
+
+    macro_rules! check {
+        ($limit:ident, $max:expr) => {
+            assert_limit(
+                load(LoadLimits {
+                    $limit: $max,
+                    ..LoadLimits::default()
+                }),
+                stringify!($limit),
+            );
+        };
+    }
+    check!(max_input_bytes, input_bytes - 1);
+    check!(max_bones, 1);
+    check!(max_slots, 1);
+    check!(max_skins, 1);
+    check!(max_attachments_per_skin, 1);
+    check!(max_animations, 0);
+    check!(max_timelines_per_animation, 1);
+    check!(max_frames_per_timeline, 1);
+    check!(max_vertices_per_attachment, 2);
+    check!(max_sequence_count, 1);
+    check!(max_sequence_digits, 1);
+
+    // Each table fits individually, but the cumulative budget exceeds max_decoded_bytes.
+    let limits = LoadLimits {
+        max_decoded_bytes: 2 * std::mem::size_of::<spine2d::BoneData>() + 64,
+        ..LoadLimits::default()
+    };
+    assert!(matches!(load(limits), Err(Error::LimitExceeded {
+        limit: "max_decoded_bytes", context, ..
+    }) if context.ends_with(" slots")));
+}
+
+#[cfg(feature = "json")]
+mod json {
+    use super::*;
+    use serde_json::json;
+    use spine2d::{Skeleton, SkinData};
+
+    const RIG: &str = r#"{
+        "skeleton": {"spine":"4.3.00"},
+        "bones": [{"name":"root"}, {"name":"child", "parent":"root"}],
+        "slots": [{"name":"art", "bone":"child"}, {"name":"badge", "bone":"root"}],
+        "skins": [
+            {"name":"default", "attachments": {
+                "art": {"mesh": {"type":"mesh", "uvs":[0,0, 1,0, 0,1],
+                    "vertices":[0,0, 1,0, 0,1], "triangles":[0,1,2]}},
+                "badge": {"badge": {"width":1, "height":1, "sequence":{"count":2,"digits":2}}}
+            }},
+            {"name":"extra"}
+        ],
+        "animations": {"move": {"bones": {"child": {
+            "rotate":[{"value":0},{"time":1,"value":30}], "translatex":[{"value":2}]
+        }}}}
+    }"#;
+
+    #[test]
+    fn json_enforces_skeleton_load_limits() {
+        assert_skeleton_limits(RIG.len(), |limits| {
+            SkeletonData::from_json_str_with_limits(RIG, 1.0, limits)
+        });
+    }
+
+    #[test]
+    fn json_nesting_limit_counts_structure_and_ignores_escaped_string_contents() {
+        let limits = LoadLimits {
+            max_json_depth: 3,
+            ..LoadLimits::default()
+        };
+        let input = r#"{"skeleton":{"spine":"4.3.00","hash":"\"[[{{"},"bones":[{"name":"root"}]}"#;
+        SkeletonData::from_json_str_with_limits(input, 1.0, limits).unwrap();
+        let input = r#"{"skeleton":{"spine":"4.3.00"},"ignored":[[[0]]]}"#;
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(input, 1.0, limits),
+            "max_json_depth",
+        );
+    }
+
+    #[test]
+    fn json_rejects_invalid_syntax_bone_parents_and_enum_tags() {
+        for input in [
+            r#"{"bones":["#,
+            r#"{"bones":[{"name":"a","parent":"b"},{"name":"b","parent":"a"}]}"#,
+            r#"{"bones":[{"name":"root","inherit":"invalid"}]}"#,
+            r#"{"bones":[{"name":"root"}],"slots":[{"name":"art","bone":"missing"}]}"#,
+        ] {
+            assert!(
+                matches!(
+                    SkeletonData::from_json_str(input),
+                    Err(Error::JsonParse { .. })
+                ),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn json_rejects_nonpositive_or_nonfinite_physics_fps() {
+        for fps in ["0", "-1", "NaN", "Infinity", "1e1000"] {
+            let input = format!(
+                r#"{{"bones":[{{"name":"root"}}],"constraints":[{{
+                "type":"physics","name":"spring","bone":"root","fps":{fps}
+            }}]}}"#
+            );
+            let error = SkeletonData::from_json_str(&input).unwrap_err();
+            match fps {
+                "0" | "-1" => assert!(matches!(error, Error::Validation { message }
+                    if message.contains("non-positive fps"))),
+                _ => assert!(
+                    matches!(error, Error::JsonParse { .. }),
+                    "fps {fps}: {error}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn json_rejects_out_of_range_draw_order_offsets_and_deform_slices() {
+        let mut rig: serde_json::Value = serde_json::from_str(RIG).unwrap();
+        rig["animations"]["move"]["drawOrder"] =
+            json!([{"offsets":[{"slot":"badge","offset":-1}]}]);
+        SkeletonData::from_json_str(&rig.to_string()).unwrap();
+        rig["animations"]["move"]["drawOrder"][0]["offsets"][0]["offset"] = json!(-2);
+        assert!(matches!(SkeletonData::from_json_str(&rig.to_string()),
+            Err(Error::JsonParse { message }) if message.contains("drawOrder target index -1 out of bounds")));
+
+        rig["animations"]["move"] = json!({"attachments":{"default":{"art":{"mesh":{
+            "deform":[{"offset":5,"vertices":[1]}]
+        }}}}});
+        SkeletonData::from_json_str(&rig.to_string()).unwrap();
+        rig["animations"]["move"]["attachments"]["default"]["art"]["mesh"]["deform"][0]["vertices"] =
+            json!([1, 2]);
+        assert!(matches!(SkeletonData::from_json_str(&rig.to_string()),
+            Err(Error::JsonParse { message }) if message.contains("deform range 5..7 exceeds vertex length 6")));
+    }
+
+    #[test]
+    fn json_bounds_linked_mesh_resolution_and_rejects_cycles() {
+        let links = LoadLimits::default().max_linked_mesh_depth + 1;
+        let mut rig: serde_json::Value = serde_json::from_str(RIG).unwrap();
+        let mut attachments = serde_json::Map::new();
+        for index in 0..links {
+            let source = if index + 1 == links {
+                "mesh".into()
+            } else {
+                format!("link{}", index + 1)
+            };
+            attachments.insert(
+                format!("link{index}"),
+                json!({"type":"mesh", "source":source}),
+            );
+        }
+        attachments.insert(
+            "mesh".into(),
+            rig["skins"][0]["attachments"]["art"]["mesh"].take(),
+        );
+        rig["skins"][0]["attachments"]["art"] = attachments.into();
+        assert_limit(
+            SkeletonData::from_json_str(&rig.to_string()),
+            "max_linked_mesh_depth",
+        );
+        SkeletonData::from_json_str_with_limits(
+            &rig.to_string(),
+            1.0,
+            LoadLimits {
+                max_linked_mesh_depth: links,
+                ..LoadLimits::default()
+            },
+        )
+        .unwrap();
+
+        rig["skins"][0]["attachments"]["art"] = json!({
+            "a": {"type":"mesh", "source":"b"}, "b": {"type":"mesh", "source":"a"}
+        });
+        assert!(matches!(SkeletonData::from_json_str(&rig.to_string()),
+            Err(Error::Validation { message }) if message.contains("cycle")));
+    }
+
+    #[test]
+    fn handles_from_another_load_are_rejected_even_with_identical_names() {
+        let local = SkeletonData::from_json_str(RIG).unwrap();
+        let foreign = SkeletonData::from_json_str(RIG).unwrap();
+        assert_ne!(local.id(), foreign.id());
+        let local_animation = local.find_animation("move").unwrap();
+        let foreign_animation = foreign.find_animation("move").unwrap();
+        let mut state = AnimationState::new(AnimationStateData::new(Arc::clone(&local)));
+        let current = state.set_animation(0, local_animation, true).unwrap();
+        assert!(matches!(
+            state.set_animation(0, foreign_animation, true),
+            Err(Error::SkeletonDataMismatch {
+                context: "AnimationState animation binding"
+            })
+        ));
+        assert_eq!(state.track(0), Some(current));
+
+        for (from, to) in [
+            (foreign_animation, local_animation),
+            (local_animation, foreign_animation),
+        ] {
+            assert!(matches!(
+                state.data_mut().set_mix(from, to, 0.25),
+                Err(Error::SkeletonDataMismatch {
+                    context: "AnimationStateData::set_mix"
+                })
+            ));
+        }
+        let mut skeleton = Skeleton::new(local);
+        assert!(matches!(
+            skeleton.set_custom_skin(Arc::new(foreign.default_skin().unwrap().clone())),
+            Err(Error::SkeletonDataMismatch {
+                context: "Skeleton::set_custom_skin"
+            })
+        ));
+        assert!(skeleton.skin().is_none());
+        skeleton
+            .set_custom_skin(Arc::new(SkinData::for_skeleton(
+                "local",
+                skeleton.data().id(),
+            )))
+            .unwrap();
+        assert!(matches!(
+            state.try_apply(&mut Skeleton::new(foreign)),
+            Err(Error::SkeletonDataMismatch { .. })
+        ));
+        assert!(state.try_apply(&mut skeleton).unwrap());
+    }
+}
+
+#[cfg(feature = "binary")]
+mod binary {
+    use super::*;
+
+    fn wire_string(bytes: &mut Vec<u8>, value: &str) {
+        bytes.push(u8::try_from(value.len() + 1).unwrap());
+        bytes.extend_from_slice(value.as_bytes());
+    }
+
+    fn floats(bytes: &mut Vec<u8>, values: &[f32]) {
+        bytes.extend(values.iter().flat_map(|value| value.to_be_bytes()));
+    }
+
+    fn header(strings: &[&str]) -> Vec<u8> {
+        let mut bytes = vec![0; 8];
+        wire_string(&mut bytes, "4.3.00");
+        floats(&mut bytes, &[0.0, 0.0, 2.0, 2.0, 100.0]);
+        bytes.push(0); // Nonessential data.
+        bytes.push(u8::try_from(strings.len()).unwrap());
+        for value in strings {
+            wire_string(&mut bytes, value);
+        }
+        bytes
+    }
+
+    fn bone(bytes: &mut Vec<u8>, name: &str, parent: Option<u8>, inherit: u8) {
+        wire_string(bytes, name);
+        bytes.extend(parent);
+        floats(bytes, &[0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+        bytes.push(inherit);
+        floats(bytes, &[1.0]);
+        bytes.push(0); // Skin required.
+    }
+
+    fn slot(bytes: &mut Vec<u8>, name: &str, parent: u8, blend: u8) {
+        wire_string(bytes, name);
+        bytes.push(parent);
+        bytes.extend([0xff; 8]); // White color and absent dark color.
+        bytes.extend([0, blend]); // No setup attachment and blend mode.
+    }
+
+    fn mesh(bytes: &mut Vec<u8>, name_ref: u8) {
+        bytes.extend([name_ref, 2, 3, 3]); // Placeholder, mesh, hull vertices, vertices.
+        floats(bytes, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]); // Positions.
+        floats(bytes, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]); // UVs.
+        bytes.extend([0, 1, 2, 0]); // One triangle and no timeline slots.
+    }
+
+    fn fixture() -> Vec<u8> {
+        let mut bytes = header(&["mesh", "badge"]);
+        bytes.push(2);
+        bone(&mut bytes, "root", None, 0);
+        bone(&mut bytes, "child", Some(0), 0);
+        bytes.push(2);
+        slot(&mut bytes, "art", 1, 0);
+        slot(&mut bytes, "badge", 0, 0);
+        bytes.extend([0, 2]); // Constraints and default skin slots.
+        bytes.extend([0, 1]); // Default skin slot 0, one attachment.
+        mesh(&mut bytes, 1);
+        bytes.extend([1, 1]); // Default skin slot 1, one attachment.
+        bytes.extend([2, 64, 2, 1, 2, 0]); // Sequenced region: count, start, digits, setup.
+        floats(&mut bytes, &[0.0, 0.0, 1.0, 1.0, 1.0, 1.0]); // Region transform and size.
+        bytes.push(1); // Named skins.
+        wire_string(&mut bytes, "extra");
+        bytes.extend([0, 0, 0, 0, 1]); // Skin bones, constraints, slots, events, animations.
+        wire_string(&mut bytes, "move");
+        bytes.extend([2, 0, 1, 1, 2]); // Timeline hint, slot groups, bone groups, bone, timelines.
+        bytes.extend([0, 2, 0]); // Rotate, frames, Beziers.
+        floats(&mut bytes, &[0.0, 0.0, 1.0, 30.0]);
+        bytes.push(0); // Linear curve.
+        bytes.extend([2, 1, 0]); // Translate X, frames, Beziers.
+        floats(&mut bytes, &[0.0, 2.0]);
+        bytes.extend([0; 9]); // Remaining timeline sections.
+        bytes
+    }
+
+    fn assert_parse_error(bytes: &[u8], expected: &str) {
+        let error = SkeletonData::from_skel_bytes(bytes).unwrap_err();
+        assert!(
+            matches!(&error, Error::BinaryParse { message } if message.contains(expected)),
+            "expected {expected}, got {error}"
+        );
+    }
+
+    #[test]
+    fn binary_enforces_skeleton_load_limits() {
+        let bytes = fixture();
+        assert_skeleton_limits(bytes.len(), |limits| {
+            SkeletonData::from_skel_bytes_with_limits(&bytes, 1.0, limits)
+        });
+    }
+
+    #[test]
+    fn binary_rejects_every_truncated_prefix_and_negative_counts() {
+        let bytes = fixture();
+        SkeletonData::from_skel_bytes(&bytes).unwrap();
+        for len in 0..bytes.len() {
+            assert!(
+                SkeletonData::from_skel_bytes(&bytes[..len]).is_err(),
+                "prefix length {len}"
+            );
+        }
+
+        let mut bytes = header(&[]);
+        bytes.extend([0x80; 4]);
+        assert_parse_error(&bytes, "bones: unexpected EOF");
+
+        let mut bytes = header(&[]);
+        bytes.extend([0xff, 0xff, 0xff, 0xff, 0x0f]); // Signed -1 encoded as an unsigned varint.
+        assert_parse_error(&bytes, "negative varint count");
+    }
+
+    #[test]
+    fn binary_rejects_varint_with_more_than_32_payload_bits() {
+        for fifth_byte in [0x10u8, 0x80u8, 0xffu8] {
+            let mut bytes = header(&[]);
+            bytes.extend([0x80, 0x80, 0x80, 0x80, fifth_byte]); // Bone count exceeds 32-bit varint.
+            bytes.extend([0; 6]); // Empty slots, constraints, both skin sections, events, animations.
+            assert_parse_error(&bytes, "varint");
+        }
+    }
+
+    #[test]
+    fn binary_rejects_out_of_range_draw_order_offsets_and_deform_slices() {
+        let draw_order = |slot| {
+            let mut bytes = fixture();
+            bytes.truncate(bytes.len() - 3); // Replace draw order, folder and event sections.
+            bytes.push(1);
+            floats(&mut bytes, &[0.0]);
+            bytes.extend([1, slot, 0xff, 0xff, 0xff, 0xff, 0x0f]); // One signed offset of -1.
+            bytes.extend([0; 2]);
+            bytes
+        };
+        SkeletonData::from_skel_bytes(&draw_order(1)).unwrap();
+        assert_parse_error(&draw_order(0), "drawOrder target -1 out of bounds");
+
+        let deform = |start| {
+            let mut bytes = fixture();
+            bytes.truncate(bytes.len() - 4); // Replace attachment and later timeline sections.
+            bytes.extend([1, 0, 1, 0, 1, 1]); // One skin, slot and attachment, all in the default skin.
+            bytes.extend([0, 1, 0]); // Deform, one frame, no Beziers.
+            floats(&mut bytes, &[0.0]);
+            bytes.extend([2, start]); // Two coordinates starting at the supplied offset.
+            floats(&mut bytes, &[1.0, 2.0]);
+            bytes.extend([0; 3]);
+            bytes
+        };
+        SkeletonData::from_skel_bytes(&deform(4)).unwrap();
+        assert_parse_error(&deform(5), "deform slice 5..7 exceeds vertex length 6");
+    }
+
+    #[test]
+    fn binary_rejects_invalid_indices_and_enums() {
+        let mut body = header(&[]);
+        body.push(1);
+        bone(&mut body, "root", None, 5);
+        body.extend([0; 6]);
+        assert_parse_error(&body, "invalid inherit enum");
+
+        for (parent, blend, expected) in [
+            (1, 0, "slot.bone: index 1 out of bounds"),
+            (0, 4, "invalid blend mode enum"),
+        ] {
+            let mut bytes = header(&[]);
+            bytes.push(1);
+            bone(&mut bytes, "root", None, 0);
+            bytes.push(1);
+            slot(&mut bytes, "art", parent, blend);
+            bytes.extend([0; 5]);
+            assert_parse_error(&bytes, expected);
+        }
+    }
+
+    #[test]
+    fn binary_loader_validation_rejects_cyclic_bone_hierarchies() {
+        let rig = |second_parent| {
+            let mut bytes = header(&[]);
+            bytes.push(3);
+            bone(&mut bytes, "root", None, 0);
+            bone(&mut bytes, "first", Some(2), 0);
+            bone(&mut bytes, "second", Some(second_parent), 0);
+            bytes.extend([0; 6]); // Slots, constraints, both skin sections, events, animations.
+            bytes
+        };
+        SkeletonData::from_skel_bytes(&rig(0))
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert!(matches!(SkeletonData::from_skel_bytes(&rig(1)),
+            Err(Error::Validation { message }) if message.contains("cycle detected in bone parent hierarchy")));
+    }
+
+    #[test]
+    fn binary_rejects_zero_fps_and_nonfinite_physics_limits() {
+        for (fps, limit, expected) in [
+            (0, 1.0, "fps == 0"),
+            (60, f32::NAN, "invalid limit"),
+            (60, f32::INFINITY, "invalid limit"),
+        ] {
+            let mut bytes = header(&[]);
+            bytes.push(1);
+            bone(&mut bytes, "root", None, 0);
+            bytes.extend([0, 1]); // Slots, constraints.
+            wire_string(&mut bytes, "spring");
+            bytes.extend([3, 0, 64]); // Physics constraint, root, limit present.
+            floats(&mut bytes, &[limit]);
+            bytes.push(fps);
+            floats(&mut bytes, &[1.0, 0.0, 1.0, 0.0, 0.0]);
+            bytes.extend([0; 5]); // Global flags, both skin sections, events, animations.
+            assert!(matches!(SkeletonData::from_skel_bytes(&bytes),
+                Err(Error::Validation { message }) if message.contains(expected)));
+        }
+    }
+
+    #[test]
+    fn binary_bounds_linked_mesh_resolution_and_rejects_cycles() {
+        let rig = |cycle| {
+            let mut bytes = header(&["a", "b", "mesh"]);
+            bytes.push(1);
+            bone(&mut bytes, "root", None, 0);
+            bytes.push(1);
+            slot(&mut bytes, "art", 0, 0);
+            bytes.extend([0, 1, 0, 3]); // Constraints, one default skin slot, slot index, attachments.
+            bytes.extend([1, 131, 0, 0, 2]); // A links to B and inherits timelines.
+            bytes.extend([2, 131, 0, 0, if cycle { 1 } else { 3 }]);
+            mesh(&mut bytes, 3);
+            bytes.extend([0; 3]); // Named skins, events, animations.
+            bytes
+        };
+        let chain = rig(false);
+        SkeletonData::from_skel_bytes(&chain).unwrap();
+        assert_limit(
+            SkeletonData::from_skel_bytes_with_limits(
+                &chain,
+                1.0,
+                LoadLimits {
+                    max_linked_mesh_depth: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_linked_mesh_depth",
+        );
+        assert!(matches!(SkeletonData::from_skel_bytes(&rig(true)),
+            Err(Error::Validation { message }) if message.contains("cycle")));
+    }
+}

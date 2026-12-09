@@ -1,4 +1,7 @@
-use crate::{Atlas, SkeletonData, build_draw_list, build_draw_list_with_atlas};
+use crate::{
+    Atlas, DrawListOptions, SkeletonData, SkeletonRenderer, build_draw_list,
+    build_draw_list_with_atlas,
+};
 
 fn assert_approx(actual: f32, expected: f32) {
     let diff = (actual - expected).abs();
@@ -30,13 +33,13 @@ fn build_draw_list_region_attachment_quad() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
     assert_eq!(draw_list.vertices.len(), 4);
     assert_eq!(draw_list.indices.len(), 6);
-    assert_eq!(draw_list.draws[0].texture_path, "head.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "head.png");
     assert_eq!(draw_list.draws[0].blend, crate::BlendMode::Normal);
     assert!(!draw_list.draws[0].premultiplied_alpha);
 
@@ -79,11 +82,11 @@ fn build_draw_list_batches_draws_by_texture_path() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert_eq!(draw_list.draws[0].blend, crate::BlendMode::Normal);
     assert!(!draw_list.draws[0].premultiplied_alpha);
     assert_eq!(draw_list.indices.len(), 12);
@@ -92,7 +95,7 @@ fn build_draw_list_batches_draws_by_texture_path() {
 }
 
 #[test]
-fn build_draw_list_splits_draws_by_vertex_color() {
+fn build_draw_list_batches_color_by_default_and_splits_in_oracle_mode() {
     let data = SkeletonData::from_json_str(
         r#"
 {
@@ -115,16 +118,26 @@ fn build_draw_list_splits_draws_by_vertex_color() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
+    // Default v0.6 draw list batches different vertex colors into a single draw call.
     let draw_list = build_draw_list(&skeleton);
-    assert_eq!(draw_list.draws.len(), 2);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws.len(), 1);
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert_eq!(draw_list.draws[0].first_index, 0);
-    assert_eq!(draw_list.draws[0].index_count, 6);
-    assert_eq!(draw_list.draws[1].texture_path, "page.png");
-    assert_eq!(draw_list.draws[1].first_index, 6);
-    assert_eq!(draw_list.draws[1].index_count, 6);
+    assert_eq!(draw_list.draws[0].index_count, 12);
+
+    // Oracle-compatible mode splits draws when vertex color changes (matching spine-cpp RenderCommand).
+    let mut renderer = SkeletonRenderer::with_options(DrawListOptions::oracle_compatible());
+    let mut oracle_list = crate::DrawList::default();
+    renderer.append(&skeleton, None, &mut oracle_list);
+    assert_eq!(oracle_list.draws.len(), 2);
+    assert_eq!(oracle_list.draws[0].texture_path.as_ref(), "page.png");
+    assert_eq!(oracle_list.draws[0].first_index, 0);
+    assert_eq!(oracle_list.draws[0].index_count, 6);
+    assert_eq!(oracle_list.draws[1].texture_path.as_ref(), "page.png");
+    assert_eq!(oracle_list.draws[1].first_index, 6);
+    assert_eq!(oracle_list.draws[1].index_count, 6);
 }
 
 #[test]
@@ -149,7 +162,7 @@ fn build_draw_list_with_atlas_sets_uv_and_page_texture() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -163,7 +176,7 @@ head
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert!(!draw_list.draws[0].premultiplied_alpha);
 
     let uv0 = draw_list.vertices[0].uv;
@@ -197,7 +210,7 @@ fn build_draw_list_uses_flipped_atlas_region_v_coordinates() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let mut atlas = r#"
 page.png
@@ -242,7 +255,7 @@ fn build_draw_list_with_rotated_atlas_region_rotates_uvs() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -256,7 +269,7 @@ head
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert!(!draw_list.draws[0].premultiplied_alpha);
 
     let u = 16.0 / 64.0;
@@ -310,7 +323,7 @@ fn build_draw_list_mesh_attachment_outputs_vertices_and_indices() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.vertices.len(), 4);
@@ -348,7 +361,7 @@ fn build_draw_list_with_atlas_maps_mesh_uvs_to_region_rect() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -362,7 +375,7 @@ mesh0
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert!(!draw_list.draws[0].premultiplied_alpha);
     let uv0 = draw_list.vertices[0].uv;
     let uv2 = draw_list.vertices[2].uv;
@@ -394,7 +407,7 @@ fn build_draw_list_with_atlas_maps_region_uvs_for_rotated_region_90() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -459,7 +472,7 @@ fn build_draw_list_skips_attachments_on_inactive_bones() {
 
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     // `weapon` is skinRequired and no skin is set, so the bone is inactive and spine-cpp skips
     // rendering attachments in this slot.
@@ -508,7 +521,7 @@ fn build_draw_list_weighted_mesh_uses_multiple_bones() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.vertices.len(), 4);
@@ -558,14 +571,14 @@ fn build_draw_list_clipping_end_slot_ends_after_target_slot() {
 
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 2);
 
     // The clipping attachment ends after slot `a`, so slot `b` must not be clipped.
     let draw_b = draw_list.draws.last().unwrap();
-    assert_eq!(draw_b.texture_path, "b.png");
+    assert_eq!(draw_b.texture_path.as_ref(), "b.png");
     assert_eq!(draw_b.index_count, 6);
 
     // Slot `b` is a normal region quad (BR, BL, UL, UR) and should match the un-clipped setup pose.
@@ -619,14 +632,14 @@ fn build_draw_list_clipping_end_slot_ends_on_non_rendered_attachment_slot() {
 
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
 
     // Clipping ends after slot `a`, even though slot `a` is not renderable.
     let draw_b = draw_list.draws.last().unwrap();
-    assert_eq!(draw_b.texture_path, "b.png");
+    assert_eq!(draw_b.texture_path.as_ref(), "b.png");
     assert_eq!(draw_b.index_count, 6);
 
     assert!(draw_list.vertices.len() >= 4);
@@ -679,7 +692,7 @@ fn build_draw_list_clipping_slot_inactive_does_not_start_clipping() {
 
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     // Simulate skinRequired exclusion: clip slot's bone is inactive.
     let clip_bone_index = 1usize;
@@ -688,7 +701,7 @@ fn build_draw_list_clipping_slot_inactive_does_not_start_clipping() {
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
     let draw_b = draw_list.draws.last().unwrap();
-    assert_eq!(draw_b.texture_path, "b.png");
+    assert_eq!(draw_b.texture_path.as_ref(), "b.png");
     assert_eq!(draw_b.index_count, 6);
 
     // Slot `b` should not be clipped.
@@ -745,7 +758,7 @@ fn build_draw_list_clipping_end_slot_bone_inactive_still_ends_clipping() {
 
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     // `skinRequired` is inactive (no skin set), but it is the clip end slot. Clipping must still
     // end there so subsequent slots are not clipped.
@@ -756,7 +769,7 @@ fn build_draw_list_clipping_end_slot_bone_inactive_still_ends_clipping() {
     assert_eq!(draw_list.draws.len(), 1);
 
     let draw_b = draw_list.draws.last().unwrap();
-    assert_eq!(draw_b.texture_path, "b.png");
+    assert_eq!(draw_b.texture_path.as_ref(), "b.png");
     assert_eq!(draw_b.index_count, 6);
 
     assert_eq!(draw_list.vertices.len(), 4);
@@ -795,13 +808,13 @@ fn build_draw_list_splits_draws_by_blend_mode() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 2);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert_eq!(draw_list.draws[0].blend, crate::BlendMode::Additive);
-    assert_eq!(draw_list.draws[1].texture_path, "page.png");
+    assert_eq!(draw_list.draws[1].texture_path.as_ref(), "page.png");
     assert_eq!(draw_list.draws[1].blend, crate::BlendMode::Multiply);
 }
 
@@ -829,7 +842,7 @@ fn build_draw_list_with_atlas_marks_pma_and_premultiplies_vertex_color() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -880,7 +893,7 @@ fn build_draw_list_multiplies_skeleton_slot_and_attachment_tints() {
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
     skeleton.color = [0.5, 1.0, 1.0, 0.5];
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.vertices.len(), 4);
@@ -946,7 +959,7 @@ head
     let mut skeleton = crate::Skeleton::new(data.clone());
     skeleton.setup_pose();
     skeleton.color = [1.0, 1.0, 1.0, 0.5];
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas_pma);
     assert_eq!(draw_list.vertices.len(), 4);
     for v in &draw_list.vertices {
@@ -960,7 +973,7 @@ head
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
     skeleton.color = [1.0, 1.0, 1.0, 0.5];
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas_non_pma);
     assert_eq!(draw_list.vertices.len(), 4);
     for v in &draw_list.vertices {
@@ -993,7 +1006,7 @@ fn build_draw_list_with_atlas_applies_region_trim_offset_and_orig() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -1050,7 +1063,7 @@ fn build_draw_list_with_atlas_applies_rotated_region_trim_using_packed_swap() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -1113,7 +1126,7 @@ fn build_draw_list_with_atlas_maps_mesh_uvs_with_trim_and_rotate_90() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -1128,7 +1141,7 @@ mesh0
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
 
     // Expected values from upstream `MeshAttachment::computeUVs()` (spine-cpp) for degrees=90.
     let uv0 = draw_list.vertices[0].uv; // region_uv (0,0)
@@ -1167,7 +1180,7 @@ fn build_draw_list_with_atlas_maps_mesh_uvs_with_trim_and_rotate_180() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -1182,7 +1195,7 @@ mesh0
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
 
     // Expected values from upstream `MeshAttachment::computeUVs()` (spine-cpp) for degrees=180.
     let uv0 = draw_list.vertices[0].uv; // region_uv (0,0)
@@ -1221,7 +1234,7 @@ fn build_draw_list_with_atlas_maps_mesh_uvs_with_trim_and_rotate_270() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let atlas = r#"
 page.png
@@ -1236,7 +1249,7 @@ mesh0
     .unwrap();
 
     let draw_list = build_draw_list_with_atlas(&skeleton, &atlas);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
 
     // Expected values from upstream `MeshAttachment::computeUVs()` (spine-cpp) for degrees=270.
     let uv0 = draw_list.vertices[0].uv; // region_uv (0,0)
@@ -1280,11 +1293,11 @@ fn build_draw_list_clipping_attachment_clips_region_geometry() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert_eq!(draw_list.draws[0].blend, crate::BlendMode::Normal);
     assert!(!draw_list.draws[0].premultiplied_alpha);
     assert_eq!(draw_list.draws[0].first_index, 0);
@@ -1350,11 +1363,11 @@ fn build_draw_list_inverse_clipping_attachment_keeps_outer_region_geometry() {
     .unwrap();
     let mut skeleton = crate::Skeleton::new(data);
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
-    assert_eq!(draw_list.draws[0].texture_path, "page.png");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "page.png");
     assert!(draw_list.vertices.len() > 4);
 
     let eps = 1.0e-4;

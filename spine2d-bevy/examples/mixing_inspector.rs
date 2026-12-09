@@ -1,39 +1,31 @@
-use bevy::{
-    asset::AssetPlugin,
-    camera::{OrthographicProjection, Projection},
-    prelude::*,
-    window::WindowPlugin,
-};
-use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
-use serde::Deserialize;
+//! Inspect two animation entries, crossfade settings, and live track state in egui.
+//!
+//! Run with `cargo run --locked -p spine2d-bevy --example mixing_inspector`.
+//! Use the sliders and checkboxes to tune mixing, then blend to A or B, queue A,
+//! or fade to the setup pose. The panel shows the current entry and its mix progress.
+//! Uses spineboy from the imported manifest, `SPINE2D_UPSTREAM_EXAMPLES_DIR`, or
+//! `repo-ref/spine-runtimes/examples`. The bundled demo works without an upstream checkout.
+
+#[path = "support/app.rs"]
+mod app;
+#[path = "support/assets.rs"]
+mod assets;
+#[path = "support/mixer.rs"]
+mod mixer;
+
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use spine2d::MixInterpolation;
 use spine2d_bevy::{
-    Spine, Spine2dPlugin, SpineAnimationCommand, SpineAnimationStateConfig, SpineRuntimeState,
-    SpineTrackEntrySettings,
+    Spine, SpineAnimation, SpineAnimationCommand, SpineAnimationStateConfig, SpineRuntimeState,
+    SpineSkeletonAsset, SpineSystemSet, SpineTrackEntrySettings,
 };
-use std::{fs, path::Path};
-
-const ASSET_ROOT: &str = "..";
-const MANIFEST_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../assets/spine-runtimes/web_manifest.json"
-);
-const MANIFEST_BASE: &str = "assets/spine-runtimes";
-const PREFERRED_EXAMPLE: &str = "spineboy";
-const DEMO_SKELETON: &str = "spine2d-web/assets/demo.json";
-const DEMO_ATLAS: &str = "spine2d-web/assets/demo.atlas";
-const FIT_MARGIN: f32 = 1.2;
-const MIN_CAMERA_SCALE: f32 = 0.1;
-
-#[derive(Component)]
-struct MixingSpine;
-
-#[derive(Component)]
-struct MixingCamera;
 
 #[derive(Resource)]
 struct MixingAssets {
     first: String,
     second: String,
+    second_start: f32,
 }
 
 #[derive(Resource)]
@@ -44,6 +36,8 @@ struct MixingControls {
     queued_mix: f32,
     empty_mix: f32,
     alpha: f32,
+    override_pair: bool,
+    override_entry: bool,
     additive: bool,
     smooth_mix: bool,
     reverse: bool,
@@ -58,329 +52,313 @@ impl Default for MixingControls {
             queued_mix: 0.25,
             empty_mix: 0.3,
             alpha: 1.0,
+            override_pair: true,
+            override_entry: false,
             additive: false,
-            smooth_mix: false,
+            smooth_mix: true,
             reverse: false,
         }
     }
 }
 
-#[derive(Deserialize)]
-struct WebManifest {
-    base: Option<String>,
-    examples: Vec<WebManifestEntry>,
-}
+impl MixingControls {
+    fn config(&self, assets: &MixingAssets) -> SpineAnimationStateConfig {
+        let config = SpineAnimationStateConfig::new().with_default_mix(self.default_mix);
+        if self.override_pair {
+            config
+                .with_mix(&assets.first, &assets.second, self.pair_mix)
+                .with_mix(&assets.second, &assets.first, self.pair_mix)
+        } else {
+            config
+        }
+    }
 
-#[derive(Deserialize)]
-struct WebManifestEntry {
-    name: String,
-    skeleton: String,
-    atlas: String,
+    fn entry(&self, mix_duration: Option<f32>) -> SpineTrackEntrySettings {
+        let interpolation = if self.smooth_mix {
+            MixInterpolation::Smooth
+        } else {
+            MixInterpolation::Linear
+        };
+        let settings = SpineTrackEntrySettings::new()
+            .with_mix_interpolation(interpolation)
+            .with_alpha(self.alpha)
+            .with_additive(self.additive)
+            .with_reverse(self.reverse);
+        if let Some(duration) = mix_duration {
+            settings.with_mix_duration(duration)
+        } else {
+            settings
+        }
+    }
 }
 
 fn main() {
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: ASSET_ROOT.to_owned(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "spine2d-bevy mixing inspector".into(),
-                        resolution: (1000, 700).into(),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
-        .add_plugins(Spine2dPlugin)
-        .add_plugins(EguiPlugin::default())
+    mixer::launch("Spine · Mixing inspector")
         .init_resource::<MixingControls>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, fit_camera_to_spine)
+        .init_resource::<MixingIntents>()
+        .add_systems(
+            Update,
+            (configure_mixes, consume_intents)
+                .chain()
+                .in_set(SpineSystemSet::Config),
+        )
         .add_systems(EguiPrimaryContextPass, inspector_panel)
         .run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>, controls: Res<MixingControls>) {
-    commands.spawn((
-        Camera2d,
-        Projection::Orthographic(OrthographicProjection {
-            scale: 1.0,
-            ..OrthographicProjection::default_2d()
-        }),
-        MixingCamera,
-    ));
+fn configure_mixes(
+    spine: Single<(Entity, &Spine), Without<SpineAnimationStateConfig>>,
+    skeletons: Res<Assets<SpineSkeletonAsset>>,
+    controls: Res<MixingControls>,
+    mut commands: Commands,
+) {
+    let (entity, spine) = *spine;
+    let Some(asset) = skeletons.get(spine.skeleton_handle()) else {
+        return;
+    };
+    let names = asset.info();
+    let Some(first) = names
+        .animations
+        .iter()
+        .copied()
+        .find(|name| *name == "walk")
+        .or_else(|| names.animations.first().copied())
+    else {
+        return;
+    };
+    let second = names
+        .animations
+        .iter()
+        .copied()
+        .find(|name| *name == "run" && *name != first)
+        .or_else(|| names.animations.iter().copied().find(|name| *name != first))
+        .unwrap_or(first);
+    // The bundled demo has one animation. Start B halfway through it to show a pose crossfade.
+    let second_start = if first == second {
+        asset
+            .data()
+            .find_animation(second)
+            .map_or(0.0, |clip| clip.duration() * 0.5)
+    } else {
+        0.0
+    };
+    let assets = MixingAssets {
+        first: first.to_owned(),
+        second: second.to_owned(),
+        second_start,
+    };
+    commands
+        .entity(entity)
+        .insert((SpineAnimation::new(first), controls.config(&assets)));
+    commands.insert_resource(assets);
+}
 
-    let assets = load_mixing_assets();
-    commands.insert_resource(MixingAssets {
-        first: assets.first_animation.clone(),
-        second: assets.second_animation.clone(),
-    });
-    commands.spawn((
-        Spine::new(
-            asset_server.load(assets.skeleton),
-            asset_server.load(assets.atlas),
-        )
-        .with_animation_name(assets.first_animation.clone(), true),
-        SpineAnimationStateConfig::new()
-            .with_default_mix(controls.default_mix)
-            .with_mix(
-                assets.first_animation.clone(),
-                assets.second_animation.clone(),
-                controls.pair_mix,
-            )
-            .with_mix(
-                assets.second_animation.clone(),
-                assets.first_animation.clone(),
-                controls.pair_mix,
-            ),
-        Transform::default(),
-        MixingSpine,
-    ));
+#[derive(Resource, Default)]
+struct MixingIntents {
+    config: Option<(Entity, SpineAnimationStateConfig)>,
+    commands: Vec<(u64, MixingAction, SpineAnimationCommand)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MixingAction {
+    BlendA,
+    BlendB,
+    QueueA,
+    Fade,
+}
+
+impl MixingIntents {
+    fn enqueue(&mut self, frame: u64, action: MixingAction, command: SpineAnimationCommand) {
+        // egui can repeat a layout pass within a frame. Keep at most one intent per
+        // clicked action for that frame, while retaining clicks from successive frames.
+        if !self
+            .commands
+            .iter()
+            .any(|(previous_frame, previous_action, _)| {
+                *previous_frame == frame && *previous_action == action
+            })
+        {
+            self.commands.push((frame, action, command));
+        }
+    }
+}
+
+fn consume_intents(
+    mut intents: ResMut<MixingIntents>,
+    mut configs: Query<&mut SpineAnimationStateConfig, With<Spine>>,
+    mut commands: MessageWriter<SpineAnimationCommand>,
+) {
+    if let Some((entity, config)) = intents.config.take()
+        && let Ok(mut current) = configs.get_mut(entity)
+    {
+        current.set_if_neq(config);
+    }
+    commands.write_batch(intents.commands.drain(..).map(|(_, _, command)| command));
 }
 
 fn inspector_panel(
     mut contexts: EguiContexts,
-    assets: Res<MixingAssets>,
+    assets: Option<Res<MixingAssets>>,
     mut controls: ResMut<MixingControls>,
-    mut animation_commands: MessageWriter<SpineAnimationCommand>,
-    mut query: Query<
-        (
-            Entity,
-            &mut SpineAnimationStateConfig,
-            Option<&SpineRuntimeState>,
-        ),
-        With<MixingSpine>,
-    >,
+    mut intents: ResMut<MixingIntents>,
+    spine: Single<(Entity, Option<&SpineRuntimeState>), With<Spine>>,
 ) {
     let Ok(context) = contexts.ctx_mut() else {
         return;
     };
-    let Ok((entity, mut config, runtime_state)) = query.single_mut() else {
-        return;
-    };
-
-    egui::Window::new("Mixing Inspector")
-        .default_width(340.0)
+    let frame = context.cumulative_frame_nr();
+    let (entity, runtime) = *spine;
+    egui::Window::new("Mixing inspector")
+        .default_pos(egui::pos2(14.0, 14.0))
+        .default_width(305.0)
+        .resizable(false)
         .show(context, |ui| {
-            ui.label(format!("animation A: {}", assets.first));
-            ui.label(format!("animation B: {}", assets.second));
-            ui.separator();
-
-            let mut config_changed = false;
-            config_changed |= ui
-                .add(egui::Slider::new(&mut controls.default_mix, 0.0..=1.0).text("default mix"))
-                .changed();
-            config_changed |= ui
-                .add(egui::Slider::new(&mut controls.pair_mix, 0.0..=1.0).text("pair mix"))
-                .changed();
-            if config_changed {
-                *config = SpineAnimationStateConfig::new()
-                    .with_default_mix(controls.default_mix)
-                    .with_mix(
-                        assets.first.clone(),
-                        assets.second.clone(),
-                        controls.pair_mix,
-                    )
-                    .with_mix(
-                        assets.second.clone(),
-                        assets.first.clone(),
-                        controls.pair_mix,
-                    );
+            let Some(assets) = assets.as_deref() else {
+                ui.label("Loading skeleton animations…");
+                return;
+            };
+            ui.label(format!("A   {}", assets.first));
+            if assets.second_start > 0.0 {
+                ui.label(format!(
+                    "B   {} from {:.2} s",
+                    assets.second, assets.second_start
+                ));
+            } else {
+                ui.label(format!("B   {}", assets.second));
             }
-
             ui.separator();
-            ui.add(egui::Slider::new(&mut controls.entry_mix, 0.0..=1.0).text("entry mix"));
-            ui.add(egui::Slider::new(&mut controls.queued_mix, 0.0..=1.0).text("queued mix"));
-            ui.add(egui::Slider::new(&mut controls.empty_mix, 0.0..=1.0).text("empty mix"));
-            ui.add(egui::Slider::new(&mut controls.alpha, 0.0..=1.0).text("alpha"));
-            ui.checkbox(&mut controls.additive, "additive");
-            ui.checkbox(&mut controls.smooth_mix, "smooth mix");
-            ui.checkbox(&mut controls.reverse, "reverse");
-
+            let mut config_changed = ui
+                .add(seconds(&mut controls.default_mix, "Default mix"))
+                .changed();
+            ui.horizontal(|ui| {
+                config_changed |= ui.checkbox(&mut controls.override_pair, "").changed();
+                let enabled = controls.override_pair;
+                config_changed |= ui
+                    .add_enabled(enabled, seconds(&mut controls.pair_mix, "Pair override"))
+                    .changed();
+            });
+            if config_changed {
+                intents.config = Some((entity, controls.config(assets)));
+            }
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut controls.override_entry, "");
+                let enabled = controls.override_entry;
+                ui.add_enabled(enabled, seconds(&mut controls.entry_mix, "Entry override"));
+            });
+            ui.add(seconds(&mut controls.queued_mix, "Queued mix"));
+            ui.add(seconds(&mut controls.empty_mix, "Fade duration"));
+            ui.add(egui::Slider::new(&mut controls.alpha, 0.0..=1.0).text("Entry alpha"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut controls.smooth_mix, "Smooth mix");
+                ui.checkbox(&mut controls.additive, "Additive");
+                ui.checkbox(&mut controls.reverse, "Reverse");
+            });
+            ui.separator();
+            let entry_mix = controls.override_entry.then_some(controls.entry_mix);
             ui.horizontal(|ui| {
                 if ui.button("Blend to A").clicked() {
-                    write_set(&mut animation_commands, entity, &assets.first, &controls);
+                    intents.enqueue(
+                        frame,
+                        MixingAction::BlendA,
+                        SpineAnimationCommand::set_animation(entity, 0, &assets.first, true)
+                            .with_entry_settings(controls.entry(entry_mix)),
+                    );
                 }
                 if ui.button("Blend to B").clicked() {
-                    write_set(&mut animation_commands, entity, &assets.second, &controls);
+                    intents.enqueue(
+                        frame,
+                        MixingAction::BlendB,
+                        SpineAnimationCommand::set_animation(entity, 0, &assets.second, true)
+                            .with_entry_settings(
+                                controls
+                                    .entry(entry_mix)
+                                    .with_animation_start(assets.second_start),
+                            ),
+                    );
                 }
             });
             ui.horizontal(|ui| {
                 if ui.button("Queue A").clicked() {
-                    animation_commands.write(
-                        SpineAnimationCommand::add_animation(
-                            entity,
-                            0,
-                            assets.first.clone(),
-                            false,
-                            0.0,
-                        )
-                        .with_entry_settings(entry_settings(&controls, controls.queued_mix)),
+                    intents.enqueue(
+                        frame,
+                        MixingAction::QueueA,
+                        SpineAnimationCommand::add_animation(entity, 0, &assets.first, false, 0.0)
+                            .with_entry_settings(
+                                controls.entry(Some(controls.queued_mix)).with_delay(0.0),
+                            ),
                     );
                 }
                 if ui.button("Fade to setup").clicked() {
-                    animation_commands.write(SpineAnimationCommand::set_empty_animation(
-                        entity,
-                        0,
-                        controls.empty_mix,
-                    ));
+                    intents.enqueue(
+                        frame,
+                        MixingAction::Fade,
+                        SpineAnimationCommand::set_empty_animation(entity, 0, controls.empty_mix),
+                    );
                 }
             });
-
             ui.separator();
-            if let Some(state) = runtime_state {
-                let current = state
-                    .get_tracks()
-                    .first()
-                    .map(|track| track.get_animation_name())
-                    .unwrap_or("<none>");
-                ui.label(format!("current: {current}"));
-                ui.label(format!("tracks: {}", state.get_tracks().len()));
-                if let Some(track) = state.get_tracks().first() {
-                    ui.label(format!(
-                        "track time: {:.2}, mix: {:.2}/{:.2}, alpha: {:.2}",
-                        track.get_track_time(),
-                        track.get_mix_time(),
-                        track.get_mix_duration(),
-                        track.get_alpha()
-                    ));
-                }
-            }
+            mixer::playback_readout(ui, runtime);
         });
 }
 
-fn write_set(
-    animation_commands: &mut MessageWriter<SpineAnimationCommand>,
-    entity: Entity,
-    animation: &str,
-    controls: &MixingControls,
-) {
-    animation_commands.write(
-        SpineAnimationCommand::set_animation(entity, 0, animation.to_owned(), true)
-            .with_entry_settings(entry_settings(controls, controls.entry_mix)),
-    );
+fn seconds<'a>(value: &'a mut f32, label: &str) -> egui::Slider<'a> {
+    egui::Slider::new(value, 0.0..=1.0).suffix(" s").text(label)
 }
 
-fn entry_settings(controls: &MixingControls, mix_duration: f32) -> SpineTrackEntrySettings {
-    let settings = SpineTrackEntrySettings::new()
-        .with_mix_duration(mix_duration)
-        .with_alpha(controls.alpha)
-        .with_additive(controls.additive)
-        .with_reverse(controls.reverse);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::message::Messages;
 
-    if controls.smooth_mix {
-        settings.with_mix_interpolation(spine2d::MixInterpolation::Smooth)
-    } else {
-        settings
-    }
-}
-
-fn fit_camera_to_spine(
-    mut camera_query: Query<(&mut Transform, &mut Projection), With<MixingCamera>>,
-    spine_query: Query<&SpineRuntimeState, With<MixingSpine>>,
-    window_query: Query<&Window>,
-) {
-    let Ok((mut camera_transform, mut projection)) = camera_query.single_mut() else {
-        return;
-    };
-    let Ok(state) = spine_query.single() else {
-        return;
-    };
-    let Ok(window) = window_query.single() else {
-        return;
-    };
-
-    let size = state.get_bounds().size();
-    if size.x <= 0.0 || size.y <= 0.0 {
-        return;
-    }
-
-    camera_transform.translation.x = state.get_bounds().center().x;
-    camera_transform.translation.y = state.get_bounds().center().y;
-    let viewport = Vec2::new(window.width().max(1.0), window.height().max(1.0));
-    let fit_scale = (size.x / viewport.x)
-        .max(size.y / viewport.y)
-        .max(MIN_CAMERA_SCALE)
-        * FIT_MARGIN;
-    if let Projection::Orthographic(orthographic) = &mut *projection {
-        orthographic.scale = fit_scale;
-    }
-}
-
-struct MixingAssetSet {
-    skeleton: String,
-    atlas: String,
-    first_animation: String,
-    second_animation: String,
-}
-
-fn load_mixing_assets() -> MixingAssetSet {
-    manifest_mixing_assets().unwrap_or_else(|err| {
-        info!("Using bundled demo assets for mixing inspector: {err}");
-        MixingAssetSet {
-            skeleton: DEMO_SKELETON.to_owned(),
-            atlas: DEMO_ATLAS.to_owned(),
-            first_animation: "spin".to_owned(),
-            second_animation: "spin".to_owned(),
+    #[test]
+    fn intents_deduplicate_layout_passes_and_are_consumed_once() {
+        let mut app = App::new();
+        app.init_resource::<MixingIntents>()
+            .add_message::<SpineAnimationCommand>()
+            .add_systems(Update, consume_intents);
+        let entity = app
+            .world_mut()
+            .spawn((Spine::default(), SpineAnimationStateConfig::default()))
+            .id();
+        let mut intents = app.world_mut().resource_mut::<MixingIntents>();
+        intents.config = Some((
+            entity,
+            SpineAnimationStateConfig::new().with_default_mix(0.5),
+        ));
+        for frame in [10, 10, 11] {
+            intents.enqueue(
+                frame,
+                MixingAction::QueueA,
+                SpineAnimationCommand::add_animation(entity, 0, "walk", false, 0.0),
+            );
         }
-    })
-}
-
-fn manifest_mixing_assets() -> Result<MixingAssetSet, String> {
-    let text =
-        fs::read_to_string(MANIFEST_PATH).map_err(|err| format!("read {MANIFEST_PATH}: {err}"))?;
-    let manifest = serde_json::from_str::<WebManifest>(&text)
-        .map_err(|err| format!("parse {MANIFEST_PATH}: {err}"))?;
-    let base = manifest.base.unwrap_or_else(|| MANIFEST_BASE.to_owned());
-    let entry = manifest
-        .examples
-        .iter()
-        .find(|entry| entry.name == PREFERRED_EXAMPLE)
-        .or_else(|| manifest.examples.first())
-        .ok_or_else(|| "manifest has no examples".to_owned())?;
-    let skeleton_path = Path::new(&base).join(&entry.skeleton);
-    let text = fs::read_to_string(&skeleton_path)
-        .map_err(|err| format!("read {}: {err}", skeleton_path.display()))?;
-    let skeleton_json = serde_json::from_str::<serde_json::Value>(&text)
-        .map_err(|err| format!("parse {}: {err}", skeleton_path.display()))?;
-    let animations = skeleton_json
-        .get("animations")
-        .and_then(|value| value.as_object())
-        .ok_or_else(|| format!("{} has no animations object", skeleton_path.display()))?;
-    let (first, second) = preferred_animation_pair(animations)
-        .ok_or_else(|| format!("{} has fewer than two animations", skeleton_path.display()))?;
-
-    Ok(MixingAssetSet {
-        skeleton: format!("{base}/{}", entry.skeleton),
-        atlas: format!("{base}/{}", entry.atlas),
-        first_animation: first.to_owned(),
-        second_animation: second.to_owned(),
-    })
-}
-
-fn preferred_animation_pair(
-    animations: &serde_json::Map<String, serde_json::Value>,
-) -> Option<(&str, &str)> {
-    [
-        ("walk", "run"),
-        ("idle", "walk"),
-        ("idle", "run"),
-        ("jump", "run"),
-        ("run", "walk"),
-        ("run", "shoot"),
-        ("run", "portal"),
-        ("drive", "shoot"),
-        ("walk", "hello"),
-    ]
-    .into_iter()
-    .find(|(first, second)| animations.contains_key(*first) && animations.contains_key(*second))
-    .or_else(|| {
-        let mut names = animations.keys().map(String::as_str).collect::<Vec<_>>();
-        names.sort_unstable();
-        (names.len() >= 2).then(|| (names[0], names[1]))
-    })
+        intents.enqueue(
+            11,
+            MixingAction::Fade,
+            SpineAnimationCommand::set_empty_animation(entity, 0, 0.2),
+        );
+        app.update();
+        let commands = app
+            .world_mut()
+            .resource_mut::<Messages<SpineAnimationCommand>>()
+            .drain()
+            .collect::<Vec<_>>();
+        assert_eq!(commands.len(), 3);
+        assert_eq!(
+            app.world()
+                .get::<SpineAnimationStateConfig>(entity)
+                .unwrap()
+                .default_mix(),
+            0.5
+        );
+        app.update();
+        assert!(
+            app.world_mut()
+                .resource_mut::<Messages<SpineAnimationCommand>>()
+                .drain()
+                .next()
+                .is_none()
+        );
+        assert!(app.world().resource::<MixingIntents>().config.is_none());
+    }
 }

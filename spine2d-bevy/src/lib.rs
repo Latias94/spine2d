@@ -1,69 +1,151 @@
+//! Spine animation and 2D rendering for Bevy 0.20.
+//!
+//! [`Spine2dPlugin`] loads `.spine.json` and `.skel` skeletons and `.atlas` texture atlases.
+//! Enable [`Spine2dPlugin::register_plain_json_extension`] for exports named `.json`.
+//! The plugin's [`Spine2dPlugin::load_limits`] applies [`LoadLimits`] to file reads and parsing.
+//!
+//! Each [`Spine`] entity gets a native `Send + Sync` [`SpineRuntime`] once its assets and atlas
+//! page images are ready. Runtimes share immutable skeleton data and advance their own poses,
+//! animation tracks, and physics in parallel through Bevy ECS.
+//!
+//! # Quickstart
+//!
+//! Place the exported skeleton, atlas, and page images under your app's `assets` directory.
+//!
+//! ```no_run
+//! use bevy::prelude::*;
+//! use spine2d_bevy::{Spine, Spine2dPlugin};
+//!
+//! fn main() {
+//!     App::new()
+//!         .add_plugins((DefaultPlugins, Spine2dPlugin::default()))
+//!         .add_systems(Startup, setup)
+//!         .run();
+//! }
+//!
+//! fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+//!     commands.spawn(Camera2d);
+//!     commands.spawn(
+//!         Spine::new(assets.load("hero.spine.json"), assets.load("hero.atlas"))
+//!             .with_animation_name("idle", true),
+//!     );
+//! }
+//! ```
+//!
+//! # Schedule and control
+//!
+//! In Bevy's `Update` schedule, [`SpineSystemSet`] runs `Cleanup`, `Spawn`, `Config`, `Commands`,
+//! `Update`, and `Render` in sequence. Put control writers in `Config` and read the frame's bounds,
+//! lifecycle messages ([`SpineLifecycleEvent`]), or animation messages ([`SpineAnimationEvent`])
+//! after `Render`.
+//!
+//! Use [`SpineAnimation`], [`SpineSkin`], [`SpineAnimationStateConfig`], and
+//! [`SpineSkeletonControl`] for declarative settings. Send [`SpineAnimationCommand`] or
+//! [`SpineSkeletonCommand`] for one-shot operations such as queuing a track or resetting a pose.
+//! Commands can wait for assets to load. Each step applies component configuration, then queued
+//! skeleton commands, then queued animation commands.
+//!
+//! [`SpinePhysicsMovement`] couples changes in the host transform to Spine physics constraints
+//! when the solver uses [`spine2d::Physics::Update`]. [`SpineMaterial`] uses Spine's encoded-sRGB
+//! two-color tint and the atlas page's sampling and premultiplied alpha settings.
+//!
+//! # Inspecting a skeleton asset
+//!
+//! Asset metadata is available as soon as the skeleton is parsed, independent of its atlas.
+//!
+//! ```
+//! use spine2d::SkeletonData;
+//! use spine2d_bevy::SpineSkeletonAsset;
+//!
+//! let data = SkeletonData::from_json_str(r#"{
+//!     "skeleton": {"spine": "4.3.00"},
+//!     "bones": [{"name": "root"}],
+//!     "animations": {
+//!         "walk": {"bones": {"root": {"translate": [{}, {"time": 1, "x": 10}]}}},
+//!         "idle": {}
+//!     }
+//! }"#)?;
+//! let asset = SpineSkeletonAsset::new(data);
+//! assert_eq!(asset.info().animations, ["idle", "walk"]);
+//! assert!(asset.has_animation("walk"));
+//! # Ok::<(), spine2d::Error>(())
+//! ```
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
 mod asset_loader;
 mod components;
 mod materials;
-mod spine_world;
+mod runtime;
 mod systems;
 
-use bevy::asset::AssetEventSystems;
+use bevy::asset::AssetId;
 use bevy::prelude::*;
+use spine2d::LoadLimits;
 
 pub use asset_loader::*;
 pub use components::*;
-pub(crate) use spine_world::*;
+pub use materials::{DARK_COLOR_ATTRIBUTE, SpineMaterial, SpineMaterialKey, SpineSamplerKey};
+pub use runtime::SpineRuntime;
 
-pub struct Spine2dPlugin;
+/// Asset identities and revisions that define the lifetime of a [`SpineRuntime`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpineAssetGeneration {
+    /// Handle identity of the skeleton asset.
+    pub skeleton_asset_id: AssetId<SpineSkeletonAsset>,
+    /// Revision of the skeleton data resolved from that handle.
+    pub skeleton_generation: u64,
+    /// Handle identity of the atlas asset.
+    pub atlas_asset_id: AssetId<SpineAtlasAsset>,
+    /// Revision of the resolved atlas, including any deferred page dimensions.
+    pub atlas_generation: u64,
+}
+
+/// Registers Spine asset loaders, runtime systems and the single 2D material.
+#[derive(Clone, Debug, Default)]
+pub struct Spine2dPlugin {
+    /// Also recognize `.json` as Spine JSON. Disabled by default to avoid collisions with
+    /// unrelated JSON loaders. `.spine.json` is always registered.
+    pub register_plain_json_extension: bool,
+    /// Input and parsing budgets shared by the skeleton and atlas loaders.
+    pub load_limits: LoadLimits,
+}
 
 impl Plugin for Spine2dPlugin {
     fn build(&self, app: &mut App) {
         app.init_asset::<SpineSkeletonAsset>()
             .init_asset::<SpineAtlasAsset>()
-            .init_asset_loader::<asset_loader::JsonSkeletonLoader>()
-            .init_asset_loader::<asset_loader::BinarySkeletonLoader>()
-            .init_asset_loader::<asset_loader::AtlasLoader>();
-        app.add_message::<SpineLifecycleEvent>();
-        app.add_message::<SpineAnimationEvent>();
-        app.add_message::<SpineAnimationCommand>();
-        app.add_message::<SpineSkeletonCommand>();
-
-        app.insert_non_send(SpineWorld::new());
-
-        app.configure_sets(
-            Update,
-            (
-                SpineSystemSet::Cleanup,
-                SpineSystemSet::Spawn,
-                SpineSystemSet::Config,
-                SpineSystemSet::Commands,
-                SpineSystemSet::Update,
-                SpineSystemSet::Render,
-            )
-                .chain(),
-        );
-        app.add_systems(
-            Update,
-            (
-                systems::cleanup_spine_instances.in_set(SpineSystemSet::Cleanup),
-                systems::spawn_spine_instances.in_set(SpineSystemSet::Spawn),
-                (
-                    systems::apply_spine_animation_state_config,
-                    systems::apply_spine_skeleton_control,
-                )
-                    .in_set(SpineSystemSet::Config),
-                (
-                    systems::apply_spine_skeleton_commands,
-                    systems::apply_spine_animation_commands,
-                )
-                    .chain()
-                    .in_set(SpineSystemSet::Commands),
-                systems::update_spine_animations.in_set(SpineSystemSet::Update),
-                systems::render_spines.in_set(SpineSystemSet::Render),
-            ),
-        );
-        app.add_systems(
-            PostUpdate,
-            systems::reload_modified_spine_assets.after(AssetEventSystems),
-        );
-
-        app.add_plugins(materials::SpineMaterialPlugin);
+            .register_asset_loader(JsonSkeletonLoader {
+                limits: self.load_limits,
+                register_plain_json_extension: self.register_plain_json_extension,
+            })
+            .register_asset_loader(BinarySkeletonLoader {
+                limits: self.load_limits,
+            })
+            .register_asset_loader(AtlasLoader {
+                limits: self.load_limits,
+            });
+        // The same runtime and mesh-generation systems can also run in a headless ECS app.
+        if !app.world().contains_resource::<Assets<Mesh>>() {
+            app.init_asset::<Mesh>();
+        }
+        if !app.world().contains_resource::<Assets<Image>>() {
+            app.init_asset::<Image>();
+        }
+        app.add_message::<SpineLifecycleEvent>()
+            .add_message::<SpineAnimationEvent>()
+            .add_message::<SpineAnimationCommand>()
+            .add_message::<SpineSkeletonCommand>()
+            .add_plugins(materials::SpineMaterialPlugin);
+        systems::install(app);
     }
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SpineRuntime>();
+    assert_send_sync::<SpineAtlasAsset>();
+    assert_send_sync::<SpineSkeletonAsset>();
+    assert_send_sync::<SpineMaterial>();
+};

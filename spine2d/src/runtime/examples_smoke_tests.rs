@@ -1,5 +1,5 @@
-use crate::runtime::{AnimationState, AnimationStateData, MixBlend};
-use crate::{Skeleton, SkeletonData, apply_animation, build_draw_list};
+use crate::runtime::{AnimationState, AnimationStateData};
+use crate::{MixFrom, Skeleton, SkeletonData, build_draw_list};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -63,25 +64,29 @@ fn smoke_example(relative: &str) {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
     assert_skeleton_finite(&skeleton);
 
     if let Some(anim) = data.animations.first() {
-        apply_animation(
-            anim,
+        anim.apply(
             &mut skeleton,
+            0.0,
             anim.duration * 0.5,
             true,
+            None,
             1.0,
-            MixBlend::Replace,
+            MixFrom::Current,
+            false,
+            false,
+            false,
         );
-        skeleton.update_world_transform_with_physics(crate::Physics::None);
+        skeleton.update_world_transform(crate::Physics::None);
         assert_skeleton_finite(&skeleton);
     }
 
-    // Broad coverage for the MixBlend::Add path: try a 2-track overlay when the asset has at least
-    // two animations. This is a smoke check (no oracle parity), but it exercises a large number of
-    // timeline types in the Add blending path.
+    // Broad coverage for the additive blending path: try a 2-track overlay when the asset has at
+    // least two animations. This is a smoke check (no oracle parity), but it exercises a large
+    // number of timeline types in the Add blending path.
     if data.animations.len() >= 2 {
         let mut skeleton = Skeleton::new(data.clone());
         let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
@@ -89,14 +94,14 @@ fn smoke_example(relative: &str) {
 
         let a0 = data.animations[0].name.as_str();
         let a1 = data.animations[1].name.as_str();
-        state.set_animation(0, a0, true);
-        let entry = state.set_animation(1, a1, true);
+        state.set_animation(0, a0, true).unwrap();
+        let entry = state.set_animation(1, a1, true).unwrap();
         entry.set_additive(&mut state, true);
 
         let dt = 0.2;
         state.update(dt);
         state.apply(&mut skeleton);
-        skeleton.update_world_transform_with_physics(crate::Physics::None);
+        skeleton.update_world_transform(crate::Physics::None);
         assert_skeleton_finite(&skeleton);
 
         let draw_list = build_draw_list(&skeleton);

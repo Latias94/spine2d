@@ -1,6 +1,6 @@
 use spine2d::{
-    AnimationState, AnimationStateData, Atlas, Bone, MixInterpolation, Physics, Skeleton,
-    SkeletonData, TrackEntryHandle,
+    AnimationState, AnimationStateData, Atlas, DrawList, DrawListOptions, MixInterpolation,
+    Physics, Skeleton, SkeletonData, SkeletonRenderer, TrackEntryHandle,
 };
 use std::{collections::HashMap, env, fs, path::Path, sync::Arc};
 
@@ -121,7 +121,7 @@ fn pack_aarrggbb(rgba: [f32; 4]) -> u32 {
 }
 
 fn atlas_uses_pma(atlas: &Atlas) -> bool {
-    atlas.get_pages().iter().any(|page| page.pma)
+    atlas.pages().iter().any(|page| page.pma)
 }
 
 fn main() {
@@ -147,7 +147,6 @@ fn main() {
             i += 1;
         }
     }
-    Bone::set_y_down(y_down);
 
     let mut skin: Option<String> = None;
     let mut physics = Physics::None;
@@ -179,6 +178,7 @@ fn main() {
     });
 
     let mut skeleton = Skeleton::new(data.clone());
+    skeleton.set_y_down(y_down);
     skeleton.setup_pose();
 
     let mut state = AnimationState::new(AnimationStateData::new(data));
@@ -187,12 +187,13 @@ fn main() {
         match args[i].as_str() {
             "--set-skin" if i + 1 < args.len() => {
                 let name = args[i + 1].as_str();
-                skin = if name == "none" {
-                    None
+                if name == "none" {
+                    skin = None;
+                    skeleton.clear_skin();
                 } else {
-                    Some(name.to_string())
-                };
-                skeleton.set_skin(skin.as_deref());
+                    skin = Some(name.to_string());
+                    skeleton.set_skin(name).expect("valid skin");
+                }
                 skeleton.setup_pose_slots();
                 skeleton.update_cache();
                 i += 2;
@@ -207,34 +208,51 @@ fn main() {
             "--mix" if i + 3 < args.len() => {
                 let duration = args[i + 3].parse::<f32>().unwrap_or(0.0);
                 state
-                    .get_data()
-                    .set_mix(args[i + 1].as_str(), args[i + 2].as_str(), duration);
+                    .data_mut()
+                    .set_mix(args[i + 1].as_str(), args[i + 2].as_str(), duration)
+                    .expect("valid mix");
                 i += 4;
             }
             "--set" if i + 3 < args.len() => {
                 let track = args[i + 1].parse::<usize>().unwrap_or(0);
                 let looped = parse_bool_flag(args[i + 3].as_str());
-                last_entry = Some(state.set_animation(track, args[i + 2].as_str(), looped));
+                last_entry = Some(
+                    state
+                        .set_animation(track, args[i + 2].as_str(), looped)
+                        .expect("valid anim"),
+                );
                 i += 4;
             }
             "--add" if i + 4 < args.len() => {
                 let track = args[i + 1].parse::<usize>().unwrap_or(0);
                 let looped = parse_bool_flag(args[i + 3].as_str());
                 let delay = args[i + 4].parse::<f32>().unwrap_or(0.0);
-                last_entry = Some(state.add_animation(track, args[i + 2].as_str(), looped, delay));
+                last_entry = Some(
+                    state
+                        .add_animation(track, args[i + 2].as_str(), looped, delay)
+                        .expect("valid anim"),
+                );
                 i += 5;
             }
             "--set-empty" if i + 2 < args.len() => {
                 let track = args[i + 1].parse::<usize>().unwrap_or(0);
                 let mix_duration = args[i + 2].parse::<f32>().unwrap_or(0.0);
-                last_entry = Some(state.set_empty_animation(track, mix_duration));
+                last_entry = Some(
+                    state
+                        .set_empty_animation(track, mix_duration)
+                        .expect("valid mix duration"),
+                );
                 i += 3;
             }
             "--add-empty" if i + 3 < args.len() => {
                 let track = args[i + 1].parse::<usize>().unwrap_or(0);
                 let mix_duration = args[i + 2].parse::<f32>().unwrap_or(0.0);
                 let delay = args[i + 3].parse::<f32>().unwrap_or(0.0);
-                last_entry = Some(state.add_empty_animation(track, mix_duration, delay));
+                last_entry = Some(
+                    state
+                        .add_empty_animation(track, mix_duration, delay)
+                        .expect("valid mix duration"),
+                );
                 i += 4;
             }
             "--entry-alpha" if i + 1 < args.len() => {
@@ -303,7 +321,7 @@ fn main() {
                 state.update(dt);
                 state.apply(&mut skeleton);
                 skeleton.update(dt);
-                skeleton.update_world_transform_with_physics(physics);
+                skeleton.update_world_transform(physics);
                 total_time += dt;
                 i += 2;
             }
@@ -311,15 +329,15 @@ fn main() {
         }
     }
 
-    let draw_list = spine2d::build_draw_list_with_atlas(&skeleton, &atlas);
+    let mut renderer = SkeletonRenderer::with_options(DrawListOptions::oracle_compatible());
+    let mut draw_list = DrawList::default();
+    renderer.append(&skeleton, Some(&atlas), &mut draw_list);
 
     let mut page_index_by_name: HashMap<&str, usize> = HashMap::new();
-    for (i, page) in atlas.get_pages().iter().enumerate() {
+    for (i, page) in atlas.pages().iter().enumerate() {
         page_index_by_name.insert(page.name.as_str(), i);
     }
 
-    // Manual JSON writing keeps this example dependency-free and avoids `serde_json` feature
-    // coupling, while still providing a stable oracle format.
     let skin_json = skin
         .as_ref()
         .map(|s| format!("\"{}\"", json_escape(s)))
@@ -338,9 +356,9 @@ fn main() {
             print!(",");
         }
 
-        let page_index = page_index_by_name
-            .get(draw.texture_path.as_str())
-            .copied()
+        let page_index = draw
+            .page_index
+            .or_else(|| page_index_by_name.get(draw.texture_path.as_ref()).copied())
             .map(|i| i as i32)
             .unwrap_or(-1);
         let blend = match draw.blend {
@@ -352,7 +370,6 @@ fn main() {
 
         let indices = &draw_list.indices[draw.first_index..(draw.first_index + draw.index_count)];
 
-        // Compute the vertex range used by this draw (conservative: scan indices).
         let mut min_v = u32::MAX;
         let mut max_v = 0u32;
         for &idx in indices {

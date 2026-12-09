@@ -1,4 +1,4 @@
-use super::animation_state::collect_events;
+use super::animation::collect_animation_events as collect_events;
 use crate::{Event, EventData, EventTimeline};
 use std::sync::Arc;
 
@@ -88,7 +88,7 @@ fn fire(
 
         for event in fired {
             let fired = event
-                .get_string()
+                .string()
                 .chars()
                 .next()
                 .ok_or_else(|| Fail("Event string was empty.".to_string()))?;

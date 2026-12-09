@@ -1,9 +1,11 @@
+use std::sync::Arc;
+
 use crate::{
     Animation, BoneData, BoneTimeline, ClippingAttachmentData, ConstraintDataRef, EventData,
-    IkConstraintData, PathConstraintData, PhysicsConstraintData, PositionMode, RotateMode,
-    RotateTimeline, ScaleXTimeline, ScaleYMode, SkeletonData, SkinData, SliderConstraintData,
-    SlotData, SpacingMode, TransformConstraintData, TransformFromProperty, TransformProperty,
-    TransformToProperty,
+    EventDataId, IkConstraintData, PathConstraintData, PhysicsConstraintData, PositionMode,
+    RotateMode, RotateTimeline, ScaleXTimeline, ScaleYMode, SkeletonData, SkinConstraintEntry,
+    SkinConstraintKind, SkinData, SliderConstraintData, SlotData, SpacingMode, Timeline,
+    TransformConstraintData, TransformFromProperty, TransformProperty, TransformToProperty,
 };
 
 fn sort_constraint_refs(constraints: &mut [ConstraintDataRef<'_>]) {
@@ -35,34 +37,17 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
         ..SlotData::default()
     });
     data.skins.push(SkinData::new("skin"));
-    data.events.push(EventData::with_setup_pose(
-        "event", 1, 2.0, "payload", "", 1.0, 0.0,
-    ));
-    data.animations.push(Animation {
-        name: "animation".to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    });
+    data.events.push(Arc::new(EventData::with_setup_pose(
+        EventDataId(0),
+        "event",
+        1,
+        2.0,
+        "payload",
+        "",
+        1.0,
+        0.0,
+    )));
+    data.animations.push(Arc::new(Animation::new("animation")));
     data.ik_constraints.push(IkConstraintData {
         name: "ik".to_string(),
         order: 2,
@@ -158,70 +143,66 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
         animation_name: None,
     });
 
-    let mut color_bone = BoneData::default();
-    color_bone.get_color_mut()[0] = 0.25;
-    assert_eq!(color_bone.get_color()[0], 0.25);
+    data.rebuild_indices();
 
-    assert_eq!(data.find_bone("root").unwrap().get_name(), "root");
+    let mut color_bone = BoneData::default();
+    color_bone.color_mut()[0] = 0.25;
+    assert_eq!(color_bone.color()[0], 0.25);
+
+    assert_eq!(data.find_bone("root").unwrap().name(), "root");
     assert_eq!(
         data.find_bone("child")
             .unwrap()
-            .get_parent(&data)
+            .parent(&data)
             .unwrap()
-            .get_name(),
+            .name(),
         "root"
     );
-    assert_eq!(data.find_slot("slot").unwrap().get_name(), "slot");
+    assert_eq!(data.find_slot("slot").unwrap().name(), "slot");
+    assert_eq!(data.find_slot("slot").unwrap().bone(&data).name(), "child");
+    assert_eq!(data.find_skin("skin").unwrap().name(), "skin");
     assert_eq!(
-        data.find_slot("slot").unwrap().get_bone(&data).get_name(),
-        "child"
-    );
-    assert_eq!(data.find_skin("skin").unwrap().get_name(), "skin");
-    assert_eq!(
-        data.find_event("event")
-            .unwrap()
-            .get_setup_pose()
-            .get_string(),
+        data.find_event("event").unwrap().setup_pose().string(),
         "payload"
     );
     assert_eq!(
-        data.find_animation("animation").unwrap().get_name(),
+        data.find_animation("animation").unwrap().name(),
         "animation"
     );
     assert_eq!(
         data.find_constraint::<IkConstraintData>("ik")
             .unwrap()
-            .get_target(&data)
-            .get_name(),
+            .target(&data)
+            .name(),
         "root"
     );
     assert_eq!(
         data.find_constraint::<TransformConstraintData>("transform")
             .unwrap()
-            .get_source(&data)
-            .get_name(),
+            .source(&data)
+            .name(),
         "root"
     );
     assert_eq!(
         data.find_constraint::<PathConstraintData>("path")
             .unwrap()
-            .get_slot(&data)
-            .get_name(),
+            .slot(&data)
+            .name(),
         "slot"
     );
     assert_eq!(
         data.find_constraint::<PhysicsConstraintData>("physics")
             .unwrap()
-            .get_bone(&data)
-            .get_name(),
+            .bone(&data)
+            .name(),
         "root"
     );
     assert_eq!(
         data.find_constraint::<SliderConstraintData>("slider")
             .unwrap()
-            .get_bone(&data)
+            .bone(&data)
             .unwrap()
-            .get_name(),
+            .name(),
         "root"
     );
 
@@ -247,7 +228,7 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
                     ConstraintDataRef::Physics(_, data) => data.order,
                     ConstraintDataRef::Slider(_, data) => data.order,
                 };
-                (order, constraint.get_name())
+                (order, constraint.name())
             })
             .collect::<Vec<_>>(),
         vec![
@@ -260,7 +241,7 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
     );
     assert!(matches!(
         constraints[0],
-        ConstraintDataRef::Slider(_, data) if data.get_name() == "slider"
+        ConstraintDataRef::Slider(_, data) if data.name() == "slider"
     ));
 
     assert!(data.find_bone("").is_none());
@@ -281,9 +262,9 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
 #[test]
 fn constraint_data_accessors_match_cpp_surface() {
     let mut ik = IkConstraintData::new("ik");
-    assert_eq!(ik.get_name(), "ik");
-    assert!(!ik.get_skin_required());
-    assert!(ik.get_bones().is_empty());
+    assert_eq!(ik.name(), "ik");
+    assert!(!ik.skin_required());
+    assert!(ik.bones().is_empty());
     let mut relation_data = SkeletonData::default();
     relation_data.bones.push(BoneData {
         index: 0,
@@ -305,18 +286,19 @@ fn constraint_data_accessors_match_cpp_surface() {
     });
     relation_data
         .animations
-        .push(Animation::new("slider-animation"));
+        .push(Arc::new(Animation::new("slider-animation")));
+    relation_data.rebuild_indices();
 
-    assert_eq!(ik.get_target(&relation_data).get_name(), "root");
-    assert_eq!(ik.get_scale_y_mode(), ScaleYMode::None);
-    assert_eq!(ik.get_mix(), 0.0);
-    assert_eq!(ik.get_softness(), 0.0);
-    assert_eq!(ik.get_bend_direction(), 0);
-    assert!(!ik.get_compress());
-    assert!(!ik.get_stretch());
+    assert_eq!(ik.target(&relation_data).name(), "root");
+    assert_eq!(ik.scale_y_mode(), ScaleYMode::None);
+    assert_eq!(ik.mix(), 0.0);
+    assert_eq!(ik.softness(), 0.0);
+    assert_eq!(ik.bend_direction(), 0);
+    assert!(!ik.compress());
+    assert!(!ik.stretch());
 
     ik.set_skin_required(true);
-    ik.get_bones_mut().extend([1, 2]);
+    ik.bones_mut().extend([1, 2]);
     ik.set_target(&relation_data.bones[1]);
     ik.set_scale_y_mode(ScaleYMode::Volume);
     ik.set_mix(0.75);
@@ -325,8 +307,8 @@ fn constraint_data_accessors_match_cpp_surface() {
     ik.set_compress(true);
     ik.set_stretch(true);
 
-    assert!(ik.get_skin_required());
-    assert_eq!(ik.get_bones(), [1, 2]);
+    assert!(ik.skin_required());
+    assert_eq!(ik.bones(), [1, 2]);
     relation_data.bones.push(BoneData {
         index: 2,
         name: "target".to_string(),
@@ -338,45 +320,45 @@ fn constraint_data_accessors_match_cpp_surface() {
         ..BoneData::default()
     });
     ik.set_target(&relation_data.bones[3]);
-    assert_eq!(ik.get_target(&relation_data).get_name(), "new-target");
-    assert_eq!(ik.get_scale_y_mode(), ScaleYMode::Volume);
-    assert_eq!(ik.get_mix(), 0.75);
-    assert_eq!(ik.get_softness(), 4.5);
-    assert_eq!(ik.get_bend_direction(), -1);
-    assert!(ik.get_compress());
-    assert!(ik.get_stretch());
+    assert_eq!(ik.target(&relation_data).name(), "new-target");
+    assert_eq!(ik.scale_y_mode(), ScaleYMode::Volume);
+    assert_eq!(ik.mix(), 0.75);
+    assert_eq!(ik.softness(), 4.5);
+    assert_eq!(ik.bend_direction(), -1);
+    assert!(ik.compress());
+    assert!(ik.stretch());
 
     let mut transform = TransformConstraintData::new("transform");
-    assert_eq!(transform.get_name(), "transform");
-    assert!(!transform.get_skin_required());
-    assert!(transform.get_bones().is_empty());
-    assert_eq!(transform.get_source(&relation_data).get_name(), "root");
+    assert_eq!(transform.name(), "transform");
+    assert!(!transform.skin_required());
+    assert!(transform.bones().is_empty());
+    assert_eq!(transform.source(&relation_data).name(), "root");
     assert_eq!(TransformConstraintData::ROTATION, 0);
     assert_eq!(TransformConstraintData::X, 1);
     assert_eq!(TransformConstraintData::Y, 2);
     assert_eq!(TransformConstraintData::SCALE_X, 3);
     assert_eq!(TransformConstraintData::SCALE_Y, 4);
     assert_eq!(TransformConstraintData::SHEAR_Y, 5);
-    assert_eq!(transform.get_offset_rotation(), 0.0);
-    assert_eq!(transform.get_offset_x(), 0.0);
-    assert_eq!(transform.get_offset_y(), 0.0);
-    assert_eq!(transform.get_offset_scale_x(), 0.0);
-    assert_eq!(transform.get_offset_scale_y(), 0.0);
-    assert_eq!(transform.get_offset_shear_y(), 0.0);
-    assert!(!transform.get_local_source());
-    assert!(!transform.get_local_target());
-    assert!(!transform.get_additive());
-    assert!(!transform.get_clamp());
-    assert!(transform.get_properties().is_empty());
-    assert_eq!(transform.get_mix_rotate(), 0.0);
-    assert_eq!(transform.get_mix_x(), 0.0);
-    assert_eq!(transform.get_mix_y(), 0.0);
-    assert_eq!(transform.get_mix_scale_x(), 0.0);
-    assert_eq!(transform.get_mix_scale_y(), 0.0);
-    assert_eq!(transform.get_mix_shear_y(), 0.0);
+    assert_eq!(transform.offset_rotation(), 0.0);
+    assert_eq!(transform.offset_x(), 0.0);
+    assert_eq!(transform.offset_y(), 0.0);
+    assert_eq!(transform.offset_scale_x(), 0.0);
+    assert_eq!(transform.offset_scale_y(), 0.0);
+    assert_eq!(transform.offset_shear_y(), 0.0);
+    assert!(!transform.local_source());
+    assert!(!transform.local_target());
+    assert!(!transform.additive());
+    assert!(!transform.clamp());
+    assert!(transform.properties().is_empty());
+    assert_eq!(transform.mix_rotate(), 0.0);
+    assert_eq!(transform.mix_x(), 0.0);
+    assert_eq!(transform.mix_y(), 0.0);
+    assert_eq!(transform.mix_scale_x(), 0.0);
+    assert_eq!(transform.mix_scale_y(), 0.0);
+    assert_eq!(transform.mix_shear_y(), 0.0);
 
     transform.set_skin_required(true);
-    transform.get_bones_mut().extend([4, 5]);
+    transform.bones_mut().extend([4, 5]);
     let transform_base = relation_data.bones.len();
     relation_data.bones.extend((0..5).map(|index| BoneData {
         index: transform_base + index,
@@ -394,7 +376,7 @@ fn constraint_data_accessors_match_cpp_surface() {
     transform.set_local_target(true);
     transform.set_additive(true);
     transform.set_clamp(true);
-    transform.get_properties_mut().push(TransformFromProperty {
+    transform.properties_mut().push(TransformFromProperty {
         property: TransformProperty::Rotate,
         offset: 1.5,
         to: vec![TransformToProperty {
@@ -411,61 +393,58 @@ fn constraint_data_accessors_match_cpp_surface() {
     transform.set_mix_scale_y(0.5);
     transform.set_mix_shear_y(0.6);
 
-    assert!(transform.get_skin_required());
-    assert_eq!(transform.get_bones(), [4, 5]);
+    assert!(transform.skin_required());
+    assert_eq!(transform.bones(), [4, 5]);
     let extra_base = relation_data.bones.len();
     relation_data.bones.extend((0..3).map(|index| BoneData {
         index: extra_base + index,
         name: format!("extra-{index}"),
         ..BoneData::default()
     }));
+    assert_eq!(transform.source(&relation_data).name(), "transform-2");
+    assert_eq!(transform.offset_rotation(), 10.0);
+    assert_eq!(transform.offset_x(), 11.0);
+    assert_eq!(transform.offset_y(), 12.0);
+    assert_eq!(transform.offset_scale_x(), 13.0);
+    assert_eq!(transform.offset_scale_y(), 14.0);
+    assert_eq!(transform.offset_shear_y(), 15.0);
+    assert!(transform.local_source());
+    assert!(transform.local_target());
+    assert!(transform.additive());
+    assert!(transform.clamp());
     assert_eq!(
-        transform.get_source(&relation_data).get_name(),
-        "transform-2"
-    );
-    assert_eq!(transform.get_offset_rotation(), 10.0);
-    assert_eq!(transform.get_offset_x(), 11.0);
-    assert_eq!(transform.get_offset_y(), 12.0);
-    assert_eq!(transform.get_offset_scale_x(), 13.0);
-    assert_eq!(transform.get_offset_scale_y(), 14.0);
-    assert_eq!(transform.get_offset_shear_y(), 15.0);
-    assert!(transform.get_local_source());
-    assert!(transform.get_local_target());
-    assert!(transform.get_additive());
-    assert!(transform.get_clamp());
-    assert_eq!(
-        transform.get_properties()[0].property,
+        transform.properties()[0].property,
         TransformProperty::Rotate
     );
-    assert_eq!(transform.get_properties()[0].offset, 1.5);
+    assert_eq!(transform.properties()[0].offset, 1.5);
     assert_eq!(
-        transform.get_properties()[0].to[0].property,
+        transform.properties()[0].to[0].property,
         TransformProperty::X
     );
-    assert_eq!(transform.get_mix_rotate(), 0.1);
-    assert_eq!(transform.get_mix_x(), 0.2);
-    assert_eq!(transform.get_mix_y(), 0.3);
-    assert_eq!(transform.get_mix_scale_x(), 0.4);
-    assert_eq!(transform.get_mix_scale_y(), 0.5);
-    assert_eq!(transform.get_mix_shear_y(), 0.6);
+    assert_eq!(transform.mix_rotate(), 0.1);
+    assert_eq!(transform.mix_x(), 0.2);
+    assert_eq!(transform.mix_y(), 0.3);
+    assert_eq!(transform.mix_scale_x(), 0.4);
+    assert_eq!(transform.mix_scale_y(), 0.5);
+    assert_eq!(transform.mix_shear_y(), 0.6);
 
     let mut path = PathConstraintData::new("path");
-    assert_eq!(path.get_name(), "path");
-    assert!(!path.get_skin_required());
-    assert!(path.get_bones().is_empty());
-    assert_eq!(path.get_slot(&relation_data).get_name(), "slot");
-    assert_eq!(path.get_position_mode(), PositionMode::Fixed);
-    assert_eq!(path.get_spacing_mode(), SpacingMode::Length);
-    assert_eq!(path.get_rotate_mode(), RotateMode::Tangent);
-    assert_eq!(path.get_offset_rotation(), 0.0);
-    assert_eq!(path.get_position(), 0.0);
-    assert_eq!(path.get_spacing(), 0.0);
-    assert_eq!(path.get_mix_rotate(), 0.0);
-    assert_eq!(path.get_mix_x(), 0.0);
-    assert_eq!(path.get_mix_y(), 0.0);
+    assert_eq!(path.name(), "path");
+    assert!(!path.skin_required());
+    assert!(path.bones().is_empty());
+    assert_eq!(path.slot(&relation_data).name(), "slot");
+    assert_eq!(path.position_mode(), PositionMode::Fixed);
+    assert_eq!(path.spacing_mode(), SpacingMode::Length);
+    assert_eq!(path.rotate_mode(), RotateMode::Tangent);
+    assert_eq!(path.offset_rotation(), 0.0);
+    assert_eq!(path.position(), 0.0);
+    assert_eq!(path.spacing(), 0.0);
+    assert_eq!(path.mix_rotate(), 0.0);
+    assert_eq!(path.mix_x(), 0.0);
+    assert_eq!(path.mix_y(), 0.0);
 
     path.set_skin_required(true);
-    path.get_bones_mut().extend([7, 8]);
+    path.bones_mut().extend([7, 8]);
     let slot_base = relation_data.slots.len();
     relation_data.slots.extend((0..10).map(|index| SlotData {
         index: slot_base + index,
@@ -485,45 +464,45 @@ fn constraint_data_accessors_match_cpp_surface() {
     path.set_mix_x(0.8);
     path.set_mix_y(0.9);
 
-    assert!(path.get_skin_required());
-    assert_eq!(path.get_bones(), [7, 8]);
-    assert_eq!(path.get_slot(&relation_data).get_name(), "slot-9");
-    assert_eq!(path.get_position_mode(), PositionMode::Percent);
-    assert_eq!(path.get_spacing_mode(), SpacingMode::Proportional);
-    assert_eq!(path.get_rotate_mode(), RotateMode::ChainScale);
-    assert_eq!(path.get_offset_rotation(), 25.0);
-    assert_eq!(path.get_position(), 26.0);
-    assert_eq!(path.get_spacing(), 27.0);
-    assert_eq!(path.get_mix_rotate(), 0.7);
-    assert_eq!(path.get_mix_x(), 0.8);
-    assert_eq!(path.get_mix_y(), 0.9);
+    assert!(path.skin_required());
+    assert_eq!(path.bones(), [7, 8]);
+    assert_eq!(path.slot(&relation_data).name(), "slot-9");
+    assert_eq!(path.position_mode(), PositionMode::Percent);
+    assert_eq!(path.spacing_mode(), SpacingMode::Proportional);
+    assert_eq!(path.rotate_mode(), RotateMode::ChainScale);
+    assert_eq!(path.offset_rotation(), 25.0);
+    assert_eq!(path.position(), 26.0);
+    assert_eq!(path.spacing(), 27.0);
+    assert_eq!(path.mix_rotate(), 0.7);
+    assert_eq!(path.mix_x(), 0.8);
+    assert_eq!(path.mix_y(), 0.9);
 
     let mut physics = PhysicsConstraintData::new("physics");
-    assert_eq!(physics.get_name(), "physics");
-    assert!(!physics.get_skin_required());
-    assert_eq!(physics.get_bone(&relation_data).get_name(), "root");
-    assert_eq!(physics.get_step(), 0.0);
-    assert_eq!(physics.get_x(), 0.0);
-    assert_eq!(physics.get_y(), 0.0);
-    assert_eq!(physics.get_rotate(), 0.0);
-    assert_eq!(physics.get_scale_x(), 0.0);
-    assert_eq!(physics.get_scale_y_mode(), ScaleYMode::None);
-    assert_eq!(physics.get_shear_x(), 0.0);
-    assert_eq!(physics.get_limit(), 0.0);
-    assert_eq!(physics.get_inertia(), 0.0);
-    assert_eq!(physics.get_strength(), 0.0);
-    assert_eq!(physics.get_damping(), 0.0);
-    assert_eq!(physics.get_mass_inverse(), 0.0);
-    assert_eq!(physics.get_wind(), 0.0);
-    assert_eq!(physics.get_gravity(), 0.0);
-    assert_eq!(physics.get_mix(), 0.0);
-    assert!(!physics.get_inertia_global());
-    assert!(!physics.get_strength_global());
-    assert!(!physics.get_damping_global());
-    assert!(!physics.get_mass_global());
-    assert!(!physics.get_wind_global());
-    assert!(!physics.get_gravity_global());
-    assert!(!physics.get_mix_global());
+    assert_eq!(physics.name(), "physics");
+    assert!(!physics.skin_required());
+    assert_eq!(physics.bone(&relation_data).name(), "root");
+    assert_eq!(physics.step(), 0.0);
+    assert_eq!(physics.x(), 0.0);
+    assert_eq!(physics.y(), 0.0);
+    assert_eq!(physics.rotate(), 0.0);
+    assert_eq!(physics.scale_x(), 0.0);
+    assert_eq!(physics.scale_y_mode(), ScaleYMode::None);
+    assert_eq!(physics.shear_x(), 0.0);
+    assert_eq!(physics.limit(), 0.0);
+    assert_eq!(physics.inertia(), 0.0);
+    assert_eq!(physics.strength(), 0.0);
+    assert_eq!(physics.damping(), 0.0);
+    assert_eq!(physics.mass_inverse(), 0.0);
+    assert_eq!(physics.wind(), 0.0);
+    assert_eq!(physics.gravity(), 0.0);
+    assert_eq!(physics.mix(), 0.0);
+    assert!(!physics.inertia_global());
+    assert!(!physics.strength_global());
+    assert!(!physics.damping_global());
+    assert!(!physics.mass_global());
+    assert!(!physics.wind_global());
+    assert!(!physics.gravity_global());
+    assert!(!physics.mix_global());
 
     physics.set_skin_required(true);
     let physics_base = relation_data.bones.len();
@@ -556,50 +535,50 @@ fn constraint_data_accessors_match_cpp_surface() {
     physics.set_gravity_global(true);
     physics.set_mix_global(true);
 
-    assert!(physics.get_skin_required());
-    assert_eq!(physics.get_bone(&relation_data).get_name(), "physics-3");
-    assert_eq!(physics.get_step(), 1.0 / 30.0);
-    assert_eq!(physics.get_x(), 0.11);
-    assert_eq!(physics.get_y(), 0.12);
-    assert_eq!(physics.get_rotate(), 0.13);
-    assert_eq!(physics.get_scale_x(), 0.14);
-    assert_eq!(physics.get_scale_y_mode(), ScaleYMode::Uniform);
-    assert_eq!(physics.get_shear_x(), 0.15);
-    assert_eq!(physics.get_limit(), 20.0);
-    assert_eq!(physics.get_inertia(), 0.21);
-    assert_eq!(physics.get_strength(), 0.22);
-    assert_eq!(physics.get_damping(), 0.23);
-    assert_eq!(physics.get_mass_inverse(), 0.24);
-    assert_eq!(physics.get_wind(), 0.25);
-    assert_eq!(physics.get_gravity(), 0.26);
-    assert_eq!(physics.get_mix(), 0.27);
-    assert!(physics.get_inertia_global());
-    assert!(physics.get_strength_global());
-    assert!(physics.get_damping_global());
-    assert!(physics.get_mass_global());
-    assert!(physics.get_wind_global());
-    assert!(physics.get_gravity_global());
-    assert!(physics.get_mix_global());
+    assert!(physics.skin_required());
+    assert_eq!(physics.bone(&relation_data).name(), "physics-3");
+    assert_eq!(physics.step(), 1.0 / 30.0);
+    assert_eq!(physics.x(), 0.11);
+    assert_eq!(physics.y(), 0.12);
+    assert_eq!(physics.rotate(), 0.13);
+    assert_eq!(physics.scale_x(), 0.14);
+    assert_eq!(physics.scale_y_mode(), ScaleYMode::Uniform);
+    assert_eq!(physics.shear_x(), 0.15);
+    assert_eq!(physics.limit(), 20.0);
+    assert_eq!(physics.inertia(), 0.21);
+    assert_eq!(physics.strength(), 0.22);
+    assert_eq!(physics.damping(), 0.23);
+    assert_eq!(physics.mass_inverse(), 0.24);
+    assert_eq!(physics.wind(), 0.25);
+    assert_eq!(physics.gravity(), 0.26);
+    assert_eq!(physics.mix(), 0.27);
+    assert!(physics.inertia_global());
+    assert!(physics.strength_global());
+    assert!(physics.damping_global());
+    assert!(physics.mass_global());
+    assert!(physics.wind_global());
+    assert!(physics.gravity_global());
+    assert!(physics.mix_global());
 
     let mut slider = SliderConstraintData::new("slider");
-    assert_eq!(slider.get_name(), "slider");
-    assert!(!slider.get_skin_required());
-    assert!(slider.get_animation(&relation_data).is_none());
-    assert!(!slider.get_additive());
-    assert!(!slider.get_loop());
-    assert!(slider.get_bone(&relation_data).is_none());
-    assert_eq!(slider.get_property(), None);
-    assert_eq!(slider.get_offset(), 0.0);
-    assert_eq!(slider.get_property_offset(), 0.0);
-    assert_eq!(slider.get_scale(), 0.0);
-    assert_eq!(slider.get_max(), 0.0);
-    assert!(!slider.get_local());
-    assert_eq!(slider.get_time(), 0.0);
-    assert_eq!(slider.get_mix(), 0.0);
+    assert_eq!(slider.name(), "slider");
+    assert!(!slider.skin_required());
+    assert!(slider.animation(&relation_data).is_none());
+    assert!(!slider.additive());
+    assert!(!slider.looped());
+    assert!(slider.bone(&relation_data).is_none());
+    assert_eq!(slider.property(), None);
+    assert_eq!(slider.offset(), 0.0);
+    assert_eq!(slider.property_offset(), 0.0);
+    assert_eq!(slider.scale(), 0.0);
+    assert_eq!(slider.max(), 0.0);
+    assert!(!slider.local());
+    assert_eq!(slider.setup_time(), 0.0);
+    assert_eq!(slider.setup_mix(), 0.0);
 
     slider.set_skin_required(true);
     slider.set_additive(true);
-    slider.set_loop(true);
+    slider.set_looped(true);
     let slider_base = relation_data.bones.len();
     relation_data.bones.extend((0..13).map(|index| BoneData {
         index: slider_base + index,
@@ -613,39 +592,37 @@ fn constraint_data_accessors_match_cpp_surface() {
     slider.set_scale(32.0);
     slider.set_max(33.0);
     slider.set_local(true);
-    slider.set_time(34.0);
-    slider.set_mix(0.35);
+    slider.set_setup_time(34.0);
+    slider.set_setup_mix(0.35);
     slider.set_animation(&relation_data.animations[0]);
 
-    assert!(slider.get_skin_required());
+    assert!(slider.skin_required());
     assert_eq!(
-        slider
-            .get_animation(&relation_data)
-            .map(Animation::get_name),
+        slider.animation(&relation_data).map(|a| a.name()),
         Some("slider-animation")
     );
-    assert!(slider.get_additive());
-    assert!(slider.get_loop());
+    assert!(slider.additive());
+    assert!(slider.looped());
     assert_eq!(
-        slider.get_bone(&relation_data).map(BoneData::get_name),
+        slider.bone(&relation_data).map(BoneData::name),
         Some("slider-1")
     );
-    assert_eq!(slider.get_property(), Some(TransformProperty::ShearY));
-    assert_eq!(slider.get_property_offset(), 7.0);
-    assert_eq!(slider.get_offset(), 31.0);
-    assert_eq!(slider.get_scale(), 32.0);
-    assert_eq!(slider.get_max(), 33.0);
-    assert!(slider.get_local());
-    assert_eq!(slider.get_time(), 34.0);
-    assert_eq!(slider.get_mix(), 0.35);
+    assert_eq!(slider.property(), Some(TransformProperty::ShearY));
+    assert_eq!(slider.property_offset(), 7.0);
+    assert_eq!(slider.offset(), 31.0);
+    assert_eq!(slider.scale(), 32.0);
+    assert_eq!(slider.max(), 33.0);
+    assert!(slider.local());
+    assert_eq!(slider.setup_time(), 34.0);
+    assert_eq!(slider.setup_mix(), 0.35);
 
     slider.animation = None;
     slider.animation_name = None;
     slider.set_bone(None);
     slider.set_property(None);
-    assert!(slider.get_animation(&relation_data).is_none());
-    assert!(slider.get_bone(&relation_data).is_none());
-    assert_eq!(slider.get_property(), None);
+    assert!(slider.animation(&relation_data).is_none());
+    assert!(slider.bone(&relation_data).is_none());
+    assert_eq!(slider.property(), None);
 
     let mut clip_data = SkeletonData::default();
     clip_data.slots.push(SlotData {
@@ -659,10 +636,11 @@ fn constraint_data_accessors_match_cpp_surface() {
         ..SlotData::default()
     });
     let clip = ClippingAttachmentData {
+        attachment_id: 1,
+        timeline_attachment_id: 1,
         vertex_id: 0,
         name: "clip".to_string(),
         color: ClippingAttachmentData::DEFAULT_COLOR,
-        timeline_attachment: "clip".to_string(),
         timeline_slots: Vec::new(),
         vertices: crate::MeshVertices::Unweighted(Vec::new()),
         end_slot: Some(1),
@@ -674,13 +652,11 @@ fn constraint_data_accessors_match_cpp_surface() {
     clip_with_end.set_end_slot(Some(&clip_data.slots[1]));
 
     assert_eq!(
-        clip.get_end_slot(&clip_data).map(SlotData::get_name),
+        clip.end_slot(&clip_data).map(SlotData::name),
         Some("clip-end")
     );
     assert_eq!(
-        clip_with_end
-            .get_end_slot(&clip_data)
-            .map(SlotData::get_name),
+        clip_with_end.end_slot(&clip_data).map(SlotData::name),
         Some("clip-end")
     );
 }
@@ -700,17 +676,17 @@ fn skeleton_data_header_getters_match_cpp_names() {
     data.set_images_path("images/");
     data.set_audio_path("audio/");
 
-    assert_eq!(data.get_name(), "hero");
-    assert_eq!(data.get_version(), Some("4.3.8"));
-    assert_eq!(data.get_hash(), "123");
-    assert_eq!(data.get_x(), 1.0);
-    assert_eq!(data.get_y(), 2.0);
-    assert_eq!(data.get_width(), 3.0);
-    assert_eq!(data.get_height(), 4.0);
-    assert_eq!(data.get_reference_scale(), 50.0);
-    assert_eq!(data.get_fps(), 24.0);
-    assert_eq!(data.get_images_path(), "images/");
-    assert_eq!(data.get_audio_path(), "audio/");
+    assert_eq!(data.name(), "hero");
+    assert_eq!(data.version(), Some("4.3.8"));
+    assert_eq!(data.hash(), "123");
+    assert_eq!(data.x(), 1.0);
+    assert_eq!(data.y(), 2.0);
+    assert_eq!(data.width(), 3.0);
+    assert_eq!(data.height(), 4.0);
+    assert_eq!(data.reference_scale(), 50.0);
+    assert_eq!(data.fps(), 24.0);
+    assert_eq!(data.images_path(), "images/");
+    assert_eq!(data.audio_path(), "audio/");
 }
 
 #[test]
@@ -723,41 +699,41 @@ fn bone_and_slot_data_accessors_match_cpp_surface() {
     bone.set_icon_rotation(45.0);
     bone.set_visible(false);
 
-    assert_eq!(bone.get_name(), "");
-    assert_eq!(bone.get_length(), 12.5);
-    assert!(bone.get_skin_required());
-    assert_eq!(bone.get_color(), [0.61, 0.61, 0.61, 1.0]);
-    assert_eq!(bone.get_icon(), "root-icon");
-    assert_eq!(bone.get_icon_size(), 2.5);
-    assert_eq!(bone.get_icon_rotation(), 45.0);
-    assert!(!bone.get_visible());
+    assert_eq!(bone.name(), "");
+    assert_eq!(bone.length(), 12.5);
+    assert!(bone.skin_required());
+    assert_eq!(bone.color(), [0.61, 0.61, 0.61, 1.0]);
+    assert_eq!(bone.icon(), "root-icon");
+    assert_eq!(bone.icon_size(), 2.5);
+    assert_eq!(bone.icon_rotation(), 45.0);
+    assert!(!bone.visible());
 
     let mut slot = SlotData::default();
-    slot.set_attachment_name("head");
+    slot.set_attachment_name(Some("head"));
     slot.set_blend_mode(crate::BlendMode::Additive);
     slot.set_visible(false);
 
-    assert_eq!(slot.get_name(), "");
-    assert_eq!(slot.get_attachment_name(), "head");
-    assert_eq!(slot.get_blend_mode(), crate::BlendMode::Additive);
-    assert!(!slot.get_visible());
+    assert_eq!(slot.name(), "");
+    assert_eq!(slot.attachment_name(), Some("head"));
+    assert_eq!(slot.blend_mode(), crate::BlendMode::Additive);
+    assert!(!slot.visible());
 }
 
 #[test]
 fn animation_getters_and_duration_setter_match_cpp_surface() {
     let mut animation = Animation::new("walk");
 
-    assert_eq!(animation.get_name(), "walk");
-    assert_eq!(animation.get_duration(), 0.0);
-    assert_eq!(animation.get_color(), Animation::DEFAULT_COLOR);
-    assert!(animation.get_timelines().next().is_none());
-    assert!(animation.get_bones().is_empty());
+    assert_eq!(animation.name(), "walk");
+    assert_eq!(animation.duration(), 0.0);
+    assert_eq!(animation.color(), Animation::DEFAULT_COLOR);
+    assert!(animation.timelines().is_empty());
+    assert!(animation.bones().is_empty());
 
     animation.set_duration(1.25);
-    animation.get_color_mut()[2] = 0.5;
+    animation.color_mut()[2] = 0.5;
 
-    assert_eq!(animation.get_duration(), 1.25);
-    assert_eq!(animation.get_color(), [1.0, 1.0, 0.5, 1.0]);
+    assert_eq!(animation.duration(), 1.25);
+    assert_eq!(animation.color(), [1.0, 1.0, 0.5, 1.0]);
 }
 
 #[test]
@@ -784,51 +760,40 @@ fn animation_search_with_step_matches_cpp_scan_semantics() {
 
 #[test]
 fn animation_has_timeline_matches_cpp_property_scan_semantics() {
-    let mut animation = Animation::new("anim");
-    animation.timeline_order = vec![
-        crate::TimelineKind::Bone(0),
-        crate::TimelineKind::PathConstraint(0),
-        crate::TimelineKind::DrawOrder,
-    ];
-    animation
-        .bone_timelines
-        .push(BoneTimeline::Rotate(crate::RotateTimeline {
-            bone_index: 0,
+    let rotate_tl = Timeline::Bone(BoneTimeline::Rotate(RotateTimeline {
+        bone_index: 0,
+        frames: Vec::new(),
+    }));
+    let path_tl = Timeline::PathConstraint(crate::PathConstraintTimeline::Position(
+        crate::PathConstraintPositionTimeline {
+            constraint_index: 0,
             frames: Vec::new(),
-        }));
-    animation
-        .path_constraint_timelines
-        .push(crate::PathConstraintTimeline::Position(
-            crate::PathConstraintPositionTimeline {
-                constraint_index: 0,
-                frames: Vec::new(),
-            },
-        ));
+        },
+    ));
+    let draw_order_tl = Timeline::DrawOrder(crate::DrawOrderTimeline { frames: Vec::new() });
 
-    let mut data = SkeletonData::default();
-    data.bones.push(BoneData::default());
-    data.path_constraints.push(PathConstraintData::new("path"));
-    data.path_constraints[0].target = 0;
+    let rotate_ids = rotate_tl.property_ids().as_slice().to_vec();
+    let path_ids = path_tl.property_ids().as_slice().to_vec();
+    let draw_order_ids = draw_order_tl.property_ids().as_slice().to_vec();
 
-    let rotate_ids = animation.timeline_property_ids(crate::TimelineKind::Bone(0));
-    let path_ids = animation.timeline_property_ids(crate::TimelineKind::PathConstraint(0));
-    let draw_order_ids = animation.timeline_property_ids(crate::TimelineKind::DrawOrder);
+    let mut animation = Animation::new("anim");
+    animation.set_timelines(vec![rotate_tl, path_tl, draw_order_tl], Vec::new());
 
     assert!(!animation.has_timeline(&[]));
     assert!(animation.has_timeline(&rotate_ids));
     assert!(animation.has_timeline(&path_ids));
     assert!(animation.has_timeline(&draw_order_ids));
-    assert!(!animation.has_timeline(&[0]));
+    assert!(!animation.has_timeline(&[u64::MAX]));
 }
 
 #[test]
 fn skin_data_color_and_bone_accessors_match_cpp_surface() {
     let mut skin = SkinData::new("skin");
-    skin.get_color_mut()[1] = 0.75;
-    skin.get_bones_mut().extend([1, 3]);
+    skin.color_mut()[1] = 0.75;
+    skin.bones_mut().extend([1, 3]);
 
-    assert_eq!(skin.get_color(), [0.99607843, 0.75, 0.30980393, 1.0]);
-    assert_eq!(skin.get_bones(), [1, 3]);
+    assert_eq!(skin.color(), [0.99607843, 0.75, 0.30980393, 1.0]);
+    assert_eq!(skin.bones(), [1, 3]);
 }
 
 #[test]
@@ -915,11 +880,13 @@ fn skin_data_constraints_follow_cpp_section_order() {
     data.slider_constraints[0].order = 0;
 
     let mut skin = SkinData::new("skin");
-    skin.ik_constraints.push(0);
-    skin.transform_constraints.push(0);
-    skin.path_constraints.push(0);
-    skin.physics_constraints.push(0);
-    skin.slider_constraints.push(0);
+    skin.constraints_mut().extend([
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 0),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 0),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 0),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 0),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 0),
+    ]);
 
     let mut constraints = vec![
         ConstraintDataRef::Ik(0, &data.ik_constraints[0]),
@@ -940,7 +907,7 @@ fn skin_data_constraints_follow_cpp_section_order() {
                     ConstraintDataRef::Physics(_, data) => data.order,
                     ConstraintDataRef::Slider(_, data) => data.order,
                 };
-                (order, constraint.get_name())
+                (order, constraint.name())
             })
             .collect::<Vec<_>>(),
         vec![
@@ -960,11 +927,12 @@ fn skin_data_attachment_entries_expose_flattened_cpp_style_view() {
         1,
         "slot-1-a",
         crate::AttachmentData::Region(crate::RegionAttachmentData {
+            attachment_id: 1,
+            timeline_attachment_id: 1,
             name: "slot-1-a".to_string(),
             path: "slot-1-a.png".to_string(),
-            sequence: None,
+            sequence: crate::SequenceDef::default_single(1),
             color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "slot-1-a".to_string(),
             timeline_slots: Vec::new(),
             x: 0.0,
             y: 0.0,
@@ -979,11 +947,12 @@ fn skin_data_attachment_entries_expose_flattened_cpp_style_view() {
         0,
         "slot-0-a",
         crate::AttachmentData::Region(crate::RegionAttachmentData {
+            attachment_id: 2,
+            timeline_attachment_id: 2,
             name: "slot-0-a".to_string(),
             path: "slot-0-a.png".to_string(),
-            sequence: None,
+            sequence: crate::SequenceDef::default_single(2),
             color: [1.0, 1.0, 1.0, 1.0],
-            timeline_attachment: "slot-0-a".to_string(),
             timeline_slots: Vec::new(),
             x: 0.0,
             y: 0.0,
@@ -995,14 +964,14 @@ fn skin_data_attachment_entries_expose_flattened_cpp_style_view() {
         }),
     );
 
-    let entries = skin.get_attachments().collect::<Vec<_>>();
+    let entries = skin.attachments().collect::<Vec<_>>();
     assert_eq!(
         entries
             .iter()
             .map(|entry| (
-                entry.get_slot_index(),
-                entry.get_placeholder(),
-                entry.get_attachment().get_name()
+                entry.slot_index(),
+                entry.placeholder(),
+                entry.attachment().name()
             ))
             .collect::<Vec<_>>(),
         vec![(0, "slot-0-a", "slot-0-a"), (1, "slot-1-a", "slot-1-a"),]
@@ -1011,27 +980,26 @@ fn skin_data_attachment_entries_expose_flattened_cpp_style_view() {
 
 #[test]
 fn animation_bones_reports_unique_affected_bone_indices_like_cpp() {
-    let mut animation = empty_animation("bones");
-    animation
-        .bone_timelines
-        .push(BoneTimeline::Rotate(RotateTimeline {
-            bone_index: 2,
-            frames: Vec::new(),
-        }));
-    animation
-        .bone_timelines
-        .push(BoneTimeline::ScaleX(ScaleXTimeline {
-            bone_index: 0,
-            frames: Vec::new(),
-        }));
-    animation
-        .bone_timelines
-        .push(BoneTimeline::Rotate(RotateTimeline {
-            bone_index: 2,
-            frames: Vec::new(),
-        }));
+    let mut animation = Animation::new("bones");
+    animation.set_timelines(
+        vec![
+            Timeline::Bone(BoneTimeline::Rotate(RotateTimeline {
+                bone_index: 2,
+                frames: Vec::new(),
+            })),
+            Timeline::Bone(BoneTimeline::ScaleX(ScaleXTimeline {
+                bone_index: 0,
+                frames: Vec::new(),
+            })),
+            Timeline::Bone(BoneTimeline::Rotate(RotateTimeline {
+                bone_index: 2,
+                frames: Vec::new(),
+            })),
+        ],
+        Vec::new(),
+    );
 
-    assert_eq!(animation.get_bones(), vec![2, 0]);
+    assert_eq!(animation.bones(), &[2, 0]);
 }
 
 #[test]
@@ -1040,23 +1008,27 @@ fn skeleton_data_skins_and_events_preserve_cpp_array_order() {
     for skin_name in ["skin-b", "default", "skin-a"] {
         data.skins.push(SkinData::new(skin_name));
     }
-    for event_name in ["event-b", "event-a"] {
-        data.events.push(EventData::with_setup_pose(
-            event_name, 0, 0.0, "", "", 1.0, 0.0,
-        ));
+    for (idx, event_name) in ["event-b", "event-a"].into_iter().enumerate() {
+        data.events.push(Arc::new(EventData::with_setup_pose(
+            EventDataId(idx as u32),
+            event_name,
+            0,
+            0.0,
+            "",
+            "",
+            1.0,
+            0.0,
+        )));
     }
 
     assert_eq!(
-        data.skins
-            .iter()
-            .map(|skin| skin.name.as_str())
-            .collect::<Vec<_>>(),
+        data.skins.iter().map(SkinData::name).collect::<Vec<_>>(),
         vec!["skin-b", "default", "skin-a"]
     );
     assert_eq!(
         data.events
             .iter()
-            .map(|event| event.get_name())
+            .map(|event| event.name())
             .collect::<Vec<_>>(),
         vec!["event-b", "event-a"]
     );
@@ -1093,7 +1065,7 @@ fn skeleton_data_constraints_follow_cpp_unified_order_after_json_parse() {
     .expect("parse skeleton json");
 
     assert_eq!(
-        data.get_constraints()
+        data.constraints()
             .iter()
             .map(|constraint| {
                 let order = match constraint {
@@ -1103,7 +1075,7 @@ fn skeleton_data_constraints_follow_cpp_unified_order_after_json_parse() {
                     ConstraintDataRef::Physics(_, data) => data.order,
                     ConstraintDataRef::Slider(_, data) => data.order,
                 };
-                (order, constraint.get_name())
+                (order, constraint.name())
             })
             .collect::<Vec<_>>(),
         vec![
@@ -1119,15 +1091,18 @@ fn skeleton_data_constraints_follow_cpp_unified_order_after_json_parse() {
 #[test]
 fn skin_data_constraint_entries_expose_flattened_cpp_style_view() {
     let mut skin = SkinData::new("skin");
-    skin.ik_constraints.push(2);
-    skin.transform_constraints.push(4);
-    skin.path_constraints.push(6);
-    skin.physics_constraints.push(8);
-    skin.slider_constraints.push(10);
+    skin.constraints_mut().extend([
+        SkinConstraintEntry::new(SkinConstraintKind::Ik, 2),
+        SkinConstraintEntry::new(SkinConstraintKind::Transform, 4),
+        SkinConstraintEntry::new(SkinConstraintKind::Path, 6),
+        SkinConstraintEntry::new(SkinConstraintKind::Physics, 8),
+        SkinConstraintEntry::new(SkinConstraintKind::Slider, 10),
+    ]);
 
     assert_eq!(
-        skin.get_constraints()
-            .map(|entry| (entry.get_kind(), entry.get_index()))
+        skin.constraints()
+            .iter()
+            .map(|entry| (entry.kind(), entry.index()))
             .collect::<Vec<_>>(),
         vec![
             (crate::SkinConstraintKind::Ik, 2),
@@ -1168,45 +1143,14 @@ fn skeleton_data_skins_and_events_follow_cpp_order_after_json_parse() {
     .expect("parse skeleton json");
 
     assert_eq!(
-        data.skins
-            .iter()
-            .map(|skin| skin.name.as_str())
-            .collect::<Vec<_>>(),
+        data.skins.iter().map(SkinData::name).collect::<Vec<_>>(),
         vec!["skin-b", "default", "skin-a"]
     );
     assert_eq!(
         data.events
             .iter()
-            .map(|event| event.get_name())
+            .map(|event| event.name())
             .collect::<Vec<_>>(),
         vec!["event-b", "event-a"]
     );
-}
-
-fn empty_animation(name: &str) -> Animation {
-    Animation {
-        name: name.to_string(),
-        duration: 0.0,
-        color: crate::Animation::DEFAULT_COLOR,
-        event_timeline: None,
-        bone_timelines: Vec::new(),
-        deform_timelines: Vec::new(),
-        sequence_timelines: Vec::new(),
-        slot_attachment_timelines: Vec::new(),
-        slot_color_timelines: Vec::new(),
-        slot_rgb_timelines: Vec::new(),
-        slot_alpha_timelines: Vec::new(),
-        slot_rgba2_timelines: Vec::new(),
-        slot_rgb2_timelines: Vec::new(),
-        ik_constraint_timelines: Vec::new(),
-        transform_constraint_timelines: Vec::new(),
-        path_constraint_timelines: Vec::new(),
-        physics_constraint_timelines: Vec::new(),
-        physics_reset_timelines: Vec::new(),
-        slider_time_timelines: Vec::new(),
-        slider_mix_timelines: Vec::new(),
-        draw_order_timeline: None,
-        draw_order_folder_timelines: Vec::new(),
-        timeline_order: Vec::new(),
-    }
 }

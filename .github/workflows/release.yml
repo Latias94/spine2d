@@ -9,6 +9,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -75,37 +78,57 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy (spine2d)
-        run: cargo clippy -p spine2d --all-targets --features json,binary -- -D warnings
+      - name: Clippy (spine2d minimal & full)
+        run: |
+          cargo clippy --locked -p spine2d --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
 
-      - name: Clippy (spine2d-wgpu, wgpu 29)
-        run: cargo clippy -p spine2d-wgpu --all-targets --features json -- -D warnings
+      - name: Clippy (spine2d-wgpu)
+        run: cargo clippy --locked -p spine2d-wgpu --all-targets --all-features -- -D warnings
 
-      - name: Clippy (spine2d-wgpu, wgpu 30)
-        run: cargo clippy -p spine2d-wgpu --no-default-features --features json,wgpu-30 --lib --example basic -- -D warnings
+      - name: Clippy (spine2d-web)
+        run: cargo clippy --locked -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
 
-      - name: Clippy (spine2d-web, wgpu 29)
-        run: cargo clippy -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
+      - name: Clippy (spine2d-bevy)
+        run: cargo clippy --locked -p spine2d-bevy --all-targets -- -D warnings
 
-      - name: Clippy (spine2d-web, wgpu 30)
-        run: cargo clippy -p spine2d-web --target wasm32-unknown-unknown --no-default-features --features wgpu-30 -- -D warnings
+      - name: Test (spine2d minimal & full)
+        run: |
+          cargo test --locked -p spine2d --no-default-features
+          cargo test --locked -p spine2d --features json,binary,bytemuck
+
+      - name: Test (spine2d-wgpu)
+        env:
+          SPINE2D_WGPU_REQUIRE_ADAPTER: "1"
+        run: cargo test --locked -p spine2d-wgpu --all-features --all-targets
 
       - name: Test (spine2d-web)
-        run: cargo test -p spine2d-web
+        run: cargo test --locked -p spine2d-web
 
-      - name: Test (spine2d)
-        run: cargo test -p spine2d --features json,binary
+      - name: Test (spine2d-bevy)
+        run: cargo test --locked -p spine2d-bevy
 
-      - name: Check (spine2d-bevy)
-        run: cargo check -p spine2d-bevy
+      - name: Check examples (spine2d-bevy)
+        run: cargo check --locked -p spine2d-bevy --examples
+
+      - name: Rustdoc & doctests
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps -p spine2d --features json,binary,bytemuck
+          cargo doc --locked --no-deps -p spine2d-wgpu --all-features
+          cargo doc --locked --no-deps -p spine2d-bevy
+          cargo test --locked --doc -p spine2d --features json,binary,bytemuck
+          cargo test --locked --doc -p spine2d-wgpu --all-features
+          cargo test --locked --doc -p spine2d-bevy
 
       - name: Cargo package (spine2d)
-        run: cargo package -p spine2d
+        run: cargo package --locked -p spine2d
       # NOTE: We intentionally do not run `cargo package -p spine2d-wgpu` here.
       # For workspace crates, packaging simulates crates.io publishing and resolves
       # `spine2d = { version = "^X.Y.Z" }` from the crates.io index, which will fail
@@ -115,9 +138,15 @@ jobs:
     name: Publish to crates.io
     runs-on: ubuntu-latest
     needs: test
+    environment: crates.io
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -128,17 +157,28 @@ jobs:
       - name: Install Linux dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
 
+      - name: Authenticate with crates.io (OIDC)
+        id: crates-io-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Publish crates
         shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
         run: |
           set -euo pipefail
+
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::Missing temporary crates.io token from OIDC authentication." >&2
+            exit 1
+          fi
 
           publish_crate() {
             local package="$1"
             local attempt output
 
             for attempt in 1 2 3 4 5 6 7 8 9 10; do
-              if output="$(cargo publish -p "$package" --token "${{ secrets.CARGO_REGISTRY_TOKEN }}" 2>&1)"; then
+              if output="$(cargo publish -p "$package" 2>&1)"; then
                 printf '%s\n' "$output"
                 return 0
               fi
@@ -148,6 +188,11 @@ jobs:
               if printf '%s\n' "$output" | grep -Eqi 'already (uploaded|published|exists)|is already uploaded'; then
                 echo "$package is already published; skipping."
                 return 0
+              fi
+
+              if printf '%s\n' "$output" | grep -Eqi 'status 401|status 403|unauthorized|forbidden|authentication failed|this token does not have'; then
+                echo "::error::$package publish rejected by crates.io authentication/authorization; verify Trusted Publishing config for $package." >&2
+                return 1
               fi
 
               echo "$package publish failed (attempt $attempt), waiting for crates.io index..."

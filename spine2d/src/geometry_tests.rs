@@ -10,10 +10,10 @@ fn assert_approx(actual: f32, expected: f32) {
 
 #[test]
 fn triangulator_matches_spine_c_unit_test_rectangle() {
-    let triangulator = Triangulator;
+    let mut triangulator = Triangulator::new();
 
     let polygon = vec![0.0, 0.0, 100.0, 0.0, 100.0, 100.0, 0.0, 100.0];
-    let triangles = triangulator.triangulate(&polygon);
+    let triangles = triangulator.triangulate(&polygon).to_vec();
     assert_eq!(triangles, vec![3, 0, 1, 3, 1, 2]);
 
     let polys = triangulator.decompose(&polygon, &triangles);
@@ -40,10 +40,12 @@ fn skeleton_clipper_clip_triangles_matches_spine_c_unit_test() {
 
     let vertices = vec![0.0, 0.0, 100.0, 0.0, 50.0, 150.0];
     let uvs = vec![0.0, 0.0, 1.0, 0.0, 0.5, 1.0];
-    let indices: Vec<u16> = vec![0, 1, 2];
+    let indices: Vec<u32> = vec![0, 1, 2];
 
-    let (clipped_vertices, clipped_uvs, clipped_indices) =
-        clipper.clip_triangles(&vertices, &indices, &uvs, 2);
+    clipper.clip_triangles(&vertices, &indices, &uvs, 2);
+    let clipped_vertices = clipper.clipped_vertices();
+    let clipped_uvs = clipper.clipped_uvs();
+    let clipped_indices = clipper.clipped_triangles();
 
     let expected_vertices = vec![
         76.666_664, 70.0, 23.333_334, 70.0, 16.666_672, 50.0, 83.333_33, 50.0,
@@ -73,10 +75,12 @@ fn skeleton_clipper_inverse_keeps_triangles_outside_clip_polygon() {
 
     let vertices = vec![0.0, 0.0, 100.0, 0.0, 50.0, 150.0];
     let uvs = vec![0.0, 0.0, 1.0, 0.0, 0.5, 1.0];
-    let indices: Vec<u16> = vec![0, 1, 2];
+    let indices: Vec<u32> = vec![0, 1, 2];
 
-    let (clipped_vertices, clipped_uvs, clipped_indices) =
-        clipper.clip_triangles(&vertices, &indices, &uvs, 2);
+    clipper.clip_triangles(&vertices, &indices, &uvs, 2);
+    let clipped_vertices = clipper.clipped_vertices();
+    let clipped_uvs = clipper.clipped_uvs();
+    let clipped_indices = clipper.clipped_triangles();
 
     let expected_vertices = vec![
         76.666_664, 70.0, 50.0, 150.0, 23.333_334, 70.0, 16.666_672, 50.0, 0.0, 0.0, 100.0, 0.0,

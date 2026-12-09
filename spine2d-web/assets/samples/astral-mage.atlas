@@ -1,0 +1,49 @@
+astral-mage.png
+size: 1024,704
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+staff
+  bounds: 8,8,86,264
+tail
+  bounds: 102,8,182,218
+cape
+  bounds: 292,8,288,188
+head
+  bounds: 588,8,207,169
+head_blink
+  bounds: 803,8,207,169
+leg_r
+  bounds: 8,280,56,161
+torso_lower
+  bounds: 72,280,192,160
+hat_front
+  bounds: 272,280,275,156
+leg_l
+  bounds: 555,280,73,153
+glow_orb
+  bounds: 636,280,128,128
+glow_orb_warm
+  bounds: 772,280,128,128
+hat_back
+  bounds: 8,449,260,126
+arm_l
+  bounds: 276,449,145,126
+arm_r_sleeve
+  bounds: 429,449,121,118
+crystal_cyan
+  bounds: 558,449,73,74
+crystal_ruby
+  bounds: 639,449,73,74
+charm
+  bounds: 720,449,42,68
+torso_capelet
+  bounds: 770,449,147,65
+sparkle
+  bounds: 925,449,64,64
+sparkle_warm
+  bounds: 8,583,64,64
+arm_r_fingers
+  bounds: 80,583,20,26
+skirt_back
+  bounds: 588,188,183,30

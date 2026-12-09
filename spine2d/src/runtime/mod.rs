@@ -1,18 +1,29 @@
 mod animation;
 mod animation_state;
+mod physics_movement;
 mod skeleton;
 
-pub use animation::*;
-pub use animation_state::*;
-pub use skeleton::*;
+pub use animation::{MixFrom, MixInterpolation};
+pub use animation_state::{
+    AnimationEventRecord, AnimationInput, AnimationState, AnimationStateData,
+    AnimationStateDataMut, AnimationStateEvent, AnimationStateListener, MixKeyInput, TrackEntry,
+    TrackEntryHandle, TrackEntryListener,
+};
+pub use physics_movement::{
+    PhysicsMovementAdapter, PhysicsMovementTransform, SkeletonPhysicsMovement,
+};
+pub use skeleton::{
+    ActiveSkin, Bone, BoneLocalPose, ConstraintRef, ConstraintRefMut, IkConstraint,
+    IkConstraintPose, PathConstraint, PathConstraintPose, Physics, PhysicsConstraint,
+    PhysicsConstraintPose, Skeleton, SkeletonConstraintLookup, SliderConstraint,
+    SliderConstraintPose, Slot, SlotPose, TransformConstraint, TransformConstraintPose,
+    UpdateCacheItem,
+};
 
-#[cfg(any(test, feature = "json", feature = "binary"))]
-pub(crate) fn finalize_animation(mut animation: crate::Animation) -> crate::Animation {
-    if animation.timeline_order.is_empty() {
-        animation.timeline_order = crate::model::timeline_order_for_animation(&animation);
-    }
-    animation
-}
+pub(crate) use animation::{PublicAnimationApply, apply_animation_public};
+pub(crate) use skeleton::vertices::{
+    compute_attachment_world_vertices, region_local_vertices_with_atlas_region,
+};
 
 #[cfg(all(test, feature = "json"))]
 mod animation_state_tests;

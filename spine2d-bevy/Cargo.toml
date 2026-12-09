@@ -1,22 +1,27 @@
 [package]
 name = "spine2d-bevy"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/spine2d-bevy"
-description = "Bevy integration backend for the spine2d runtime"
+description = "Bevy 0.20 integration backend for the spine2d runtime"
 readme = "../README.md"
+keywords = ["spine", "spine2d", "bevy", "animation", "skeletal"]
+categories = ["game-development", "rendering"]
 
 [dependencies]
-bevy = "0.19.0"
-spine2d = { path = "../spine2d", version = "0.5.0", features = ["json", "binary"] }
-anyhow = "1.0"
+bevy = "0.20"
+spine2d = { path = "../spine2d", version = "0.6.0", default-features = false, features = ["json", "binary"] }
+thiserror.workspace = true
 
 [dev-dependencies]
-bevy_egui = "0.41"
-serde = { workspace = true }
-serde_json = { workspace = true }
+bevy_egui = "0.43"
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[package.metadata.docs.rs]
+rustdoc-args = ["--cfg", "docsrs"]

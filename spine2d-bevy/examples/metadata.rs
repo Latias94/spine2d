@@ -1,67 +1,70 @@
-use bevy::{asset::AssetPlugin, prelude::*, window::WindowPlugin};
-use spine2d_bevy::{Spine, Spine2dPlugin, SpineSkeletonAsset};
+//! Inspect the animations, skins, events, and rig counts in a loaded [`SpineSkeletonAsset`].
+//!
+//! Run with `cargo run --locked -p spine2d-bevy --example metadata`.
+//! The HUD fills in as soon as the skeleton loads. No keyboard input is needed.
 
-#[derive(Resource)]
-struct DemoSkeleton(Handle<SpineSkeletonAsset>);
+#[path = "support/app.rs"]
+mod app;
+#[path = "support/hud.rs"]
+mod hud;
 
-#[derive(Resource, Default)]
-struct MetadataLogged(bool);
+use bevy::prelude::*;
+use spine2d_bevy::{Spine, SpineSkeletonAsset};
 
 fn main() {
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin {
-                    file_path: "../spine2d-web/assets".to_owned(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "spine2d-bevy metadata".into(),
-                        resolution: (800, 600).into(),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
-        .add_plugins(Spine2dPlugin)
-        .init_resource::<MetadataLogged>()
+    app::create(app::DEMO_ROOT, "Spine · Skeleton metadata", (800, 600))
         .add_systems(Startup, setup)
-        .add_systems(Update, log_loaded_metadata)
+        .add_systems(Update, show_metadata)
         .run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(Camera2d);
-
-    let skeleton = asset_server.load("demo.json");
-    let atlas = asset_server.load("demo.atlas");
-
-    commands.insert_resource(DemoSkeleton(skeleton.clone()));
     commands.spawn((
-        Spine::new(skeleton, atlas).with_animation_name("spin", true),
-        Transform::from_scale(Vec3::splat(1.5)),
+        Spine::new(assets.load("demo.json"), assets.load("demo.atlas"))
+            .with_animation_name("spin", true),
+        Transform::from_xyz(64.0, -40.0, 0.0).with_scale(Vec3::splat(1.3)),
     ));
+    hud::spawn(
+        &mut commands,
+        "Skeleton metadata",
+        "Loading skeleton...",
+        "Bundled demo.json",
+    );
 }
 
-fn log_loaded_metadata(
-    skeleton: Res<DemoSkeleton>,
-    skeleton_assets: Res<Assets<SpineSkeletonAsset>>,
-    mut logged: ResMut<MetadataLogged>,
+fn show_metadata(
+    spine: Single<&Spine>,
+    skeletons: Res<Assets<SpineSkeletonAsset>>,
+    mut status: Single<&mut Text, With<hud::Status>>,
+    mut shown: Local<bool>,
 ) {
-    if logged.0 {
+    if *shown {
         return;
     }
-
-    let Some(asset) = skeleton_assets.get(&skeleton.0) else {
+    let Some(asset) = skeletons.get(spine.skeleton_handle()) else {
         return;
     };
+    let data = asset.data();
+    let names = asset.info();
+    let summary = format!(
+        "Bones {}  |  Slots {}  |  Constraints {}\nAnimations  {}\nSkins  {}\nEvents  {}",
+        data.bones().len(),
+        data.slots().len(),
+        data.constraints().len(),
+        labels(&names.animations),
+        labels(&names.skins),
+        labels(&names.events),
+    );
+    info!("Spine skeleton metadata\n{summary}");
+    **status = Text::new(summary);
+    *shown = true;
+}
 
-    let info = asset.info();
-    info!("animations: {:?}", info.animations);
-    info!("skins: {:?}", info.skins);
-    info!("events: {:?}", info.events);
-    info!("has spin animation: {}", asset.has_animation("spin"));
-    info!("has default skin: {}", asset.has_skin("default"));
-    logged.0 = true;
+fn labels(names: &[&str]) -> String {
+    if names.is_empty() {
+        "None".into()
+    } else {
+        names.join(", ")
+    }
 }

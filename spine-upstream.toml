@@ -1,6 +1,8 @@
 [spine_runtimes]
 repo = "https://github.com/EsotericSoftware/spine-runtimes"
-ref_kind = "tag"
-rev = "spine-ts-4.3.8"
-commit = "8e12b1250ab88c0f890849ea45aab80338cead63"
-description = "Latest verified Spine 4.3 tag used as a reproducibility anchor. Runtime behaviour is compared against spine-cpp."
+ref_kind = "commit"
+rev = "75a8048c23631ca7f4bc03683bdb95e0ba649b89"
+commit = "75a8048c23631ca7f4bc03683bdb95e0ba649b89"
+comparison_branch = "4.3"
+latest_tag = "spine-ts-4.3.13"
+description = "Pinned Spine 4.3 HEAD commit used as the reproducibility anchor. Default runtime arbiter is spine-cpp at this commit; named deviations (U5 libGDX, U6 TS) are documented in docs/decisions.md."

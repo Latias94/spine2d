@@ -16,6 +16,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -62,6 +63,10 @@ fn golden_skel_path(name: &str) -> PathBuf {
 }
 
 fn assert_approx(label: &str, actual: f32, expected: f32, abs_eps: f32) {
+    assert!(
+        actual.is_finite() && expected.is_finite(),
+        "{label}: non-finite value (expected {expected}, got {actual})"
+    );
     let diff = (actual - expected).abs();
     let rel_eps = 2e-7_f32;
     let tol = abs_eps + rel_eps * expected.abs().max(actual.abs());
@@ -69,6 +74,12 @@ fn assert_approx(label: &str, actual: f32, expected: f32, abs_eps: f32) {
         diff <= tol,
         "{label}: expected {expected}, got {actual} (diff {diff}, abs_eps {abs_eps}, rel_eps {rel_eps}, tol {tol})"
     );
+}
+
+#[test]
+#[should_panic(expected = "non-finite")]
+fn assert_approx_rejects_infinite_actual_against_finite_expected() {
+    assert_approx("inf_check", f32::INFINITY, 1.0, 1e-3);
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -213,6 +224,14 @@ struct PhysicsConstraintDump {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+struct SliderConstraintDump {
+    name: String,
+    time: f32,
+    mix: f32,
+    active: i32,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 struct DebugDump {
     slot: String,
     #[serde(
@@ -235,6 +254,8 @@ struct PoseDump {
     slots: Vec<SlotDump>,
     #[serde(rename = "drawOrder")]
     draw_order: Vec<i32>,
+    #[serde(default, rename = "rawDrawOrder")]
+    raw_draw_order: Vec<i32>,
     #[serde(default, rename = "ikConstraints")]
     ik_constraints: Vec<IkConstraintDump>,
     #[serde(default, rename = "transformConstraints")]
@@ -243,6 +264,8 @@ struct PoseDump {
     path_constraints: Vec<PathConstraintDump>,
     #[serde(default, rename = "physicsConstraints")]
     physics_constraints: Vec<PhysicsConstraintDump>,
+    #[serde(default, rename = "sliderConstraints")]
+    slider_constraints: Vec<SliderConstraintDump>,
     debug: Option<DebugDump>,
 }
 
@@ -270,25 +293,26 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|b| b.name.as_str())
                 .unwrap_or("<unknown>");
+            let a = bone.applied();
             BoneDump {
                 name: name.to_string(),
                 active: if bone.active { 1 } else { 0 },
                 world: WorldDump {
-                    a: bone.a,
-                    b: bone.b,
-                    c: bone.c,
-                    d: bone.d,
-                    x: bone.world_x,
-                    y: bone.world_y,
+                    a: bone.a(),
+                    b: bone.b(),
+                    c: bone.c(),
+                    d: bone.d(),
+                    x: bone.world_x(),
+                    y: bone.world_y(),
                 },
                 applied: AppliedDump {
-                    x: bone.ax,
-                    y: bone.ay,
-                    rotation: bone.arotation,
-                    scale_x: bone.ascale_x,
-                    scale_y: bone.ascale_y,
-                    shear_x: bone.ashear_x,
-                    shear_y: bone.ashear_y,
+                    x: a.x,
+                    y: a.y,
+                    rotation: a.rotation,
+                    scale_x: a.scale_x,
+                    scale_y: a.scale_y,
+                    shear_x: a.shear_x,
+                    shear_y: a.shear_y,
                 },
             }
         })
@@ -305,12 +329,10 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|s| s.name.as_str())
                 .unwrap_or("<unknown>");
-            let attachment = slot
-                .get_applied_attachment(skeleton)
-                .map(|a| AttachmentDump {
-                    name: a.get_name().to_string(),
-                });
-            let dark = slot.get_applied_dark_color();
+            let attachment = slot.applied_attachment().map(|a| AttachmentDump {
+                name: a.name().to_string(),
+            });
+            let dark = slot.applied_dark_color();
             let dark_color = if slot.applied_has_dark_color() {
                 [dark[0], dark[1], dark[2], 1.0]
             } else {
@@ -318,17 +340,24 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
             };
             SlotDump {
                 name: name.to_string(),
-                color: slot.get_applied_color(),
+                color: slot.applied_color(),
                 has_dark: if slot.applied_has_dark_color() { 1 } else { 0 },
                 dark_color,
-                sequence_index: slot.get_applied_sequence_index(),
+                sequence_index: slot.applied_sequence_index(),
                 attachment,
             }
         })
         .collect();
 
     let draw_order = skeleton
-        .get_draw_order()
+        .draw_order()
+        .iter()
+        .copied()
+        .map(|i| i as i32)
+        .collect();
+
+    let raw_draw_order = skeleton
+        .draw_order_pose()
         .iter()
         .copied()
         .map(|i| i as i32)
@@ -345,11 +374,12 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|d| d.name.as_str())
                 .unwrap_or("<unknown>");
+            let p = c.applied();
             IkConstraintDump {
                 name: name.to_string(),
-                mix: c.mix,
-                softness: c.softness,
-                bend_direction: c.bend_direction as f32,
+                mix: p.mix,
+                softness: p.softness,
+                bend_direction: p.bend_direction as f32,
                 active: if c.active { 1.0 } else { 0.0 },
             }
         })
@@ -366,14 +396,15 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|d| d.name.as_str())
                 .unwrap_or("<unknown>");
+            let p = c.applied();
             TransformConstraintDump {
                 name: name.to_string(),
-                mix_rotate: c.mix_rotate,
-                mix_x: c.mix_x,
-                mix_y: c.mix_y,
-                mix_scale_x: c.mix_scale_x,
-                mix_scale_y: c.mix_scale_y,
-                mix_shear_y: c.mix_shear_y,
+                mix_rotate: p.mix_rotate,
+                mix_x: p.mix_x,
+                mix_y: p.mix_y,
+                mix_scale_x: p.mix_scale_x,
+                mix_scale_y: p.mix_scale_y,
+                mix_shear_y: p.mix_shear_y,
                 active: if c.active { 1.0 } else { 0.0 },
             }
         })
@@ -390,13 +421,14 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|d| d.name.as_str())
                 .unwrap_or("<unknown>");
+            let p = c.applied();
             PathConstraintDump {
                 name: name.to_string(),
-                position: c.position,
-                spacing: c.spacing,
-                mix_rotate: c.mix_rotate,
-                mix_x: c.mix_x,
-                mix_y: c.mix_y,
+                position: p.position,
+                spacing: p.spacing,
+                mix_rotate: p.mix_rotate,
+                mix_x: p.mix_x,
+                mix_y: p.mix_y,
                 active: if c.active { 1.0 } else { 0.0 },
             }
         })
@@ -413,15 +445,16 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
                 .get(i)
                 .map(|d| d.name.as_str())
                 .unwrap_or("<unknown>");
+            let p = c.applied();
             PhysicsConstraintDump {
                 name: name.to_string(),
-                inertia: c.inertia,
-                strength: c.strength,
-                damping: c.damping,
-                mass_inverse: c.mass_inverse,
-                wind: c.wind,
-                gravity: c.gravity,
-                mix: c.mix,
+                inertia: p.inertia,
+                strength: p.strength,
+                damping: p.damping,
+                mass_inverse: p.mass_inverse,
+                wind: p.wind,
+                gravity: p.gravity,
+                mix: p.mix,
                 reset: if c.reset { 1 } else { 0 },
                 ux: c.ux,
                 uy: c.uy,
@@ -444,6 +477,27 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
         })
         .collect();
 
+    let slider_constraints = skeleton
+        .slider_constraints
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let name = skeleton
+                .data
+                .slider_constraints
+                .get(i)
+                .map(|d| d.name.as_str())
+                .unwrap_or("<unknown>");
+            let p = c.applied();
+            SliderConstraintDump {
+                name: name.to_string(),
+                time: p.time,
+                mix: p.mix,
+                active: if c.active { 1 } else { 0 },
+            }
+        })
+        .collect();
+
     let debug = debug_slot.map(|slot_name| {
         let i = slot_index(&skeleton.data, slot_name);
         DebugDump {
@@ -451,7 +505,7 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
             world_vertices: skeleton
                 .slots
                 .get(i)
-                .and_then(|slot| slot.get_applied_attachment(skeleton))
+                .and_then(|slot| slot.applied_attachment())
                 .and_then(|attachment| attachment.compute_world_vertices(skeleton, i))
                 .unwrap_or_default(),
         }
@@ -461,10 +515,12 @@ fn dump_pose(skeleton: &Skeleton, _time: f32, debug_slot: Option<&str>) -> PoseD
         bones,
         slots,
         draw_order,
+        raw_draw_order,
         ik_constraints,
         transform_constraints,
         path_constraints,
         physics_constraints,
+        slider_constraints,
         debug,
     }
 }
@@ -583,6 +639,12 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
     }
 
     assert_eq!(rust.draw_order, cpp.draw_order, "drawOrder mismatch");
+    if !cpp.raw_draw_order.is_empty() {
+        assert_eq!(
+            rust.raw_draw_order, cpp.raw_draw_order,
+            "rawDrawOrder mismatch"
+        );
+    }
 
     let rust_ik: HashMap<_, _> = rust
         .ik_constraints
@@ -599,6 +661,10 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
         let c = cpp_ik
             .get(name)
             .unwrap_or_else(|| panic!("missing ik constraint in cpp: {name}"));
+        assert_approx(&format!("ik {name} active"), r.active, c.active, eps);
+        if r.active == 0.0 && c.active == 0.0 {
+            continue;
+        }
         assert_approx(&format!("ik {name} mix"), r.mix, c.mix, eps);
         assert_approx(&format!("ik {name} softness"), r.softness, c.softness, eps);
         assert_approx(
@@ -607,7 +673,6 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
             c.bend_direction,
             eps,
         );
-        assert_approx(&format!("ik {name} active"), r.active, c.active, eps);
     }
 
     let rust_tc: HashMap<_, _> = rust
@@ -625,6 +690,14 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
         let c = cpp_tc
             .get(name)
             .unwrap_or_else(|| panic!("missing transform constraint in cpp: {name}"));
+        assert_approx(&format!("transform {name} active"), r.active, c.active, eps);
+        // Upstream `spine-cpp@75a8048c` has a multiple-inheritance shadowing bug where
+        // `Skeleton::updateCache` writes `Constraint::_active` while `isActive()` reads
+        // `PosedActive::_active` (always true), causing inactive constraint timelines to mutate
+        // unused poses. `spine-libgdx`, `spine-ts`, and `spine2d` skip inactive constraints.
+        if r.active == 0.0 && c.active == 0.0 {
+            continue;
+        }
         assert_approx(
             &format!("transform {name} mixRotate"),
             r.mix_rotate,
@@ -651,7 +724,6 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
             c.mix_shear_y,
             eps,
         );
-        assert_approx(&format!("transform {name} active"), r.active, c.active, eps);
     }
 
     let rust_pc: HashMap<_, _> = rust
@@ -669,6 +741,10 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
         let c = cpp_pc
             .get(name)
             .unwrap_or_else(|| panic!("missing path constraint in cpp: {name}"));
+        assert_approx(&format!("path {name} active"), r.active, c.active, eps);
+        if r.active == 0.0 && c.active == 0.0 {
+            continue;
+        }
         assert_approx(
             &format!("path {name} position"),
             r.position,
@@ -684,7 +760,6 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
         );
         assert_approx(&format!("path {name} mixX"), r.mix_x, c.mix_x, eps);
         assert_approx(&format!("path {name} mixY"), r.mix_y, c.mix_y, eps);
-        assert_approx(&format!("path {name} active"), r.active, c.active, eps);
     }
 
     let rust_phys: HashMap<_, _> = rust
@@ -821,6 +896,33 @@ fn assert_pose_parity(rust: &PoseDump, cpp: &PoseDump, eps: f32) {
         );
     }
 
+    if !cpp.slider_constraints.is_empty() || !rust.slider_constraints.is_empty() {
+        let rust_sl: HashMap<_, _> = rust
+            .slider_constraints
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        let cpp_sl: HashMap<_, _> = cpp
+            .slider_constraints
+            .iter()
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        let mut sl_names: BTreeSet<&str> = BTreeSet::new();
+        sl_names.extend(rust_sl.keys().copied());
+        sl_names.extend(cpp_sl.keys().copied());
+        for name in sl_names {
+            let r = rust_sl
+                .get(name)
+                .unwrap_or_else(|| panic!("missing slider constraint in rust: {name}"));
+            let c = cpp_sl
+                .get(name)
+                .unwrap_or_else(|| panic!("missing slider constraint in cpp: {name}"));
+            assert_eq!(r.active, c.active, "slider {name} active mismatch");
+            assert_approx(&format!("slider {name} time"), r.time, c.time, eps);
+            assert_approx(&format!("slider {name} mix"), r.mix, c.mix, eps);
+        }
+    }
+
     match (&rust.debug, &cpp.debug) {
         (None, None) => {}
         (Some(_), None) => panic!("rust debug exists but cpp debug is missing"),
@@ -881,7 +983,7 @@ fn step_with_physics(
     state.update(dt);
     state.apply(skeleton);
     skeleton.update(dt);
-    skeleton.update_world_transform_with_physics(physics);
+    skeleton.update_world_transform(physics);
 }
 
 #[test]
@@ -893,10 +995,10 @@ fn oracle_mix_and_match_skin_switch_backpack_to_hat_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("accessories/backpack"));
+    skeleton.set_skin("accessories/backpack").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("accessories/hat-red-yellow"));
+    skeleton.set_skin("accessories/hat-red-yellow").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     let rust = dump_pose(&skeleton, 0.0, None);
@@ -916,10 +1018,10 @@ fn oracle_skel_mix_and_match_skin_switch_backpack_to_hat_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("accessories/backpack"));
+    skeleton.set_skin("accessories/backpack").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("accessories/hat-red-yellow"));
+    skeleton.set_skin("accessories/hat-red-yellow").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     let rust = dump_pose(&skeleton, 0.0, None);
@@ -936,7 +1038,7 @@ fn oracle_diamond_idle_rotating_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
 
     let dt = 0.5;
     step(&mut state, &mut skeleton, dt);
@@ -953,8 +1055,8 @@ fn oracle_diamond_idle_rotating_plus_rotation_add_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "rotation", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "rotation", true).unwrap();
     entry.set_additive(&mut state, true);
 
     let dt = 0.5;
@@ -974,8 +1076,8 @@ fn oracle_diamond_idle_rotating_plus_idle_still_add_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "idle-still", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "idle-still", true).unwrap();
     entry.set_additive(&mut state, true);
 
     let dt = 0.5;
@@ -995,10 +1097,10 @@ fn oracle_diamond_idle_rotating_plus_idle_still_add_to_empty_mix0_2_t0_1_matches
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "idle-still", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "idle-still", true).unwrap();
     entry.set_additive(&mut state, true);
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -1018,7 +1120,7 @@ fn oracle_skel_diamond_idle_rotating_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
 
     let dt = 0.5;
     step(&mut state, &mut skeleton, dt);
@@ -1036,8 +1138,8 @@ fn oracle_skel_diamond_idle_rotating_plus_idle_still_add_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "idle-still", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "idle-still", true).unwrap();
     entry.set_additive(&mut state, true);
 
     let dt = 0.5;
@@ -1058,10 +1160,10 @@ fn oracle_skel_diamond_idle_rotating_plus_idle_still_add_to_empty_mix0_2_t0_1_ma
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "idle-still", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "idle-still", true).unwrap();
     entry.set_additive(&mut state, true);
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -1081,8 +1183,8 @@ fn oracle_skel_diamond_idle_rotating_plus_rotation_add_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle-rotating", true);
-    let entry = state.set_animation(1, "rotation", true);
+    state.set_animation(0, "idle-rotating", true).unwrap();
+    let entry = state.set_animation(1, "rotation", true).unwrap();
     entry.set_additive(&mut state, true);
 
     let dt = 0.5;
@@ -1102,7 +1204,7 @@ fn oracle_diamond_disappear_t0_8_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "disappear", false);
+    state.set_animation(0, "disappear", false).unwrap();
 
     let dt = 0.8;
     step(&mut state, &mut skeleton, dt);
@@ -1119,7 +1221,9 @@ fn oracle_diamond_size_changing_rotation_t3_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "size-changing-rotation", false);
+    state
+        .set_animation(0, "size-changing-rotation", false)
+        .unwrap();
 
     let dt = 3.0;
     step(&mut state, &mut skeleton, dt);
@@ -1137,7 +1241,7 @@ fn oracle_skel_diamond_disappear_t0_8_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "disappear", false);
+    state.set_animation(0, "disappear", false).unwrap();
 
     let dt = 0.8;
     step(&mut state, &mut skeleton, dt);
@@ -1155,7 +1259,9 @@ fn oracle_skel_diamond_size_changing_rotation_t3_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "size-changing-rotation", false);
+    state
+        .set_animation(0, "size-changing-rotation", false)
+        .unwrap();
 
     let dt = 3.0;
     step(&mut state, &mut skeleton, dt);
@@ -1176,11 +1282,11 @@ fn oracle_mix_and_match_skin_switch_hat_aware_t0_1667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("accessories/backpack"));
+    skeleton.set_skin("accessories/backpack").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("accessories/hat-red-yellow"));
-    state.set_animation(0, "aware", true);
+    skeleton.set_skin("accessories/hat-red-yellow").unwrap();
+    state.set_animation(0, "aware", true).unwrap();
     step(&mut state, &mut skeleton, 0.1667);
 
     let rust = dump_pose(&skeleton, 0.1667, None);
@@ -1200,11 +1306,11 @@ fn oracle_skel_mix_and_match_skin_switch_hat_aware_t0_1667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("accessories/backpack"));
+    skeleton.set_skin("accessories/backpack").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("accessories/hat-red-yellow"));
-    state.set_animation(0, "aware", true);
+    skeleton.set_skin("accessories/hat-red-yellow").unwrap();
+    state.set_animation(0, "aware", true).unwrap();
     step(&mut state, &mut skeleton, 0.1667);
 
     let rust = dump_pose(&skeleton, 0.1667, None);
@@ -1223,13 +1329,13 @@ fn oracle_mix_and_match_walk_plus_dress_up_add_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("full-skins/boy"));
+    skeleton.set_skin("full-skins/boy").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let dress_up = state.set_animation(1, "dress-up", true);
+    let dress_up = state.set_animation(1, "dress-up", true).unwrap();
     dress_up.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.3);
 
@@ -1250,13 +1356,13 @@ fn oracle_skel_mix_and_match_walk_plus_dress_up_add_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("full-skins/boy"));
+    skeleton.set_skin("full-skins/boy").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let dress_up = state.set_animation(1, "dress-up", true);
+    let dress_up = state.set_animation(1, "dress-up", true).unwrap();
     dress_up.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.3);
 
@@ -1274,8 +1380,8 @@ fn oracle_goblins_walk_dagger_deform_vertices_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("right-hand-item"));
@@ -1290,8 +1396,8 @@ fn oracle_goblins_walk_skin_goblin_left_foot_deform_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("left-foot"));
@@ -1308,8 +1414,8 @@ fn oracle_goblins_walk_skin_goblingirl_left_foot_deform_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblingirl"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblingirl").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("left-foot"));
@@ -1326,8 +1432,8 @@ fn oracle_goblins_walk_skin_goblin_left_foot_deform_jitter_dt_t0_3_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1349,8 +1455,8 @@ fn oracle_goblins_walk_skin_goblingirl_left_foot_deform_jitter_dt_t0_3_matches_c
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblingirl"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblingirl").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1373,8 +1479,8 @@ fn oracle_skel_goblins_walk_dagger_deform_vertices_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("right-hand-item"));
@@ -1391,7 +1497,7 @@ fn oracle_stretchyman_sneak_t1_366667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "sneak", true);
+    state.set_animation(0, "sneak", true).unwrap();
     step(&mut state, &mut skeleton, 1.366_667);
 
     let rust = dump_pose(&skeleton, 1.366_667, Some("back-leg-path"));
@@ -1409,7 +1515,7 @@ fn oracle_skel_stretchyman_sneak_t1_366667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "sneak", true);
+    state.set_animation(0, "sneak", true).unwrap();
     step(&mut state, &mut skeleton, 1.366_667);
 
     let rust = dump_pose(&skeleton, 1.366_667, Some("back-leg-path"));
@@ -1424,7 +1530,7 @@ fn oracle_hero_idle_head_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head"));
@@ -1439,7 +1545,7 @@ fn oracle_hero_idle_head_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1459,10 +1565,10 @@ fn oracle_hero_idle_plus_run_add_head_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -1480,7 +1586,7 @@ fn oracle_hero_idle_plus_run_add_head_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1488,7 +1594,7 @@ fn oracle_hero_idle_plus_run_add_head_deform_jitter_dt_t0_55_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1511,14 +1617,14 @@ fn oracle_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_t0_55_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head"));
@@ -1535,7 +1641,7 @@ fn oracle_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_55_mat
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1543,7 +1649,7 @@ fn oracle_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1552,7 +1658,7 @@ fn oracle_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1575,7 +1681,7 @@ fn oracle_skel_hero_idle_head_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head"));
@@ -1591,7 +1697,7 @@ fn oracle_skel_hero_idle_head_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1614,10 +1720,10 @@ fn oracle_skel_hero_idle_plus_run_add_head_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -1636,7 +1742,7 @@ fn oracle_skel_hero_idle_plus_run_add_head_deform_jitter_dt_t0_55_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1644,7 +1750,7 @@ fn oracle_skel_hero_idle_plus_run_add_head_deform_jitter_dt_t0_55_matches_cpp() 
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1668,14 +1774,14 @@ fn oracle_skel_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_t0_55_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head"));
@@ -1693,7 +1799,7 @@ fn oracle_skel_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_5
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1701,7 +1807,7 @@ fn oracle_skel_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let run = state.set_animation(1, "run", true);
+    let run = state.set_animation(1, "run", true).unwrap();
     run.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1710,7 +1816,7 @@ fn oracle_skel_hero_idle_plus_run_add_to_empty_mix0_2_head_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1732,7 +1838,7 @@ fn oracle_owl_up_head_base_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head-base"));
@@ -1747,7 +1853,7 @@ fn oracle_owl_up_head_base_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1767,14 +1873,14 @@ fn oracle_owl_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_path("owl_idle_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -1786,7 +1892,7 @@ fn oracle_owl_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -1798,7 +1904,7 @@ fn oracle_owl_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_path("owl_idle_physics_jitter_dt_t1_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -1810,7 +1916,7 @@ fn oracle_owl_idle_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -1823,7 +1929,7 @@ fn oracle_owl_idle_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_path(
         "owl_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -1837,7 +1943,7 @@ fn oracle_owl_idle_physics_update_reset_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -1848,7 +1954,7 @@ fn oracle_owl_idle_physics_update_reset_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_path(
         "owl_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -1862,20 +1968,20 @@ fn oracle_owl_up_plus_left_add_head_base_deform_physics_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..6 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..27 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_path(
         "owl_up_plus_left_add_head_base_deform_physics_t0_55.json",
     ));
@@ -1889,10 +1995,10 @@ fn oracle_owl_up_plus_left_add_head_base_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -1910,7 +2016,7 @@ fn oracle_owl_up_plus_left_add_head_base_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1918,7 +2024,7 @@ fn oracle_owl_up_plus_left_add_head_base_deform_jitter_dt_t0_55_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1941,14 +2047,14 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_t0_55_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head-base"));
@@ -1965,7 +2071,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t0_55_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -1973,7 +2079,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t0_55_
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -1982,7 +2088,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t0_55_
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2004,7 +2110,7 @@ fn oracle_owl_up_l_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2019,7 +2125,7 @@ fn oracle_owl_up_l_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2039,10 +2145,10 @@ fn oracle_owl_up_plus_left_add_l_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -2060,7 +2166,7 @@ fn oracle_owl_up_plus_left_add_l_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2068,7 +2174,7 @@ fn oracle_owl_up_plus_left_add_l_wing_deform_jitter_dt_t0_55_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2091,14 +2197,14 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_t0_55_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2115,7 +2221,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_55_mat
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2123,7 +2229,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2132,7 +2238,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2154,7 +2260,7 @@ fn oracle_owl_up_r_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("R_wing"));
@@ -2169,7 +2275,7 @@ fn oracle_owl_up_r_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2189,10 +2295,10 @@ fn oracle_owl_up_plus_left_add_r_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -2210,7 +2316,7 @@ fn oracle_owl_up_plus_left_add_r_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2218,7 +2324,7 @@ fn oracle_owl_up_plus_left_add_r_wing_deform_jitter_dt_t0_55_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2241,14 +2347,14 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_t0_55_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("R_wing"));
@@ -2265,7 +2371,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_55_mat
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2273,7 +2379,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2282,7 +2388,7 @@ fn oracle_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_55_mat
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2304,10 +2410,10 @@ fn oracle_owl_up_plus_blink_l_wing_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(1, "blink", false);
+    state.set_animation(1, "blink", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, Some("L_wing"));
@@ -2322,8 +2428,8 @@ fn oracle_owl_up_plus_blink_l_wing_jitter_dt_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
-    state.set_animation(1, "blink", false);
+    state.set_animation(0, "up", true).unwrap();
+    state.set_animation(1, "blink", false).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2343,13 +2449,13 @@ fn oracle_owl_up_plus_blink_to_empty_mix0_2_l_wing_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(1, "blink", false);
+    state.set_animation(1, "blink", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2366,8 +2472,8 @@ fn oracle_owl_up_plus_blink_to_empty_mix0_2_l_wing_jitter_dt_t0_55_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
-    state.set_animation(1, "blink", false);
+    state.set_animation(0, "up", true).unwrap();
+    state.set_animation(1, "blink", false).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2375,7 +2481,7 @@ fn oracle_owl_up_plus_blink_to_empty_mix0_2_l_wing_jitter_dt_t0_55_matches_cpp()
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2395,7 +2501,7 @@ fn oracle_skel_owl_up_head_base_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head-base"));
@@ -2411,7 +2517,7 @@ fn oracle_skel_owl_up_head_base_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2434,14 +2540,14 @@ fn oracle_skel_owl_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_skel_path("owl_idle_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -2454,7 +2560,7 @@ fn oracle_skel_owl_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -2466,7 +2572,7 @@ fn oracle_skel_owl_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_skel_path("owl_idle_physics_jitter_dt_t1_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -2479,7 +2585,7 @@ fn oracle_skel_owl_idle_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -2492,7 +2598,7 @@ fn oracle_skel_owl_idle_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_skel_path(
         "owl_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -2507,7 +2613,7 @@ fn oracle_skel_owl_idle_physics_update_reset_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -2518,7 +2624,7 @@ fn oracle_skel_owl_idle_physics_update_reset_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_skel_path(
         "owl_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -2533,20 +2639,20 @@ fn oracle_skel_owl_up_plus_left_add_head_base_deform_physics_t0_55_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..6 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..27 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), Some("head-base"));
+    let rust = dump_pose(&skeleton, skeleton.time(), Some("head-base"));
     let cpp = read_pose(&golden_skel_path(
         "owl_up_plus_left_add_head_base_deform_physics_t0_55.json",
     ));
@@ -2561,10 +2667,10 @@ fn oracle_skel_owl_up_plus_left_add_head_base_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -2583,7 +2689,7 @@ fn oracle_skel_owl_up_plus_left_add_head_base_deform_jitter_dt_t0_55_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2591,7 +2697,7 @@ fn oracle_skel_owl_up_plus_left_add_head_base_deform_jitter_dt_t0_55_matches_cpp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2615,14 +2721,14 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_t0_55_match
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("head-base"));
@@ -2640,7 +2746,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2648,7 +2754,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2657,7 +2763,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_head_base_deform_jitter_dt_t
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2680,10 +2786,10 @@ fn oracle_skel_owl_up_plus_blink_l_wing_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(1, "blink", false);
+    state.set_animation(1, "blink", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, Some("L_wing"));
@@ -2699,8 +2805,8 @@ fn oracle_skel_owl_up_plus_blink_l_wing_jitter_dt_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
-    state.set_animation(1, "blink", false);
+    state.set_animation(0, "up", true).unwrap();
+    state.set_animation(1, "blink", false).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2723,13 +2829,13 @@ fn oracle_skel_owl_up_plus_blink_to_empty_mix0_2_l_wing_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    state.set_animation(1, "blink", false);
+    state.set_animation(1, "blink", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2747,8 +2853,8 @@ fn oracle_skel_owl_up_plus_blink_to_empty_mix0_2_l_wing_jitter_dt_t0_55_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
-    state.set_animation(1, "blink", false);
+    state.set_animation(0, "up", true).unwrap();
+    state.set_animation(1, "blink", false).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2756,7 +2862,7 @@ fn oracle_skel_owl_up_plus_blink_to_empty_mix0_2_l_wing_jitter_dt_t0_55_matches_
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2776,7 +2882,7 @@ fn oracle_skel_owl_up_l_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2792,7 +2898,7 @@ fn oracle_skel_owl_up_l_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2815,10 +2921,10 @@ fn oracle_skel_owl_up_plus_left_add_l_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -2837,7 +2943,7 @@ fn oracle_skel_owl_up_plus_left_add_l_wing_deform_jitter_dt_t0_55_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2845,7 +2951,7 @@ fn oracle_skel_owl_up_plus_left_add_l_wing_deform_jitter_dt_t0_55_matches_cpp() 
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2869,14 +2975,14 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_t0_55_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("L_wing"));
@@ -2894,7 +3000,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_5
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2902,7 +3008,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -2911,7 +3017,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_l_wing_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2934,7 +3040,7 @@ fn oracle_skel_owl_up_r_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.55);
 
     let rust = dump_pose(&skeleton, 0.55, Some("R_wing"));
@@ -2950,7 +3056,7 @@ fn oracle_skel_owl_up_r_wing_deform_jitter_dt_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -2973,10 +3079,10 @@ fn oracle_skel_owl_up_plus_left_add_r_wing_deform_t0_55_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.45);
 
@@ -2995,7 +3101,7 @@ fn oracle_skel_owl_up_plus_left_add_r_wing_deform_jitter_dt_t0_55_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3003,7 +3109,7 @@ fn oracle_skel_owl_up_plus_left_add_r_wing_deform_jitter_dt_t0_55_matches_cpp() 
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -3027,14 +3133,14 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_t0_55_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, Some("R_wing"));
@@ -3052,7 +3158,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_5
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "up", true);
+    state.set_animation(0, "up", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3060,7 +3166,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let left = state.set_animation(1, "left", true);
+    let left = state.set_animation(1, "left", true).unwrap();
     left.set_additive(&mut state, true);
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -3069,7 +3175,7 @@ fn oracle_skel_owl_up_plus_left_add_to_empty_mix0_2_r_wing_deform_jitter_dt_t0_5
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3092,8 +3198,8 @@ fn oracle_skel_goblins_walk_skin_goblin_left_foot_deform_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("left-foot"));
@@ -3111,8 +3217,8 @@ fn oracle_skel_goblins_walk_skin_goblingirl_left_foot_deform_t0_3_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblingirl"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblingirl").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("left-foot"));
@@ -3130,8 +3236,8 @@ fn oracle_skel_goblins_walk_skin_goblin_left_foot_deform_jitter_dt_t0_3_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblin"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblin").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3154,8 +3260,8 @@ fn oracle_skel_goblins_walk_skin_goblingirl_left_foot_deform_jitter_dt_t0_3_matc
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("goblingirl"));
-    state.set_animation(0, "walk", true);
+    skeleton.set_skin("goblingirl").unwrap();
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..12 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3177,7 +3283,7 @@ fn oracle_tank_shoot_clipping_deform_vertices_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("clipping"));
@@ -3193,7 +3299,7 @@ fn oracle_skel_tank_shoot_clipping_deform_vertices_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, Some("clipping"));
@@ -3208,10 +3314,10 @@ fn oracle_tank_drive_plus_shoot_add_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.3);
 
@@ -3227,10 +3333,10 @@ fn oracle_tank_drive_plus_shoot_add_smoke_glow_deform_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.15);
 
@@ -3248,7 +3354,7 @@ fn oracle_tank_drive_plus_shoot_add_smoke_glow_deform_jitter_dt_t0_25_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3256,7 +3362,7 @@ fn oracle_tank_drive_plus_shoot_add_smoke_glow_deform_jitter_dt_t0_25_matches_cp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -3279,10 +3385,10 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.3);
@@ -3299,7 +3405,7 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3307,7 +3413,7 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
 
@@ -3333,10 +3439,10 @@ fn oracle_skel_tank_drive_plus_shoot_add_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.3);
 
@@ -3353,10 +3459,10 @@ fn oracle_skel_tank_drive_plus_shoot_add_smoke_glow_deform_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.15);
 
@@ -3375,7 +3481,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_smoke_glow_deform_jitter_dt_t0_25_match
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3383,7 +3489,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_smoke_glow_deform_jitter_dt_t0_25_match
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -3407,10 +3513,10 @@ fn oracle_skel_tank_drive_plus_shoot_add_alpha0_5_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.3);
@@ -3430,7 +3536,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3438,7 +3544,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
 
@@ -3464,15 +3570,15 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_t0_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -3491,7 +3597,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jit
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3499,7 +3605,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jit
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     for _ in 0..10 {
@@ -3509,7 +3615,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jit
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3532,15 +3638,15 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_t0_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -3559,7 +3665,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jit
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3567,7 +3673,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jit
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     for _ in 0..10 {
@@ -3577,7 +3683,7 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jit
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3599,14 +3705,14 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.15);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.35, Some("clipping"));
@@ -3623,13 +3729,13 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_immediate_mix0_2_t0_1_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
 
     // Critical edge case: immediately mix out before the Add entry is ever applied.
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -3648,13 +3754,13 @@ fn oracle_tank_shoot_plus_drive_add_to_empty_immediate_mix0_2_t0_1_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
 
-    let drive = state.set_animation(1, "drive", true);
+    let drive = state.set_animation(1, "drive", true).unwrap();
     drive.set_additive(&mut state, true);
 
     // Critical edge case: immediately mix out before the Add entry is ever applied.
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -3674,12 +3780,12 @@ fn oracle_skel_tank_drive_plus_shoot_add_to_empty_immediate_mix0_2_t0_1_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -3699,12 +3805,12 @@ fn oracle_skel_tank_shoot_plus_drive_add_to_empty_immediate_mix0_2_t0_1_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
 
-    let drive = state.set_animation(1, "drive", true);
+    let drive = state.set_animation(1, "drive", true).unwrap();
     drive.set_additive(&mut state, true);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -3723,14 +3829,14 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_t0_35_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.15);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.35, Some("smoke-glow"));
@@ -3747,7 +3853,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_jitter_dt_t0_35_m
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3755,7 +3861,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_jitter_dt_t0_35_m
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     for _ in 0..6 {
         step(&mut state, &mut skeleton, 0.008_333_334);
@@ -3764,7 +3870,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_jitter_dt_t0_35_m
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3786,15 +3892,15 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_t0_55_ma
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -3812,7 +3918,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jitter_d
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3820,7 +3926,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jitter_d
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     for _ in 0..10 {
@@ -3830,7 +3936,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_1_jitter_d
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3852,15 +3958,15 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_t0_55_ma
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -3878,7 +3984,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jitter_d
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3886,7 +3992,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jitter_d
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     for _ in 0..10 {
@@ -3896,7 +4002,7 @@ fn oracle_tank_drive_plus_shoot_add_to_empty_mix_draw_order_threshold_0_jitter_d
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3918,15 +4024,15 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_to_empty_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.15);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.35, Some("clipping"));
@@ -3943,7 +4049,7 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_to_empty_jitter_dt_t0_35_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3951,7 +4057,7 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_to_empty_jitter_dt_t0_35_matches_cp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
 
@@ -3962,7 +4068,7 @@ fn oracle_tank_drive_plus_shoot_add_alpha0_5_to_empty_jitter_dt_t0_35_matches_cp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..4 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -3982,20 +4088,20 @@ fn oracle_tank_shoot_to_shoot_mix_draw_order_threshold_0_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -4011,20 +4117,20 @@ fn oracle_skel_tank_shoot_to_shoot_mix_draw_order_threshold_0_t0_4_matches_cpp()
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -4039,20 +4145,20 @@ fn oracle_tank_shoot_to_shoot_mix_draw_order_threshold_1_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -4068,25 +4174,25 @@ fn oracle_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_draw_order_thre
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4102,25 +4208,25 @@ fn oracle_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_draw_order_thre
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4136,25 +4242,25 @@ fn oracle_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_attachment_thre
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4170,25 +4276,25 @@ fn oracle_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_attachment_thre
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4203,21 +4309,21 @@ fn oracle_tank_shoot_to_shoot_to_drive_hold_mix_smoke_glow_t0_2_matches_cpp() {
     let data = load_data(&example_json_path("tank/export/tank-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
-    state_data.set_mix("shoot", "drive", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "drive", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(1, "drive", true);
+    state.set_animation(1, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("smoke-glow"));
@@ -4233,21 +4339,21 @@ fn oracle_skel_tank_shoot_to_shoot_to_drive_hold_mix_smoke_glow_t0_2_matches_cpp
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
-    state_data.set_mix("shoot", "drive", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "drive", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(1, "drive", true);
+    state.set_animation(1, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("smoke-glow"));
@@ -4263,20 +4369,20 @@ fn oracle_skel_tank_shoot_to_shoot_mix_draw_order_threshold_1_t0_4_matches_cpp()
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -4293,25 +4399,25 @@ fn oracle_skel_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_draw_order
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4328,25 +4434,25 @@ fn oracle_skel_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_draw_order
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4363,25 +4469,25 @@ fn oracle_skel_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_attachment
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4398,25 +4504,25 @@ fn oracle_skel_tank_drive_t2_shoot_add_alpha0_5_t1_shoot_to_shoot_mix_attachment
     let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("shoot", "shoot", 0.2);
+    state_data.set_mix("shoot", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
 
-    let shoot_add = state.set_animation(2, "shoot", false);
+    let shoot_add = state.set_animation(2, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.35);
     shoot.set_alpha(&mut state, 1.0);
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.4, Some("smoke-glow"));
@@ -4434,15 +4540,15 @@ fn oracle_tank_drive_t1_shoot_add_alpha0_5_t2_shoot_replace_alpha0_5_t0_3_smoke_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_replace = state.set_animation(2, "shoot", false);
+    let shoot_replace = state.set_animation(2, "shoot", false).unwrap();
     shoot_replace.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
@@ -4463,15 +4569,15 @@ fn oracle_skel_tank_drive_t1_shoot_add_alpha0_5_t2_shoot_replace_alpha0_5_t0_3_s
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "drive", true);
+    state.set_animation(0, "drive", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_replace = state.set_animation(2, "shoot", false);
+    let shoot_replace = state.set_animation(2, "shoot", false).unwrap();
     shoot_replace.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
@@ -4489,10 +4595,10 @@ fn oracle_spineboy_run_plus_aim_add_t0_2_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
@@ -4508,13 +4614,13 @@ fn oracle_spineboy_run_plus_aim_add_to_empty_immediate_mix0_2_t0_1_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
 
     // Critical edge case: immediately mix out before the Add entry is ever applied.
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -4533,15 +4639,15 @@ fn oracle_spineboy_run_plus_portal_add_to_empty_mix0_2_t0_6_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -4558,7 +4664,7 @@ fn oracle_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -4568,7 +4674,7 @@ fn oracle_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
 
     for _ in 0..10 {
@@ -4578,7 +4684,7 @@ fn oracle_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -4600,10 +4706,10 @@ fn oracle_spineboy_run_plus_portal_add_reverse_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
 
@@ -4624,14 +4730,14 @@ fn oracle_spineboy_run_plus_portal_add_reverse_to_empty_immediate_mix0_2_t0_1_ma
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
 
     // Critical edge case: immediately mix out before the (reverse) Add entry is ever applied.
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -4650,7 +4756,7 @@ fn oracle_spineboy_portal_reverse_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
 
     let dt = 0.5;
@@ -4668,7 +4774,7 @@ fn oracle_spineboy_portal_alpha0_5_shortest_rotation_true_t2_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_alpha(&mut state, 0.5);
     portal.set_shortest_rotation(&mut state, true);
 
@@ -4687,16 +4793,16 @@ fn oracle_spineboy_run_to_portal_reverse_mix0_2_t0_1_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "portal", 0.2);
+    state_data.set_mix("run", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
 
     let dt = 0.1;
@@ -4714,16 +4820,16 @@ fn oracle_spineboy_run_to_portal_mix0_2_shortest_rotation_true_t0_1_matches_cpp(
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "portal", 0.2);
+    state_data.set_mix("run", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_shortest_rotation(&mut state, true);
 
     let dt = 0.1;
@@ -4741,17 +4847,17 @@ fn oracle_spineboy_portal_reverse_to_shoot_mix0_2_t0_1_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -4766,17 +4872,17 @@ fn oracle_spineboy_portal_shortest_rotation_true_to_shoot_mix0_2_t0_1_matches_cp
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_shortest_rotation(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -4793,7 +4899,7 @@ fn oracle_spineboy_portal_alpha0_5_reset_rotation_directions_t0_4_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_alpha(&mut state, 0.5);
 
     step(&mut state, &mut skeleton, 0.2);
@@ -4812,20 +4918,20 @@ fn oracle_spineboy_portal_add_reverse_to_shoot_replace_mix0_2_t0_1_matches_cpp()
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
     // Deliberately leave the new entry as default `MixBlend::Replace` to lock the
     // from(Add) -> to(Replace) interaction in `applyMixingFrom` under `reverse=true`.
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -4840,22 +4946,22 @@ fn oracle_spineboy_aim_to_shoot_to_portal_hold_mix_t0_2_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    state.set_animation(1, "aim", true);
+    state.set_animation(1, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(1, "portal", false);
+    state.set_animation(1, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("gun"));
@@ -4871,22 +4977,22 @@ fn oracle_skel_spineboy_aim_to_shoot_to_portal_hold_mix_t0_2_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    state.set_animation(1, "aim", true);
+    state.set_animation(1, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(1, "portal", false);
+    state.set_animation(1, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("gun"));
@@ -4901,23 +5007,23 @@ fn oracle_spineboy_aim_to_shoot_interrupt_to_portal_mix0_2_t0_2_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    state.set_animation(1, "aim", true);
+    state.set_animation(1, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     // Interrupt the mix before it completes: portal's interruptAlpha should capture shoot's mix ratio.
-    state.set_animation(1, "portal", false);
+    state.set_animation(1, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("gun"));
@@ -4933,22 +5039,22 @@ fn oracle_skel_spineboy_aim_to_shoot_interrupt_to_portal_mix0_2_t0_2_matches_cpp
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    state.set_animation(1, "aim", true);
+    state.set_animation(1, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(1, "portal", false);
+    state.set_animation(1, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.2, Some("gun"));
@@ -4965,15 +5071,15 @@ fn oracle_spineboy_run_t1_aim_add_alpha0_5_t2_shoot_replace_alpha0_5_t0_3_matche
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     aim.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
@@ -4992,15 +5098,15 @@ fn oracle_skel_spineboy_run_t1_aim_add_alpha0_5_t2_shoot_replace_alpha0_5_t0_3_m
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     aim.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
@@ -5018,15 +5124,15 @@ fn oracle_spineboy_run_t1_aim_add_alpha0_5_t2_shoot_add_alpha0_5_t0_3_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     aim.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
@@ -5046,15 +5152,15 @@ fn oracle_skel_spineboy_run_t1_aim_add_alpha0_5_t2_shoot_add_alpha0_5_t0_3_match
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     aim.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.1);
@@ -5072,32 +5178,32 @@ fn oracle_spineboy_run_t1_aim_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attachment
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim_add = state.set_animation(1, "aim", true);
+    let aim_add = state.set_animation(1, "aim", true).unwrap();
     aim_add.set_additive(&mut state, true);
     aim_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
     step(&mut state, &mut skeleton, 0.05);
 
     // Interrupt before `aim -> shoot` completes to lock `interruptAlpha` and threshold gating.
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5114,31 +5220,31 @@ fn oracle_skel_spineboy_run_t1_aim_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attac
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim_add = state.set_animation(1, "aim", true);
+    let aim_add = state.set_animation(1, "aim", true).unwrap();
     aim_add.set_additive(&mut state, true);
     aim_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
 
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5154,31 +5260,31 @@ fn oracle_spineboy_run_t1_aim_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attachment
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim_add = state.set_animation(1, "aim", true);
+    let aim_add = state.set_animation(1, "aim", true).unwrap();
     aim_add.set_additive(&mut state, true);
     aim_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5195,31 +5301,31 @@ fn oracle_skel_spineboy_run_t1_aim_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attac
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let aim_add = state.set_animation(1, "aim", true);
+    let aim_add = state.set_animation(1, "aim", true).unwrap();
     aim_add.set_additive(&mut state, true);
     aim_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
 
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5235,30 +5341,30 @@ fn oracle_spineboy_run_t1_shoot_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attachme
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5275,30 +5381,30 @@ fn oracle_skel_spineboy_run_t1_shoot_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_att
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5314,30 +5420,30 @@ fn oracle_spineboy_run_t1_shoot_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_attachme
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5354,30 +5460,30 @@ fn oracle_skel_spineboy_run_t1_shoot_add_alpha0_5_t2_aim_to_shoot_mix0_2_mix_att
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
-    state_data.set_mix("shoot", "portal", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
+    state_data.set_mix("shoot", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
-    let shoot_add = state.set_animation(1, "shoot", false);
+    let shoot_add = state.set_animation(1, "shoot", false).unwrap();
     shoot_add.set_additive(&mut state, true);
     shoot_add.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "aim", true);
+    state.set_animation(2, "aim", true).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
-    let shoot = state.set_animation(2, "shoot", false);
+    let shoot = state.set_animation(2, "shoot", false).unwrap();
     shoot.set_mix_attachment_threshold(&mut state, 1.0);
     shoot.set_mix_draw_order_threshold(&mut state, 1.0);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(2, "portal", false);
+    state.set_animation(2, "portal", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.3, Some("gun"));
@@ -5394,13 +5500,13 @@ fn oracle_alien_run_plus_death_add_to_empty_immediate_mix0_2_t0_1_matches_cpp() 
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let death = state.set_animation(1, "death", false);
+    let death = state.set_animation(1, "death", false).unwrap();
     death.set_additive(&mut state, true);
 
     // Critical edge case: immediately mix out before the Add entry is ever applied.
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -5420,10 +5526,10 @@ fn oracle_skel_spineboy_run_plus_aim_add_t0_2_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
@@ -5440,12 +5546,12 @@ fn oracle_skel_spineboy_run_plus_aim_add_to_empty_immediate_mix0_2_t0_1_matches_
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -5465,15 +5571,15 @@ fn oracle_skel_spineboy_run_plus_portal_add_to_empty_mix0_2_t0_6_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -5491,7 +5597,7 @@ fn oracle_skel_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_match
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -5501,7 +5607,7 @@ fn oracle_skel_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_match
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
 
     for _ in 0..10 {
@@ -5511,7 +5617,7 @@ fn oracle_skel_spineboy_run_plus_portal_add_to_empty_mix0_2_jitter_dt_t0_6_match
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -5534,10 +5640,10 @@ fn oracle_skel_spineboy_run_plus_portal_add_reverse_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
 
@@ -5559,13 +5665,13 @@ fn oracle_skel_spineboy_run_plus_portal_add_reverse_to_empty_immediate_mix0_2_t0
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let portal = state.set_animation(1, "portal", false);
+    let portal = state.set_animation(1, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -5585,7 +5691,7 @@ fn oracle_skel_spineboy_portal_reverse_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
 
     let dt = 0.5;
@@ -5604,7 +5710,7 @@ fn oracle_skel_spineboy_portal_alpha0_5_shortest_rotation_true_t2_0_matches_cpp(
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_alpha(&mut state, 0.5);
     portal.set_shortest_rotation(&mut state, true);
 
@@ -5624,16 +5730,16 @@ fn oracle_skel_spineboy_run_to_portal_reverse_mix0_2_t0_1_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "portal", 0.2);
+    state_data.set_mix("run", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
 
     let dt = 0.1;
@@ -5652,16 +5758,16 @@ fn oracle_skel_spineboy_run_to_portal_mix0_2_shortest_rotation_true_t0_1_matches
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "portal", 0.2);
+    state_data.set_mix("run", "portal", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_shortest_rotation(&mut state, true);
 
     let dt = 0.1;
@@ -5680,17 +5786,17 @@ fn oracle_skel_spineboy_portal_reverse_to_shoot_mix0_2_t0_1_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_reverse(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -5706,17 +5812,17 @@ fn oracle_skel_spineboy_portal_shortest_rotation_true_to_shoot_mix0_2_t0_1_match
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_shortest_rotation(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -5734,7 +5840,7 @@ fn oracle_skel_spineboy_portal_alpha0_5_reset_rotation_directions_t0_4_matches_c
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_alpha(&mut state, 0.5);
 
     step(&mut state, &mut skeleton, 0.2);
@@ -5754,18 +5860,18 @@ fn oracle_skel_spineboy_portal_add_reverse_to_shoot_replace_mix0_2_t0_1_matches_
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("portal", "shoot", 0.2);
+    state_data.set_mix("portal", "shoot", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    let portal = state.set_animation(0, "portal", false);
+    let portal = state.set_animation(0, "portal", false).unwrap();
     portal.set_additive(&mut state, true);
     portal.set_reverse(&mut state, true);
     step(&mut state, &mut skeleton, 0.05);
 
-    state.set_animation(0, "shoot", false);
+    state.set_animation(0, "shoot", false).unwrap();
     step(&mut state, &mut skeleton, 0.05);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -5783,12 +5889,12 @@ fn oracle_skel_alien_run_plus_death_add_to_empty_immediate_mix0_2_t0_1_matches_c
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let death = state.set_animation(1, "death", false);
+    let death = state.set_animation(1, "death", false).unwrap();
     death.set_additive(&mut state, true);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     let dt = 0.1;
     step(&mut state, &mut skeleton, dt);
@@ -5807,15 +5913,15 @@ fn oracle_spineboy_run_plus_shoot_add_to_empty_mix0_2_t0_6_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -5832,7 +5938,7 @@ fn oracle_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -5842,7 +5948,7 @@ fn oracle_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cpp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
 
     for _ in 0..10 {
@@ -5852,7 +5958,7 @@ fn oracle_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matches_cpp
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -5875,15 +5981,15 @@ fn oracle_skel_spineboy_run_plus_shoot_add_to_empty_mix0_2_t0_6_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     step(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -5901,7 +6007,7 @@ fn oracle_skel_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matche
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -5911,7 +6017,7 @@ fn oracle_skel_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matche
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
 
     for _ in 0..10 {
@@ -5921,7 +6027,7 @@ fn oracle_skel_spineboy_run_plus_shoot_add_to_empty_mix0_2_jitter_dt_t0_6_matche
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 0.008_333_334);
     }
@@ -5943,11 +6049,11 @@ fn oracle_spineboy_run_plus_shoot_add_alpha0_5_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.2);
@@ -5966,7 +6072,7 @@ fn oracle_spineboy_run_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -5976,7 +6082,7 @@ fn oracle_spineboy_run_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp() {
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
 
@@ -6002,11 +6108,11 @@ fn oracle_skel_spineboy_run_plus_shoot_add_alpha0_5_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
     step(&mut state, &mut skeleton, 0.2);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.2);
@@ -6026,7 +6132,7 @@ fn oracle_skel_spineboy_run_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp()
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     for _ in 0..10 {
@@ -6036,7 +6142,7 @@ fn oracle_skel_spineboy_run_plus_shoot_add_alpha0_5_jitter_dt_t0_4_matches_cpp()
         step(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     shoot.set_alpha(&mut state, 0.5);
 
@@ -6061,10 +6167,10 @@ fn oracle_spineboy_run_plus_aim_add_alpha0_5_t0_2_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     aim.set_alpha(&mut state, 0.5);
     step(&mut state, &mut skeleton, 0.2);
@@ -6085,21 +6191,21 @@ fn oracle_spineboy_aim_to_shoot_add_t0_4_matches_cpp() {
     skeleton.setup_pose();
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
     let mut state = AnimationState::new(state_data);
 
-    state.set_animation(0, "run", true);
-    let aim = state.set_animation(1, "aim", true);
+    state.set_animation(0, "run", true).unwrap();
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     state.update(0.3);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     state.update(0.1);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let rust = dump_pose(&skeleton, 0.4, None);
     let cpp = read_pose(&golden_path("spineboy_aim_to_shoot_add_t0_4.json"));
@@ -6117,23 +6223,23 @@ fn oracle_spineboy_aim_add_to_shoot_replace_t0_4_matches_cpp() {
     skeleton.setup_pose();
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
     let mut state = AnimationState::new(state_data);
 
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    let aim = state.set_animation(1, "aim", true);
+    let aim = state.set_animation(1, "aim", true).unwrap();
     aim.set_additive(&mut state, true);
     state.update(0.3);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     // Deliberately leave the new entry as default `MixBlend::Replace` to lock the
     // from(Add) -> to(Replace) interaction in `applyMixingFrom`.
-    state.set_animation(1, "shoot", false);
+    state.set_animation(1, "shoot", false).unwrap();
     state.update(0.1);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let rust = dump_pose(&skeleton, 0.4, None);
     let cpp = read_pose(&golden_path("spineboy_aim_add_to_shoot_replace_t0_4.json"));
@@ -6151,21 +6257,21 @@ fn oracle_spineboy_aim_replace_to_shoot_add_t0_4_matches_cpp() {
     skeleton.setup_pose();
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("aim", "shoot", 0.2);
+    state_data.set_mix("aim", "shoot", 0.2).unwrap();
     let mut state = AnimationState::new(state_data);
 
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
 
-    state.set_animation(1, "aim", true);
+    state.set_animation(1, "aim", true).unwrap();
     state.update(0.3);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_additive(&mut state, true);
     state.update(0.1);
     state.apply(&mut skeleton);
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
     let rust = dump_pose(&skeleton, 0.4, None);
     let cpp = read_pose(&golden_path("spineboy_aim_replace_to_shoot_add_t0_4.json"));
@@ -6179,10 +6285,10 @@ fn oracle_spineboy_shoot_alpha_attachment_threshold_0_6_alpha_0_5_t0_1_matches_c
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha(&mut state, 0.5);
     shoot.set_alpha_attachment_threshold(&mut state, 0.6);
     step(&mut state, &mut skeleton, 0.1);
@@ -6202,16 +6308,16 @@ fn oracle_spineboy_shoot_to_empty_mix_attachment_threshold_0_mix_draw_order_thre
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    let shoot = state.set_animation(1, "shoot", false);
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
     shoot.set_alpha_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_attachment_threshold(&mut state, 0.0);
     shoot.set_mix_draw_order_threshold(&mut state, 0.0);
     step(&mut state, &mut skeleton, 0.1);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.2, None);
@@ -6231,12 +6337,12 @@ fn oracle_spineboy_ess_run_to_empty_immediate_mix0_2_mix_attachment_threshold_1_
     skeleton.setup_pose();
 
     // Force attachment + drawOrder timelines to apply during mixingFrom.
-    let run = state.set_animation(0, "run", true);
+    let run = state.set_animation(0, "run", true).unwrap();
     run.set_mix_attachment_threshold(&mut state, 1.0);
     run.set_mix_draw_order_threshold(&mut state, 1.0);
 
     // Critical edge case: immediately mix out before the entry is ever applied.
-    state.set_empty_animation(0, 0.2);
+    state.set_empty_animation(0, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -6256,11 +6362,11 @@ fn oracle_skel_spineboy_ess_run_to_empty_immediate_mix0_2_mix_attachment_thresho
 
     skeleton.setup_pose();
 
-    let run = state.set_animation(0, "run", true);
+    let run = state.set_animation(0, "run", true).unwrap();
     run.set_mix_attachment_threshold(&mut state, 1.0);
     run.set_mix_draw_order_threshold(&mut state, 1.0);
 
-    state.set_empty_animation(0, 0.2);
+    state.set_empty_animation(0, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.1, None);
@@ -6279,10 +6385,10 @@ fn oracle_mix_and_match_skin_switch_boy_to_girl_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("full-skins/boy"));
+    skeleton.set_skin("full-skins/boy").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("full-skins/girl"));
+    skeleton.set_skin("full-skins/girl").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     let rust = dump_pose(&skeleton, 0.0, None);
@@ -6300,10 +6406,10 @@ fn oracle_skel_mix_and_match_skin_switch_boy_to_girl_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    skeleton.set_skin(Some("full-skins/boy"));
+    skeleton.set_skin("full-skins/boy").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
-    skeleton.set_skin(Some("full-skins/girl"));
+    skeleton.set_skin("full-skins/girl").unwrap();
     step(&mut state, &mut skeleton, 0.0);
 
     let rust = dump_pose(&skeleton, 0.0, None);
@@ -6322,7 +6428,7 @@ fn oracle_mix_and_match_dance_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "dance", true);
+    state.set_animation(0, "dance", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6340,7 +6446,7 @@ fn oracle_skel_mix_and_match_dance_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "dance", true);
+    state.set_animation(0, "dance", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6355,7 +6461,7 @@ fn oracle_coin_animation_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "animation", true);
+    state.set_animation(0, "animation", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, None);
@@ -6370,7 +6476,7 @@ fn oracle_6_arcs_arcs_t5_666667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "arcs", false);
+    state.set_animation(0, "arcs", false).unwrap();
     step(&mut state, &mut skeleton, 5.666_667);
 
     let rust = dump_pose(&skeleton, 5.666_667, Some("arc-tracker"));
@@ -6387,7 +6493,7 @@ fn oracle_8_follow_through_ball_follow_through_t2_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "follow-through", false);
+    state.set_animation(0, "follow-through", false).unwrap();
     step(&mut state, &mut skeleton, 2.4);
 
     let rust = dump_pose(&skeleton, 2.4, None);
@@ -6406,7 +6512,7 @@ fn oracle_food_app_search_add_bread_t1_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "add-bread", false);
+    state.set_animation(0, "add-bread", false).unwrap();
     step(&mut state, &mut skeleton, 1.4);
 
     let rust = dump_pose(&skeleton, 1.4, None);
@@ -6423,7 +6529,7 @@ fn oracle_food_app_search_add_carrot_t0_2_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "add-carrot", false);
+    state.set_animation(0, "add-carrot", false).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.2, None);
@@ -6439,7 +6545,7 @@ fn oracle_skel_coin_animation_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "animation", true);
+    state.set_animation(0, "animation", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, None);
@@ -6455,7 +6561,7 @@ fn oracle_skel_6_arcs_arcs_t5_666667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "arcs", false);
+    state.set_animation(0, "arcs", false).unwrap();
     step(&mut state, &mut skeleton, 5.666_667);
 
     let rust = dump_pose(&skeleton, 5.666_667, Some("arc-tracker"));
@@ -6473,7 +6579,7 @@ fn oracle_skel_8_follow_through_ball_follow_through_t2_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "follow-through", false);
+    state.set_animation(0, "follow-through", false).unwrap();
     step(&mut state, &mut skeleton, 2.4);
 
     let rust = dump_pose(&skeleton, 2.4, None);
@@ -6493,7 +6599,7 @@ fn oracle_skel_food_app_search_add_bread_t1_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "add-bread", false);
+    state.set_animation(0, "add-bread", false).unwrap();
     step(&mut state, &mut skeleton, 1.4);
 
     let rust = dump_pose(&skeleton, 1.4, None);
@@ -6511,7 +6617,7 @@ fn oracle_skel_food_app_search_add_carrot_t0_2_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "add-carrot", false);
+    state.set_animation(0, "add-carrot", false).unwrap();
     step(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.2, None);
@@ -6526,7 +6632,7 @@ fn oracle_windmill_animation_t3_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "animation", true);
+    state.set_animation(0, "animation", true).unwrap();
     step(&mut state, &mut skeleton, 3.0);
 
     let rust = dump_pose(&skeleton, 3.0, None);
@@ -6542,7 +6648,7 @@ fn oracle_skel_windmill_animation_t3_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "animation", true);
+    state.set_animation(0, "animation", true).unwrap();
     step(&mut state, &mut skeleton, 3.0);
 
     let rust = dump_pose(&skeleton, 3.0, None);
@@ -6557,7 +6663,7 @@ fn oracle_powerup_bounce_t0_7_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "bounce", true);
+    state.set_animation(0, "bounce", true).unwrap();
     step(&mut state, &mut skeleton, 0.7);
 
     let rust = dump_pose(&skeleton, 0.7, Some("token"));
@@ -6573,7 +6679,7 @@ fn oracle_skel_powerup_bounce_t0_7_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "bounce", true);
+    state.set_animation(0, "bounce", true).unwrap();
     step(&mut state, &mut skeleton, 0.7);
 
     let rust = dump_pose(&skeleton, 0.7, Some("token"));
@@ -6588,7 +6694,7 @@ fn oracle_speedy_run_t0_433333_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.433_333_34);
 
     let rust = dump_pose(&skeleton, 0.433_333_34, None);
@@ -6604,7 +6710,7 @@ fn oracle_skel_speedy_run_t0_433333_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.433_333_34);
 
     let rust = dump_pose(&skeleton, 0.433_333_34, None);
@@ -6621,7 +6727,7 @@ fn oracle_chibi_stickers_movement_trot_front_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "movement/trot-front", true);
+    state.set_animation(0, "movement/trot-front", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, None);
@@ -6641,7 +6747,7 @@ fn oracle_skel_chibi_stickers_movement_trot_front_t0_3_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "movement/trot-front", true);
+    state.set_animation(0, "movement/trot-front", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
     let rust = dump_pose(&skeleton, 0.3, None);
@@ -6660,7 +6766,7 @@ fn oracle_chibi_stickers_emotes_excited_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "emotes/excited", true);
+    state.set_animation(0, "emotes/excited", true).unwrap();
     step(&mut state, &mut skeleton, 0.35);
 
     let rust = dump_pose(&skeleton, 0.35, None);
@@ -6678,7 +6784,7 @@ fn oracle_skel_chibi_stickers_emotes_excited_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "emotes/excited", true);
+    state.set_animation(0, "emotes/excited", true).unwrap();
     step(&mut state, &mut skeleton, 0.35);
 
     let rust = dump_pose(&skeleton, 0.35, None);
@@ -6697,7 +6803,9 @@ fn oracle_chibi_stickers_interactive_password_hooray_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "interactive/password/hooray", true);
+    state
+        .set_animation(0, "interactive/password/hooray", true)
+        .unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6717,7 +6825,9 @@ fn oracle_skel_chibi_stickers_interactive_password_hooray_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "interactive/password/hooray", true);
+    state
+        .set_animation(0, "interactive/password/hooray", true)
+        .unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6736,7 +6846,9 @@ fn oracle_chibi_stickers_emotes_dramatic_stare_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "emotes/dramatic-stare", true);
+    state
+        .set_animation(0, "emotes/dramatic-stare", true)
+        .unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6756,7 +6868,9 @@ fn oracle_skel_chibi_stickers_emotes_dramatic_stare_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "emotes/dramatic-stare", true);
+    state
+        .set_animation(0, "emotes/dramatic-stare", true)
+        .unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6773,7 +6887,7 @@ fn oracle_vine_grow_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "grow", false);
+    state.set_animation(0, "grow", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6789,7 +6903,7 @@ fn oracle_skel_vine_grow_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "grow", false);
+    state.set_animation(0, "grow", false).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6804,7 +6918,7 @@ fn oracle_raptor_walk_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6820,7 +6934,7 @@ fn oracle_skel_raptor_walk_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.5);
 
     let rust = dump_pose(&skeleton, 0.5, None);
@@ -6835,7 +6949,7 @@ fn oracle_dragon_flying_sequence_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6851,7 +6965,7 @@ fn oracle_skel_dragon_flying_sequence_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.25, None);
@@ -6866,7 +6980,7 @@ fn oracle_dragon_flying_sequence_t0_65_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.65);
 
     let rust = dump_pose(&skeleton, 0.65, None);
@@ -6882,7 +6996,7 @@ fn oracle_skel_dragon_flying_sequence_t0_65_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.65);
 
     let rust = dump_pose(&skeleton, 0.65, None);
@@ -6897,7 +7011,7 @@ fn oracle_dragon_flying_sequence_t0_76_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.76);
 
     let rust = dump_pose(&skeleton, 0.76, None);
@@ -6913,7 +7027,7 @@ fn oracle_skel_dragon_flying_sequence_t0_76_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.76);
 
     let rust = dump_pose(&skeleton, 0.76, None);
@@ -6928,7 +7042,7 @@ fn oracle_dragon_flying_sequence_t0_85_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.85);
 
     let rust = dump_pose(&skeleton, 0.85, None);
@@ -6944,7 +7058,7 @@ fn oracle_skel_dragon_flying_sequence_t0_85_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.85);
 
     let rust = dump_pose(&skeleton, 0.85, None);
@@ -6959,7 +7073,7 @@ fn oracle_dragon_flying_sequence_t0_98_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.98);
 
     let rust = dump_pose(&skeleton, 0.98, None);
@@ -6975,7 +7089,7 @@ fn oracle_skel_dragon_flying_sequence_t0_98_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.98);
 
     let rust = dump_pose(&skeleton, 0.98, None);
@@ -6990,10 +7104,10 @@ fn oracle_dragon_flying_to_empty_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
-    state.set_empty_animation(0, 0.2);
+    state.set_empty_animation(0, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.35, None);
@@ -7009,10 +7123,10 @@ fn oracle_skel_dragon_flying_to_empty_t0_35_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "flying", true);
+    state.set_animation(0, "flying", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
-    state.set_empty_animation(0, 0.2);
+    state.set_empty_animation(0, 0.2).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.35, None);
@@ -7025,16 +7139,16 @@ fn oracle_spineboy_run_to_walk_mix0_2_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "walk", 0.2);
+    state_data.set_mix("run", "walk", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -7048,16 +7162,16 @@ fn oracle_skel_spineboy_run_to_walk_mix0_2_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "walk", 0.2);
+    state_data.set_mix("run", "walk", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -7070,16 +7184,16 @@ fn oracle_spineboy_run_to_walk_mix0_2_t0_55_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.json"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "walk", 0.2);
+    state_data.set_mix("run", "walk", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -7095,12 +7209,12 @@ fn oracle_spineboy_run_to_walk_headless_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..5 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7119,12 +7233,12 @@ fn oracle_skel_spineboy_run_to_walk_headless_t0_25_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..5 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7144,12 +7258,12 @@ fn oracle_spineboy_run_to_walk_headless_t0_333333_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7168,12 +7282,12 @@ fn oracle_skel_spineboy_run_to_walk_headless_t0_333333_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7193,12 +7307,12 @@ fn oracle_spineboy_run_to_walk_headless_t0_416667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..15 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7217,12 +7331,12 @@ fn oracle_skel_spineboy_run_to_walk_headless_t0_416667_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..15 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7242,12 +7356,12 @@ fn oracle_spineboy_run_to_walk_headless_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..20 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7266,12 +7380,12 @@ fn oracle_skel_spineboy_run_to_walk_headless_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     for _ in 0..10 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     for _ in 0..20 {
         step(&mut state, &mut skeleton, 1.0 / 60.0);
     }
@@ -7287,16 +7401,16 @@ fn oracle_skel_spineboy_run_to_walk_mix0_2_t0_55_matches_cpp() {
     let data = load_data(&example_json_path("spineboy/export/spineboy-pro.skel"));
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("run", "walk", 0.2);
+    state_data.set_mix("run", "walk", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "run", true);
+    state.set_animation(0, "run", true).unwrap();
     step(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step(&mut state, &mut skeleton, 0.25);
 
     let rust = dump_pose(&skeleton, 0.55, None);
@@ -7311,14 +7425,14 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_t0_5.json",
     ));
@@ -7332,14 +7446,14 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..60 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_t1_0.json",
     ));
@@ -7353,7 +7467,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0_matches_cpp(
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7363,7 +7477,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0_matches_cpp(
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Pose);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0.json",
     ));
@@ -7377,7 +7491,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0_matches
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7388,7 +7502,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0_matches
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0.json",
     ));
@@ -7402,14 +7516,14 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_t10_0.json",
     ));
@@ -7423,7 +7537,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -7435,7 +7549,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0.json",
     ));
@@ -7449,7 +7563,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     for _ in 0..10 {
         for _ in 0..10 {
@@ -7463,7 +7577,7 @@ fn oracle_cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0_matches_cpp() {
         }
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0.json",
     ));
@@ -7477,14 +7591,14 @@ fn oracle_sack_walk_physics_none_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::None);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("sack_walk_physics_none_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7496,14 +7610,14 @@ fn oracle_sack_walk_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("sack_walk_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7515,7 +7629,7 @@ fn oracle_sack_walk_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -7527,7 +7641,7 @@ fn oracle_sack_walk_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("sack_walk_physics_jitter_dt_t1_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7539,7 +7653,7 @@ fn oracle_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7552,7 +7666,7 @@ fn oracle_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "sack_walk_physics_update_pose_update_t1_0.json",
     ));
@@ -7563,16 +7677,16 @@ fn oracle_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
 fn oracle_sack_walk_to_hello_mix0_2_physics_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("7-anticipation/export/sack-pro.json"));
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("walk", "hello", 0.2);
+    state_data.set_mix("walk", "hello", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "hello", true);
+    state.set_animation(0, "hello", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -7587,11 +7701,11 @@ fn oracle_sack_walk_plus_hello_add_physics_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.0);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    let hello = state.set_animation(1, "hello", true);
+    let hello = state.set_animation(1, "hello", true).unwrap();
     hello.set_additive(&mut state, true);
     step_physics(&mut state, &mut skeleton, 0.2);
 
@@ -7607,15 +7721,15 @@ fn oracle_sack_walk_plus_hello_add_to_empty_mix0_2_physics_t0_6_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.0);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    let hello = state.set_animation(1, "hello", true);
+    let hello = state.set_animation(1, "hello", true).unwrap();
     hello.set_additive(&mut state, true);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step_physics(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -7634,14 +7748,14 @@ fn oracle_celestial_circus_wind_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("celestial_circus_wind_idle_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7655,7 +7769,7 @@ fn oracle_celestial_circus_wind_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -7667,7 +7781,7 @@ fn oracle_celestial_circus_wind_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "celestial_circus_wind_idle_physics_jitter_dt_t1_0.json",
     ));
@@ -7683,7 +7797,7 @@ fn oracle_celestial_circus_wind_idle_physics_update_pose_update_t1_0_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7696,7 +7810,7 @@ fn oracle_celestial_circus_wind_idle_physics_update_pose_update_t1_0_matches_cpp
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "celestial_circus_wind_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -7712,7 +7826,7 @@ fn oracle_celestial_circus_wind_idle_physics_update_reset_update_t1_0_matches_cp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7723,7 +7837,7 @@ fn oracle_celestial_circus_wind_idle_physics_update_reset_update_t1_0_matches_cp
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "celestial_circus_wind_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -7739,14 +7853,14 @@ fn oracle_celestial_circus_wind_idle_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "celestial_circus_wind_idle_physics_t10_0.json",
     ));
@@ -7760,14 +7874,14 @@ fn oracle_snowglobe_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("snowglobe_idle_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7779,7 +7893,7 @@ fn oracle_snowglobe_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -7791,7 +7905,7 @@ fn oracle_snowglobe_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("snowglobe_idle_physics_jitter_dt_t1_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7803,7 +7917,7 @@ fn oracle_snowglobe_idle_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7816,7 +7930,7 @@ fn oracle_snowglobe_idle_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "snowglobe_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -7830,7 +7944,7 @@ fn oracle_snowglobe_idle_physics_update_reset_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -7841,7 +7955,7 @@ fn oracle_snowglobe_idle_physics_update_reset_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "snowglobe_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -7855,14 +7969,14 @@ fn oracle_snowglobe_idle_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("snowglobe_idle_physics_t10_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7874,7 +7988,7 @@ fn oracle_snowglobe_idle_physics_jitter_dt_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         for _ in 0..10 {
@@ -7888,7 +8002,7 @@ fn oracle_snowglobe_idle_physics_jitter_dt_t10_0_matches_cpp() {
         }
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path("snowglobe_idle_physics_jitter_dt_t10_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -7901,25 +8015,25 @@ fn oracle_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_t0_6_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..18 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let shake = state.set_animation(1, "shake", false);
+    let shake = state.set_animation(1, "shake", false).unwrap();
     shake.set_additive(&mut state, true);
     for _ in 0..6 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..12 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_t0_6.json",
     ));
@@ -7934,7 +8048,7 @@ fn oracle_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6_m
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     // Phase1 ~0.3s.
     for _ in 0..10 {
@@ -7947,7 +8061,7 @@ fn oracle_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6_m
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shake = state.set_animation(1, "shake", false);
+    let shake = state.set_animation(1, "shake", false).unwrap();
     shake.set_additive(&mut state, true);
 
     // Phase2 ~0.1s.
@@ -7958,7 +8072,7 @@ fn oracle_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6_m
         step_physics(&mut state, &mut skeleton, 0.033_333_336);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     // Phase3 ~0.2s.
     for _ in 0..6 {
@@ -7971,7 +8085,7 @@ fn oracle_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6_m
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_path(
         "snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6.json",
     ));
@@ -7986,14 +8100,14 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_t0_5.json",
     ));
@@ -8008,14 +8122,14 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..60 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_t1_0.json",
     ));
@@ -8030,7 +8144,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0_matches
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8040,7 +8154,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0_matches
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Pose);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_update_to_pose_t1_0.json",
     ));
@@ -8055,7 +8169,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0_ma
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8066,7 +8180,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0_ma
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_update_reset_update_t1_0.json",
     ));
@@ -8081,14 +8195,14 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_t10_0.json",
     ));
@@ -8103,7 +8217,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0_matches_cpp(
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8115,7 +8229,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0_matches_cpp(
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_jitter_dt_t1_0.json",
     ));
@@ -8130,7 +8244,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "playing-in-the-rain", true);
+    state.set_animation(0, "playing-in-the-rain", true).unwrap();
 
     for _ in 0..10 {
         for _ in 0..10 {
@@ -8144,7 +8258,7 @@ fn oracle_skel_cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0_matches_cpp
         }
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "cloud_pot_playing_in_the_rain_physics_jitter_dt_t10_0.json",
     ));
@@ -8159,14 +8273,14 @@ fn oracle_skel_sack_walk_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path("sack_walk_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -8179,7 +8293,7 @@ fn oracle_skel_sack_walk_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8191,7 +8305,7 @@ fn oracle_skel_sack_walk_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path("sack_walk_physics_jitter_dt_t1_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -8204,7 +8318,7 @@ fn oracle_skel_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8217,7 +8331,7 @@ fn oracle_skel_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "sack_walk_physics_update_pose_update_t1_0.json",
     ));
@@ -8229,16 +8343,16 @@ fn oracle_skel_sack_walk_physics_update_pose_update_t1_0_matches_cpp() {
 fn oracle_skel_sack_walk_to_hello_mix0_2_physics_t0_4_matches_cpp() {
     let data = load_data(&example_json_path("7-anticipation/export/sack-pro.skel"));
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_mix("walk", "hello", 0.2);
+    state_data.set_mix("walk", "hello", 0.2).unwrap();
 
     let mut skeleton = Skeleton::new(data.clone());
     let mut state = AnimationState::new(state_data);
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.3);
 
-    state.set_animation(0, "hello", true);
+    state.set_animation(0, "hello", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.1);
 
     let rust = dump_pose(&skeleton, 0.4, None);
@@ -8256,11 +8370,11 @@ fn oracle_skel_sack_walk_plus_hello_add_physics_t0_4_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.0);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    let hello = state.set_animation(1, "hello", true);
+    let hello = state.set_animation(1, "hello", true).unwrap();
     hello.set_additive(&mut state, true);
     step_physics(&mut state, &mut skeleton, 0.2);
 
@@ -8279,15 +8393,15 @@ fn oracle_skel_sack_walk_plus_hello_add_to_empty_mix0_2_physics_t0_6_matches_cpp
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "walk", true);
+    state.set_animation(0, "walk", true).unwrap();
     step_physics(&mut state, &mut skeleton, 0.0);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    let hello = state.set_animation(1, "hello", true);
+    let hello = state.set_animation(1, "hello", true).unwrap();
     hello.set_additive(&mut state, true);
     step_physics(&mut state, &mut skeleton, 0.2);
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     step_physics(&mut state, &mut skeleton, 0.2);
 
     let rust = dump_pose(&skeleton, 0.6, None);
@@ -8307,14 +8421,14 @@ fn oracle_skel_celestial_circus_wind_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "celestial_circus_wind_idle_physics_t0_5.json",
     ));
@@ -8331,7 +8445,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8343,7 +8457,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "celestial_circus_wind_idle_physics_jitter_dt_t1_0.json",
     ));
@@ -8360,7 +8474,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_update_pose_update_t1_0_matche
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8373,7 +8487,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_update_pose_update_t1_0_matche
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "celestial_circus_wind_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -8390,7 +8504,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_update_reset_update_t1_0_match
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8401,7 +8515,7 @@ fn oracle_skel_celestial_circus_wind_idle_physics_update_reset_update_t1_0_match
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "celestial_circus_wind_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -8418,14 +8532,14 @@ fn oracle_skel_celestial_circus_wind_idle_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "wind-idle", true);
+    state.set_animation(0, "wind-idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "celestial_circus_wind_idle_physics_t10_0.json",
     ));
@@ -8440,14 +8554,14 @@ fn oracle_skel_snowglobe_idle_physics_t0_5_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path("snowglobe_idle_physics_t0_5.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -8460,7 +8574,7 @@ fn oracle_skel_snowglobe_idle_physics_jitter_dt_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8472,7 +8586,7 @@ fn oracle_skel_snowglobe_idle_physics_jitter_dt_t1_0_matches_cpp() {
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_physics_jitter_dt_t1_0.json",
     ));
@@ -8487,7 +8601,7 @@ fn oracle_skel_snowglobe_idle_physics_update_pose_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8500,7 +8614,7 @@ fn oracle_skel_snowglobe_idle_physics_update_pose_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_physics_update_pose_update_t1_0.json",
     ));
@@ -8515,7 +8629,7 @@ fn oracle_skel_snowglobe_idle_physics_update_reset_update_t1_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..30 {
@@ -8526,7 +8640,7 @@ fn oracle_skel_snowglobe_idle_physics_update_reset_update_t1_0_matches_cpp() {
         step_with_physics(&mut state, &mut skeleton, dt, crate::Physics::Update);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_physics_update_reset_update_t1_0.json",
     ));
@@ -8541,14 +8655,14 @@ fn oracle_skel_snowglobe_idle_physics_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..600 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path("snowglobe_idle_physics_t10_0.json"));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }
@@ -8561,7 +8675,7 @@ fn oracle_skel_snowglobe_idle_physics_jitter_dt_t10_0_matches_cpp() {
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         for _ in 0..10 {
@@ -8575,7 +8689,7 @@ fn oracle_skel_snowglobe_idle_physics_jitter_dt_t10_0_matches_cpp() {
         }
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_physics_jitter_dt_t10_0.json",
     ));
@@ -8591,25 +8705,25 @@ fn oracle_skel_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_t0_6_matche
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     let dt = 1.0 / 60.0;
     for _ in 0..18 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let shake = state.set_animation(1, "shake", false);
+    let shake = state.set_animation(1, "shake", false).unwrap();
     shake.set_additive(&mut state, true);
     for _ in 0..6 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
     for _ in 0..12 {
         step_physics(&mut state, &mut skeleton, dt);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_t0_6.json",
     ));
@@ -8625,7 +8739,7 @@ fn oracle_skel_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t
     let mut state = AnimationState::new(AnimationStateData::new(data));
 
     skeleton.setup_pose();
-    state.set_animation(0, "idle", true);
+    state.set_animation(0, "idle", true).unwrap();
 
     for _ in 0..10 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8637,7 +8751,7 @@ fn oracle_skel_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let shake = state.set_animation(1, "shake", false);
+    let shake = state.set_animation(1, "shake", false).unwrap();
     shake.set_additive(&mut state, true);
 
     for _ in 0..4 {
@@ -8647,7 +8761,7 @@ fn oracle_skel_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t
         step_physics(&mut state, &mut skeleton, 0.033_333_336);
     }
 
-    state.set_empty_animation(1, 0.2);
+    state.set_empty_animation(1, 0.2).unwrap();
 
     for _ in 0..6 {
         step_physics(&mut state, &mut skeleton, 0.008_333_334);
@@ -8659,9 +8773,141 @@ fn oracle_skel_snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t
         step_physics(&mut state, &mut skeleton, 0.016_666_668);
     }
 
-    let rust = dump_pose(&skeleton, skeleton.get_time(), None);
+    let rust = dump_pose(&skeleton, skeleton.time(), None);
     let cpp = read_pose(&golden_skel_path(
         "snowglobe_idle_plus_shake_add_to_empty_mix0_2_physics_jitter_dt_t0_6.json",
+    ));
+    assert_pose_parity(&rust, &cpp, 1.0e-3);
+}
+
+#[cfg(feature = "binary")]
+#[test]
+fn oracle_skel_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_t0_35_matches_cpp() {
+    let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
+    let mut skeleton = Skeleton::new(data.clone());
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+
+    skeleton.setup_pose();
+    state.set_animation(0, "drive", true).unwrap();
+    step(&mut state, &mut skeleton, 0.1);
+
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
+    shoot.set_additive(&mut state, true);
+    step(&mut state, &mut skeleton, 0.15);
+
+    state.set_empty_animation(1, 0.2).unwrap();
+    step(&mut state, &mut skeleton, 0.1);
+
+    let rust = dump_pose(&skeleton, 0.35, Some("smoke-glow"));
+    let cpp = read_pose(&golden_skel_path(
+        "tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_t0_35.json",
+    ));
+    assert_pose_parity(&rust, &cpp, 1.0e-3);
+}
+
+#[cfg(feature = "binary")]
+#[test]
+fn oracle_skel_tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_jitter_dt_t0_35_matches_cpp() {
+    let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
+    let mut skeleton = Skeleton::new(data.clone());
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+
+    skeleton.setup_pose();
+    state.set_animation(0, "drive", true).unwrap();
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
+    shoot.set_additive(&mut state, true);
+    for _ in 0..6 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..6 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    state.set_empty_animation(1, 0.2).unwrap();
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    let rust = dump_pose(&skeleton, 0.35, Some("smoke-glow"));
+    let cpp = read_pose(&golden_skel_path(
+        "tank_drive_plus_shoot_add_to_empty_smoke_glow_deform_jitter_dt_t0_35.json",
+    ));
+    assert_pose_parity(&rust, &cpp, 1.0e-3);
+}
+
+#[cfg(feature = "binary")]
+#[test]
+fn oracle_skel_tank_drive_plus_shoot_add_alpha0_5_to_empty_t0_35_matches_cpp() {
+    let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
+    let mut skeleton = Skeleton::new(data.clone());
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+
+    skeleton.setup_pose();
+    state.set_animation(0, "drive", true).unwrap();
+    step(&mut state, &mut skeleton, 0.1);
+
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
+    shoot.set_additive(&mut state, true);
+    shoot.set_alpha(&mut state, 0.5);
+    step(&mut state, &mut skeleton, 0.15);
+
+    state.set_empty_animation(1, 0.2).unwrap();
+    step(&mut state, &mut skeleton, 0.1);
+
+    let rust = dump_pose(&skeleton, 0.35, Some("clipping"));
+    let cpp = read_pose(&golden_skel_path(
+        "tank_drive_plus_shoot_add_alpha0_5_to_empty_t0_35.json",
+    ));
+    assert_pose_parity(&rust, &cpp, 1.0e-3);
+}
+
+#[cfg(feature = "binary")]
+#[test]
+fn oracle_skel_tank_drive_plus_shoot_add_alpha0_5_to_empty_jitter_dt_t0_35_matches_cpp() {
+    let data = load_data(&example_json_path("tank/export/tank-pro.skel"));
+    let mut skeleton = Skeleton::new(data.clone());
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+
+    skeleton.setup_pose();
+    state.set_animation(0, "drive", true).unwrap();
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    let shoot = state.set_animation(1, "shoot", false).unwrap();
+    shoot.set_additive(&mut state, true);
+    shoot.set_alpha(&mut state, 0.5);
+    for _ in 0..6 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..6 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    state.set_empty_animation(1, 0.2).unwrap();
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.008_333_334);
+    }
+    for _ in 0..4 {
+        step(&mut state, &mut skeleton, 0.016_666_668);
+    }
+
+    let rust = dump_pose(&skeleton, 0.35, Some("clipping"));
+    let cpp = read_pose(&golden_skel_path(
+        "tank_drive_plus_shoot_add_alpha0_5_to_empty_jitter_dt_t0_35.json",
     ));
     assert_pose_parity(&rust, &cpp, 1.0e-3);
 }

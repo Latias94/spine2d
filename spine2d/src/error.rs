@@ -1,287 +1,133 @@
 use thiserror::Error;
 
+/// Error type returned by `spine2d` loaders, validators, and runtime state operations.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// A value is outside the range or domain accepted by the operation.
     #[error("invalid value: {message}")]
-    InvalidValue { message: String },
+    InvalidValue {
+        /// Details of the invalid value and its expected domain.
+        message: String,
+    },
 
+    /// An animation mix duration is negative or non-finite.
+    #[error("invalid mix duration {value}: must be finite and >= 0")]
+    InvalidMixDuration {
+        /// Rejected duration in seconds.
+        value: f32,
+    },
+
+    /// A loader exceeded a configured resource budget.
+    #[error("load limit '{limit}' exceeded in {context}: {actual} > {max}")]
+    LimitExceeded {
+        /// Name of the [`crate::LoadLimits`] field that was exceeded.
+        limit: &'static str,
+        /// Observed size or count in the units of the limit.
+        actual: usize,
+        /// Configured upper bound in the same units as `actual`.
+        max: usize,
+        /// Asset section or object where the loader exceeded the limit.
+        context: String,
+    },
+
+    /// Loaded or edited skeleton data violates a structural invariant.
+    #[error("skeleton validation failed: {message}")]
+    Validation {
+        /// Description of the failed invariant.
+        message: String,
+    },
+
+    /// An animation, skin, or skeleton belongs to a different data asset.
+    #[error("skeleton data mismatch in {context}: asset belongs to a different SkeletonData")]
+    SkeletonDataMismatch {
+        /// Operation that detected the mismatch.
+        context: &'static str,
+    },
+
+    /// No animation matches the requested name.
+    #[error("unknown animation '{name}'")]
+    UnknownAnimation {
+        /// Requested animation name.
+        name: String,
+    },
+
+    /// No skin matches the requested name.
+    #[error("unknown skin '{name}'")]
+    UnknownSkin {
+        /// Requested skin name.
+        name: String,
+    },
+
+    /// No slot matches the requested name.
+    #[error("unknown slot '{name}'")]
+    UnknownSlot {
+        /// Requested slot name.
+        name: String,
+    },
+
+    /// No bone matches the requested name.
+    #[error("unknown bone '{name}'")]
+    UnknownBone {
+        /// Requested bone name.
+        name: String,
+    },
+
+    /// An atlas document contains malformed metadata.
+    #[error("failed to parse Spine atlas: {message}")]
+    AtlasParse {
+        /// Details of the parse failure.
+        message: String,
+    },
+
+    /// A JSON skeleton is syntactically invalid or contains unsupported data.
     #[cfg(feature = "json")]
     #[error("failed to parse Spine JSON: {message}")]
-    JsonParse { message: String },
+    JsonParse {
+        /// Parser or loader diagnostic.
+        message: String,
+    },
 
+    /// A JSON color could not be decoded as hexadecimal RGB or RGBA.
     #[cfg(feature = "json")]
     #[error("invalid color '{value}' for {context}")]
-    JsonInvalidColor { context: String, value: String },
-
-    #[cfg(feature = "json")]
-    #[error("invalid curve for {context}: {message}")]
-    JsonInvalidCurve { context: String, message: String },
-
-    #[cfg(feature = "json")]
-    #[error("unsupported or invalid Spine version string: {value}")]
-    JsonSpineVersion { value: String },
-
-    #[cfg(feature = "binary")]
-    #[error("failed to parse Spine binary: {message}")]
-    BinaryParse { message: String },
-
-    #[cfg(feature = "binary")]
-    #[error("unsupported or invalid Spine version string: {value}")]
-    BinarySpineVersion { value: String },
-
-    #[error("failed to parse Spine atlas: {message}")]
-    AtlasParse { message: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown parent bone '{parent}' for bone '{bone}'")]
-    JsonUnknownBoneParent { bone: String, parent: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone '{bone}' referenced by animation '{animation}'")]
-    JsonUnknownAnimationBone { animation: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone timeline '{timeline}' for bone '{bone}' in animation '{animation}'")]
-    JsonUnknownBoneTimeline {
-        animation: String,
-        bone: String,
-        timeline: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone '{bone}' referenced by slot '{slot}'")]
-    JsonUnknownSlotBone { slot: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unsupported blend mode '{value}' for slot '{slot}'")]
-    JsonUnsupportedBlendMode { slot: String, value: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown slot '{slot}' referenced by skin '{skin}'")]
-    JsonUnknownSkinSlot { skin: String, slot: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone '{bone}' referenced by skin '{skin}'")]
-    JsonUnknownSkinBone { skin: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown {kind} constraint '{constraint}' referenced by skin '{skin}'")]
-    JsonUnknownSkinConstraint {
-        skin: String,
-        kind: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unsupported attachment type '{attachment_type}' for skin '{skin}', slot '{slot}', attachment '{attachment}'"
-    )]
-    JsonUnsupportedAttachmentType {
-        skin: String,
-        slot: String,
-        attachment: String,
-        attachment_type: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "invalid mesh data for skin '{skin}', slot '{slot}', attachment '{attachment}': {message}"
-    )]
-    JsonInvalidMeshData {
-        skin: String,
-        slot: String,
-        attachment: String,
-        message: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown skin '{skin}' referenced by deform timeline in animation '{animation}'")]
-    JsonUnknownDeformSkin { animation: String, skin: String },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown slot '{slot}' referenced by deform timeline in animation '{animation}', skin '{skin}'"
-    )]
-    JsonUnknownDeformSlot {
-        animation: String,
-        skin: String,
-        slot: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown attachment '{attachment}' referenced by deform timeline in animation '{animation}', skin '{skin}', slot '{slot}'"
-    )]
-    JsonUnknownDeformAttachment {
-        animation: String,
-        skin: String,
-        slot: String,
-        attachment: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unsupported deform timeline attachment type for animation '{animation}', skin '{skin}', slot '{slot}', attachment '{attachment}'"
-    )]
-    JsonUnsupportedDeformAttachment {
-        animation: String,
-        skin: String,
-        slot: String,
-        attachment: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "invalid deform data for animation '{animation}', skin '{skin}', slot '{slot}', attachment '{attachment}': {message}"
-    )]
-    JsonInvalidDeformData {
-        animation: String,
-        skin: String,
-        slot: String,
-        attachment: String,
-        message: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown skin '{skin}' referenced by sequence timeline in animation '{animation}'")]
-    JsonUnknownSequenceSkin { animation: String, skin: String },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown slot '{slot}' referenced by sequence timeline in animation '{animation}', skin '{skin}'"
-    )]
-    JsonUnknownSequenceSlot {
-        animation: String,
-        skin: String,
-        slot: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown attachment '{attachment}' referenced by sequence timeline in animation '{animation}', skin '{skin}', slot '{slot}'"
-    )]
-    JsonUnknownSequenceAttachment {
-        animation: String,
-        skin: String,
-        slot: String,
-        attachment: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unsupported sequence timeline attachment type for animation '{animation}', skin '{skin}', slot '{slot}', attachment '{attachment}'"
-    )]
-    JsonUnsupportedSequenceAttachment {
-        animation: String,
-        skin: String,
-        slot: String,
-        attachment: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown slot '{slot}' referenced by slot timeline in animation '{animation}'")]
-    JsonUnknownSlotTimelineSlot { animation: String, slot: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown slot timeline '{timeline}' for slot '{slot}' in animation '{animation}'")]
-    JsonUnknownSlotTimeline {
-        animation: String,
-        slot: String,
-        timeline: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown event '{event}' referenced by animation '{animation}'")]
-    JsonUnknownEvent { animation: String, event: String },
-
-    #[cfg(feature = "json")]
-    #[error("invalid drawOrder data for animation '{animation}': {message}")]
-    JsonInvalidDrawOrder { animation: String, message: String },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown IK constraint '{constraint}' referenced by IK timeline in animation '{animation}'"
-    )]
-    JsonUnknownIkConstraintTimeline {
-        animation: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown transform constraint '{constraint}' referenced by transform timeline in animation '{animation}'"
-    )]
-    JsonUnknownTransformConstraintTimeline {
-        animation: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown path constraint bone '{bone}' referenced by path constraint '{constraint}'")]
-    JsonUnknownPathConstraintBone { constraint: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown target slot '{slot}' referenced by path constraint '{constraint}'")]
-    JsonUnknownPathConstraintTargetSlot { constraint: String, slot: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone '{bone}' referenced by physics constraint '{constraint}'")]
-    JsonUnknownPhysicsConstraintBone { constraint: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unknown bone '{bone}' referenced by slider constraint '{constraint}'")]
-    JsonUnknownSliderConstraintBone { constraint: String, bone: String },
-
-    #[cfg(feature = "json")]
-    #[error("unsupported path constraint {field} '{value}' for constraint '{constraint}'")]
-    JsonUnsupportedPathConstraintMode {
-        constraint: String,
-        field: String,
+    JsonInvalidColor {
+        /// Field or object containing the color.
+        context: String,
+        /// Input color string.
         value: String,
     },
 
+    /// A JSON timeline contains invalid interpolation data.
     #[cfg(feature = "json")]
-    #[error(
-        "unknown path constraint '{constraint}' referenced by path timeline in animation '{animation}'"
-    )]
-    JsonUnknownPathConstraintTimeline {
-        animation: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown physics constraint '{constraint}' referenced by physics timeline in animation '{animation}'"
-    )]
-    JsonUnknownPhysicsConstraintTimeline {
-        animation: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "unknown slider constraint '{constraint}' referenced by slider timeline in animation '{animation}'"
-    )]
-    JsonUnknownSliderConstraintTimeline {
-        animation: String,
-        constraint: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error("unknown animation '{animation}' referenced by slider constraint '{constraint}'")]
-    JsonUnknownSliderAnimation {
-        constraint: String,
-        animation: String,
-    },
-
-    #[cfg(feature = "json")]
-    #[error(
-        "invalid path data for skin '{skin}', slot '{slot}', attachment '{attachment}': {message}"
-    )]
-    JsonInvalidPathData {
-        skin: String,
-        slot: String,
-        attachment: String,
+    #[error("invalid curve for {context}: {message}")]
+    JsonInvalidCurve {
+        /// Timeline or key containing the curve.
+        context: String,
+        /// Reason the curve was rejected.
         message: String,
+    },
+
+    /// A JSON skeleton header has a missing or unsupported Spine version.
+    #[cfg(feature = "json")]
+    #[error("unsupported or invalid Spine version string: {value}")]
+    JsonSpineVersion {
+        /// Rejected version string from the export.
+        value: String,
+    },
+
+    /// A binary skeleton is truncated, malformed, or contains unsupported data.
+    #[cfg(feature = "binary")]
+    #[error("failed to parse Spine binary: {message}")]
+    BinaryParse {
+        /// Decoder diagnostic.
+        message: String,
+    },
+
+    /// A binary skeleton header has a missing or unsupported Spine version.
+    #[cfg(feature = "binary")]
+    #[error("unsupported or invalid Spine version string: {value}")]
+    BinarySpineVersion {
+        /// Rejected version string from the export.
+        value: String,
     },
 }

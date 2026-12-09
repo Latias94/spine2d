@@ -1,5 +1,4 @@
-use crate::runtime::MixBlend;
-use crate::{Skeleton, SkeletonData, apply_animation, build_draw_list};
+use crate::{MixFrom, Skeleton, SkeletonData, build_draw_list};
 
 const SKELETON_SLOT_RGBA_TIMELINE: &str = r#"
 {
@@ -94,14 +93,25 @@ fn slot_color_timeline_interpolates_and_affects_draw_list_vertex_colors() {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
 
-    apply_animation(animation, &mut skeleton, 0.5, false, 1.0, MixBlend::Replace);
-    assert_approx(skeleton.slots[0].color[0], 0.0);
-    assert_approx(skeleton.slots[0].color[1], 0.5);
-    assert_approx(skeleton.slots[0].color[2], 0.5);
-    assert_approx(skeleton.slots[0].color[3], 1.0);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.5,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
+    assert_approx(skeleton.slots[0].color()[0], 0.0);
+    assert_approx(skeleton.slots[0].color()[1], 0.5);
+    assert_approx(skeleton.slots[0].color()[2], 0.5);
+    assert_approx(skeleton.slots[0].color()[3], 1.0);
 
+    skeleton.update_world_transform(crate::Physics::None);
     let draw_list = build_draw_list(&skeleton);
     assert!(!draw_list.vertices.is_empty());
     assert_approx(draw_list.vertices[0].color[0], 0.0);
@@ -117,20 +127,24 @@ fn slot_color_timeline_applies_negative_alpha_like_cpp() {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    apply_animation(
-        animation,
+    animation.apply(
         &mut skeleton,
+        0.0,
         0.5,
         false,
+        None,
         -0.5,
-        MixBlend::Replace,
+        MixFrom::Current,
+        false,
+        false,
+        false,
     );
-    assert_approx(skeleton.slots[0].color[0], 1.5);
-    assert_approx(skeleton.slots[0].color[1], -0.25);
-    assert_approx(skeleton.slots[0].color[2], -0.25);
-    assert_approx(skeleton.slots[0].color[3], 1.0);
+    assert_approx(skeleton.slots[0].color()[0], 1.5);
+    assert_approx(skeleton.slots[0].color()[1], -0.25);
+    assert_approx(skeleton.slots[0].color()[2], -0.25);
+    assert_approx(skeleton.slots[0].color()[3], 1.0);
 }
 
 #[test]
@@ -140,24 +154,29 @@ fn slot_rgba2_timeline_applies_negative_alpha_to_dark_color_like_cpp() {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    apply_animation(
-        animation,
+    animation.apply(
         &mut skeleton,
         0.0,
+        0.0,
         false,
+        None,
         -0.5,
-        MixBlend::Replace,
+        MixFrom::Current,
+        false,
+        false,
+        false,
     );
-    assert_approx(skeleton.slots[0].color[0], 1.5);
-    assert_approx(skeleton.slots[0].color[1], -0.5);
-    assert_approx(skeleton.slots[0].color[2], 0.0);
-    assert_approx(skeleton.slots[0].color[3], 1.0);
+    assert_approx(skeleton.slots[0].color()[0], 1.5);
+    assert_approx(skeleton.slots[0].color()[1], -0.5);
+    assert_approx(skeleton.slots[0].color()[2], 0.0);
+    assert_approx(skeleton.slots[0].color()[3], 1.0);
     assert!(skeleton.slots[0].has_dark_color());
-    assert_approx(skeleton.slots[0].get_dark_color()[0], -0.5);
-    assert_approx(skeleton.slots[0].get_dark_color()[1], 0.0);
-    assert_approx(skeleton.slots[0].get_dark_color()[2], 1.5);
+    // Matches spine-cpp@75a8048c ColorTimeline.cpp:382-384 (clamps dark RGB to [0, 1]).
+    assert_approx(skeleton.slots[0].dark_color()[0], 0.0);
+    assert_approx(skeleton.slots[0].dark_color()[1], 0.0);
+    assert_approx(skeleton.slots[0].dark_color()[2], 1.0);
 }
 
 #[test]
@@ -167,9 +186,20 @@ fn slot_alpha_timeline_uses_official_default_value() {
     let mut skeleton = Skeleton::new(data.clone());
 
     skeleton.setup_pose();
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Current,
+        false,
+        false,
+        false,
+    );
 
-    assert_approx(skeleton.slots[0].color[3], 0.0);
+    assert_approx(skeleton.slots[0].color()[3], 0.0);
 }
 
 #[test]
@@ -204,11 +234,22 @@ fn two_color_timelines_do_not_require_setup_dark_color() {
         let mut skeleton = Skeleton::new(data.clone());
 
         skeleton.setup_pose();
-        apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Replace);
+        animation.apply(
+            &mut skeleton,
+            0.0,
+            0.0,
+            false,
+            None,
+            1.0,
+            MixFrom::Current,
+            false,
+            false,
+            false,
+        );
 
         assert!(skeleton.slots[0].has_dark_color());
-        assert_approx(skeleton.slots[0].get_dark_color()[0], 0.0);
-        assert_approx(skeleton.slots[0].get_dark_color()[1], 1.0);
-        assert_approx(skeleton.slots[0].get_dark_color()[2], 0.0);
+        assert_approx(skeleton.slots[0].dark_color()[0], 0.0);
+        assert_approx(skeleton.slots[0].dark_color()[1], 1.0);
+        assert_approx(skeleton.slots[0].dark_color()[2], 0.0);
     }
 }

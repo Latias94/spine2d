@@ -1,5 +1,5 @@
-use crate::runtime::{AnimationState, AnimationStateData, MixBlend};
-use crate::{SequenceMode, Skeleton, SkeletonData, apply_animation, build_draw_list};
+use crate::runtime::{AnimationState, AnimationStateData};
+use crate::{MixFrom, SequenceMode, Skeleton, SkeletonData, Timeline, build_draw_list};
 
 const CROSS_SLOT_LINKED_MESH_SEQUENCE: &str = r#"
 {
@@ -92,45 +92,56 @@ fn sequence_timeline_drives_slot_sequence_index_and_render_path() {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
+    skeleton.update_world_transform(crate::Physics::None);
 
-    assert_eq!(skeleton.slots[0].sequence_index, -1);
+    assert_eq!(skeleton.slots[0].sequence_index(), -1);
     let draw_list = build_draw_list(&skeleton);
     assert_eq!(draw_list.draws.len(), 1);
-    assert_eq!(draw_list.draws[0].texture_path, "wing02");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "wing02");
 
     let state_data = AnimationStateData::new(data);
     let mut state = AnimationState::new(state_data);
-    state.set_animation(0, "fly", true);
+    state.set_animation(0, "fly", true).unwrap();
 
     state.update(0.0);
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].sequence_index, 0);
+    skeleton.update_world_transform(crate::Physics::None);
+    assert_eq!(skeleton.slots[0].sequence_index(), 0);
     let draw_list = build_draw_list(&skeleton);
-    assert_eq!(draw_list.draws[0].texture_path, "wing01");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "wing01");
 
     state.update(0.15);
     state.apply(&mut skeleton);
-    assert_eq!(skeleton.slots[0].sequence_index, 1);
+    skeleton.update_world_transform(crate::Physics::None);
+    assert_eq!(skeleton.slots[0].sequence_index(), 1);
     let draw_list = build_draw_list(&skeleton);
-    assert_eq!(draw_list.draws[0].texture_path, "wing02");
+    assert_eq!(draw_list.draws[0].texture_path.as_ref(), "wing02");
 }
 
 #[test]
 fn sequence_timeline_applies_to_cross_slot_linked_mesh_timeline_slots() {
     let data = SkeletonData::from_json_str(CROSS_SLOT_LINKED_MESH_SEQUENCE).unwrap();
     let animation = data.find_animation("sequence").unwrap();
-    assert_eq!(animation.sequence_timelines.len(), 1);
-    let timeline = &animation.sequence_timelines[0];
-    assert_eq!(timeline.skin, "default");
+    let sequence_timelines: Vec<_> = animation
+        .timelines()
+        .iter()
+        .filter_map(|t| match t {
+            Timeline::Sequence(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sequence_timelines.len(), 1);
+    let timeline = sequence_timelines[0];
+    assert_eq!(timeline.skin.as_ref(), "default");
     assert_eq!(timeline.slot_index, 0);
-    assert_eq!(timeline.attachment, "source");
+    assert_eq!(timeline.attachment.as_ref(), "source");
     assert_eq!(timeline.frames.len(), 1);
     assert_eq!(timeline.frames[0].mode, SequenceMode::Hold);
     assert_eq!(timeline.frames[0].index, 2);
 
     let source = data
         .find_skin("default")
-        .and_then(|skin| skin.get_attachment(0, "source"))
+        .and_then(|skin| skin.attachment(0, "source"))
         .and_then(|attachment| match attachment {
             crate::AttachmentData::Mesh(mesh) => Some(mesh),
             _ => None,
@@ -140,21 +151,36 @@ fn sequence_timeline_applies_to_cross_slot_linked_mesh_timeline_slots() {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    assert_eq!(skeleton.slots[0].sequence_index, -1);
-    assert_eq!(skeleton.slots[1].sequence_index, -1);
+    assert_eq!(skeleton.slots[0].sequence_index(), -1);
+    assert_eq!(skeleton.slots[1].sequence_index(), -1);
 
-    apply_animation(
-        animation,
+    animation.apply(
         &mut skeleton,
+        0.0,
         0.25,
         false,
+        None,
         1.0,
-        MixBlend::Replace,
+        MixFrom::Current,
+        false,
+        false,
+        false,
     );
-    assert_eq!(skeleton.slots[0].sequence_index, 2);
-    assert_eq!(skeleton.slots[1].sequence_index, 2);
+    assert_eq!(skeleton.slots[0].sequence_index(), 2);
+    assert_eq!(skeleton.slots[1].sequence_index(), 2);
 
-    apply_animation(animation, &mut skeleton, 0.0, false, 1.0, MixBlend::Setup);
-    assert_eq!(skeleton.slots[0].sequence_index, -1);
-    assert_eq!(skeleton.slots[1].sequence_index, -1);
+    animation.apply(
+        &mut skeleton,
+        0.0,
+        0.0,
+        false,
+        None,
+        1.0,
+        MixFrom::Setup,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.slots[0].sequence_index(), -1);
+    assert_eq!(skeleton.slots[1].sequence_index(), -1);
 }

@@ -1,84 +1,185 @@
-use super::{Skeleton, Slot, vertices::compute_attachment_world_vertices, wrap_pi};
-use crate::SkeletonData;
+use crate::{
+    AttachmentData, MeshVertices, PathAttachmentData, PathConstraintData, PositionMode, RotateMode,
+    SkeletonData, SpacingMode,
+};
 
+use super::posed::Posed;
+use super::{Skeleton, Slot, vertices::compute_attachment_world_vertices, wrap_pi};
+
+/// Keyable position, spacing, and blend weights of an active path constraint.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PathConstraintPose {
+    /// Starting distance or fraction along the path, in the configured position mode's units.
+    pub position: f32,
+    /// Distance or fraction between samples, in the configured spacing mode's units.
+    pub spacing: f32,
+    /// Blend weight of the rotations derived from the path.
+    pub mix_rotate: f32,
+    /// Blend weight of the X translations derived from the path.
+    pub mix_x: f32,
+    /// Blend weight of the Y translations derived from the path.
+    pub mix_y: f32,
+}
+
+impl PathConstraintPose {
+    pub(crate) fn from_data(data: &PathConstraintData) -> Self {
+        Self {
+            position: data.position,
+            spacing: data.spacing,
+            mix_rotate: data.mix_rotate,
+            mix_x: data.mix_x,
+            mix_y: data.mix_y,
+        }
+    }
+}
+
+/// Runtime solver that poses a bone chain along an attachment path.
 #[derive(Clone, Debug)]
 pub struct PathConstraint {
     pub(crate) data_index: usize,
     pub(crate) bones: Vec<usize>,
-    pub(crate) target: usize, // slot index
-    pub(crate) position: f32,
-    pub(crate) spacing: f32,
-    pub(crate) mix_rotate: f32,
-    pub(crate) mix_x: f32,
-    pub(crate) mix_y: f32,
+    pub(crate) target: usize,
+    pub(crate) pose: Posed<PathConstraintPose>,
     pub(crate) active: bool,
 }
 
 impl PathConstraint {
-    pub fn get_data<'a>(&self, skeleton: &'a Skeleton) -> &'a crate::PathConstraintData {
+    pub(crate) fn from_data(data_index: usize, data: &PathConstraintData) -> Self {
+        Self {
+            data_index,
+            bones: data.bones.clone(),
+            target: data.target,
+            pose: Posed::new(PathConstraintPose::from_data(data)),
+            active: true,
+        }
+    }
+
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no path constraint data at this constraint's index.
+    pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a PathConstraintData {
         &skeleton.data.path_constraints[self.data_index]
     }
 
-    pub fn get_bones(&self) -> &[usize] {
+    /// Returns the bone indices in the order they follow the path.
+    pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
-    pub fn get_bones_mut(&mut self) -> &mut Vec<usize> {
+    /// Borrows the bone chain mutably. Call [`Skeleton::update_cache`] after changing it.
+    pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
 
-    pub fn get_slot<'a>(&self, skeleton: &'a Skeleton) -> &'a Slot {
+    /// Borrows the slot whose current attachment supplies the path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the target slot index is out of range for `skeleton`.
+    pub fn slot<'a>(&self, skeleton: &'a Skeleton) -> &'a Slot {
         &skeleton.slots[self.target]
     }
 
+    /// Selects the slot supplying the path. Call [`Skeleton::update_cache`] to refresh
+    /// dependencies.
     pub fn set_slot(&mut self, slot: &Slot) {
         self.target = slot.data_index;
     }
 
-    pub fn get_position(&self) -> f32 {
-        self.position
+    /// Borrows the raw path parameters targeted by animation tracks.
+    pub fn pose(&self) -> &PathConstraintPose {
+        self.pose.raw()
     }
 
-    pub fn set_position(&mut self, position: f32) {
-        self.position = position;
+    /// Borrows the raw path parameters mutably.
+    pub fn pose_mut(&mut self) -> &mut PathConstraintPose {
+        self.pose.raw_mut()
     }
 
-    pub fn get_spacing(&self) -> f32 {
-        self.spacing
+    /// Borrows the parameters used by the solver. Aliases [`Self::pose`] when unconstrained.
+    pub fn applied(&self) -> &PathConstraintPose {
+        self.pose.applied()
     }
 
-    pub fn set_spacing(&mut self, spacing: f32) {
-        self.spacing = spacing;
+    /// Borrows the solver parameters mutably. Edits the raw pose when unconstrained.
+    pub fn applied_mut(&mut self) -> &mut PathConstraintPose {
+        self.pose.applied_mut()
     }
 
-    pub fn get_mix_rotate(&self) -> f32 {
-        self.mix_rotate
+    #[inline]
+    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> &mut PathConstraintPose {
+        self.pose.get_mut(applied_pose)
     }
 
-    pub fn set_mix_rotate(&mut self, mix_rotate: f32) {
-        self.mix_rotate = mix_rotate;
+    #[inline]
+    pub(crate) fn set_pose_constrained(&mut self, constrained: bool) {
+        self.pose.set_constrained(constrained);
     }
 
-    pub fn get_mix_x(&self) -> f32 {
-        self.mix_x
+    #[inline]
+    pub(crate) fn reset_constrained_pose(&mut self) {
+        self.pose.reset_constrained();
     }
 
-    pub fn set_mix_x(&mut self, mix_x: f32) {
-        self.mix_x = mix_x;
+    /// Returns the raw starting position in the units selected by
+    /// [`PathConstraintData::position_mode`].
+    pub fn position(&self) -> f32 {
+        self.pose.raw().position
     }
 
-    pub fn get_mix_y(&self) -> f32 {
-        self.mix_y
+    /// Sets the raw starting position in the configured position mode's units.
+    pub fn set_position(&mut self, v: f32) {
+        self.pose.raw_mut().position = v;
     }
 
-    pub fn set_mix_y(&mut self, mix_y: f32) {
-        self.mix_y = mix_y;
+    /// Returns the raw spacing in the units selected by [`PathConstraintData::spacing_mode`].
+    pub fn spacing(&self) -> f32 {
+        self.pose.raw().spacing
     }
 
+    /// Sets the raw spacing in the configured spacing mode's units.
+    pub fn set_spacing(&mut self, v: f32) {
+        self.pose.raw_mut().spacing = v;
+    }
+
+    /// Returns the raw weight for applying the path's rotation.
+    pub fn mix_rotate(&self) -> f32 {
+        self.pose.raw().mix_rotate
+    }
+
+    /// Sets the raw rotation weight.
+    pub fn set_mix_rotate(&mut self, v: f32) {
+        self.pose.raw_mut().mix_rotate = v;
+    }
+
+    /// Returns the raw weight for following the path along X.
+    pub fn mix_x(&self) -> f32 {
+        self.pose.raw().mix_x
+    }
+
+    /// Sets the raw X translation weight.
+    pub fn set_mix_x(&mut self, v: f32) {
+        self.pose.raw_mut().mix_x = v;
+    }
+
+    /// Returns the raw weight for following the path along Y.
+    pub fn mix_y(&self) -> f32 {
+        self.pose.raw().mix_y
+    }
+
+    /// Sets the raw Y translation weight.
+    pub fn set_mix_y(&mut self, v: f32) {
+        self.pose.raw_mut().mix_y = v;
+    }
+
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }
@@ -101,23 +202,17 @@ pub(super) fn estimate_path_attachment_scratch_capacities(
     let mut max_curves = 0usize;
 
     for skin in &data.skins {
-        let Some(slot_map) = skin.attachments.get(target_slot_index) else {
+        let Some(slot_map) = skin.attachments.get(&target_slot_index) else {
             continue;
         };
         for attachment in slot_map.values() {
-            let crate::AttachmentData::Path(path) = attachment else {
+            let AttachmentData::Path(path) = attachment.as_ref() else {
                 continue;
             };
-
-            let vertices_count = match &path.vertices {
-                crate::MeshVertices::Unweighted(v) => v.len(),
-                crate::MeshVertices::Weighted(v) => v.len(),
-            };
-            let vertices_length = vertices_count * 2;
+            let vertices_length = path.vertices.world_vertices_len();
             if vertices_length < 6 {
                 continue;
             }
-
             if path.constant_speed {
                 let world_floats = if path.closed {
                     vertices_length + 2
@@ -125,7 +220,6 @@ pub(super) fn estimate_path_attachment_scratch_capacities(
                     vertices_length.saturating_sub(4)
                 };
                 max_world_floats = max_world_floats.max(world_floats);
-
                 let curves = if path.closed {
                     vertices_length / 6
                 } else {
@@ -141,17 +235,6 @@ pub(super) fn estimate_path_attachment_scratch_capacities(
     (max_world_floats, max_curves)
 }
 
-fn path_attachment_for_slot(
-    skeleton: &Skeleton,
-    slot_index: usize,
-) -> Option<(usize, &crate::PathAttachmentData)> {
-    let attachment = skeleton.slot_attachment_data_for_pose(slot_index, true)?;
-    match attachment {
-        crate::AttachmentData::Path(p) => Some((slot_index, p)),
-        _ => None,
-    }
-}
-
 pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
     const EPSILON: f32 = 1.0e-5;
 
@@ -161,43 +244,51 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
         return false;
     }
 
-    let (data_index, target, position, spacing, mix_rotate, mix_x, mix_y, bone_count) = {
+    let (data_index, target, pose, bone_count) = {
         let c = &skeleton.path_constraints[constraint_index];
-        (
-            c.data_index,
-            c.target,
-            c.position,
-            c.spacing,
-            c.mix_rotate,
-            c.mix_x,
-            c.mix_y,
-            c.bones.len(),
-        )
+        (c.data_index, c.target, *c.applied(), c.bones.len())
     };
 
-    let Some(data) = skeleton.data.path_constraints.get(data_index) else {
-        return false;
-    };
-    if mix_rotate == 0.0 && mix_x == 0.0 && mix_y == 0.0 {
+    if pose.mix_rotate == 0.0 && pose.mix_x == 0.0 && pose.mix_y == 0.0 {
         return false;
     }
-
-    let tangents = data.rotate_mode == crate::RotateMode::Tangent;
-    let scale = data.rotate_mode == crate::RotateMode::ChainScale;
     if bone_count == 0 {
         return false;
     }
+
+    let (rotate_mode, spacing_mode, position_mode, data_offset_rotation) = {
+        let Some(data) = skeleton.data.path_constraints.get(data_index) else {
+            return false;
+        };
+        (
+            data.rotate_mode,
+            data.spacing_mode,
+            data.position_mode,
+            data.offset_rotation,
+        )
+    };
+
+    let tangents = rotate_mode == RotateMode::Tangent;
+    let scale = rotate_mode == RotateMode::ChainScale;
     let spaces_count = if tangents { bone_count } else { bone_count + 1 };
 
-    // Reduce per-frame allocations: avoid cloning the bone index list.
     let bones = std::mem::take(&mut skeleton.path_constraints[constraint_index].bones);
-
     let mut scratch = std::mem::take(&mut skeleton.path_constraint_scratch[constraint_index]);
 
+    // Hold Arc<AttachmentData> clone so we can mutate skeleton bones freely during the loop.
+    let path_arc = skeleton
+        .slots
+        .get(target)
+        .and_then(|s| s.applied().attachment_arc().cloned());
+
     let applied = 'applied: {
-        let Some((target_slot_index, path)) = path_attachment_for_slot(skeleton, target) else {
+        let Some(att_arc) = path_arc.as_ref() else {
             break 'applied false;
         };
+        let AttachmentData::Path(path) = att_arc.as_ref() else {
+            break 'applied false;
+        };
+
         scratch.spaces.resize(spaces_count, 0.0);
         scratch.spaces.fill(0.0);
         scratch.lengths.clear();
@@ -207,19 +298,18 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
         let spaces = scratch.spaces.as_mut_slice();
         let lengths = scratch.lengths.as_mut_slice();
 
-        match data.spacing_mode {
-            crate::SpacingMode::Percent => {
+        match spacing_mode {
+            SpacingMode::Percent => {
                 if scale {
                     for i in 0..spaces_count.saturating_sub(1) {
-                        let Some(bone_index) = bones.get(i).copied() else {
+                        let Some(&bone_index) = bones.get(i) else {
                             continue;
                         };
                         let setup_length = skeleton
                             .data
                             .bones
                             .get(bone_index)
-                            .map(|b| b.length)
-                            .unwrap_or(0.0);
+                            .map_or(0.0, |b| b.length);
                         let Some(bone) = skeleton.bones.get(bone_index) else {
                             continue;
                         };
@@ -231,15 +321,15 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                     }
                 }
                 for space in spaces.iter_mut().take(spaces_count).skip(1) {
-                    *space = spacing;
+                    *space = pose.spacing;
                 }
             }
-            crate::SpacingMode::Proportional => {
+            SpacingMode::Proportional => {
                 let mut sum = 0.0f32;
                 let mut i = 0usize;
                 let n = spaces_count.saturating_sub(1);
                 while i < n {
-                    let Some(bone_index) = bones.get(i).copied() else {
+                    let Some(&bone_index) = bones.get(i) else {
                         i += 1;
                         continue;
                     };
@@ -247,14 +337,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                         .data
                         .bones
                         .get(bone_index)
-                        .map(|b| b.length)
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |b| b.length);
                     if setup_length < EPSILON {
                         if scale && let Some(out) = lengths.get_mut(i) {
                             *out = 0.0;
                         }
                         i += 1;
-                        spaces[i] = spacing;
+                        spaces[i] = pose.spacing;
                         continue;
                     }
                     let Some(bone) = skeleton.bones.get(bone_index) else {
@@ -272,18 +361,18 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                     sum += length;
                 }
                 if sum > 0.0 {
-                    let scale_factor = spaces_count as f32 / sum * spacing;
+                    let scale_factor = spaces_count as f32 / sum * pose.spacing;
                     for space in spaces.iter_mut().take(spaces_count).skip(1) {
                         *space *= scale_factor;
                     }
                 }
             }
-            spacing_mode => {
-                let length_spacing = spacing_mode == crate::SpacingMode::Length;
+            mode => {
+                let length_spacing = mode == SpacingMode::Length;
                 let mut i = 0usize;
                 let n = spaces_count.saturating_sub(1);
                 while i < n {
-                    let Some(bone_index) = bones.get(i).copied() else {
+                    let Some(&bone_index) = bones.get(i) else {
                         i += 1;
                         continue;
                     };
@@ -291,14 +380,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                         .data
                         .bones
                         .get(bone_index)
-                        .map(|b| b.length)
-                        .unwrap_or(0.0);
+                        .map_or(0.0, |b| b.length);
                     if setup_length < EPSILON {
                         if scale && let Some(out) = lengths.get_mut(i) {
                             *out = 0.0;
                         }
                         i += 1;
-                        spaces[i] = spacing;
+                        spaces[i] = pose.spacing;
                         continue;
                     }
                     let Some(bone) = skeleton.bones.get(bone_index) else {
@@ -313,9 +401,9 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                     }
                     i += 1;
                     spaces[i] = (if length_spacing {
-                        setup_length + spacing
+                        setup_length + pose.spacing
                     } else {
-                        spacing
+                        pose.spacing
                     }) * length
                         / setup_length;
                 }
@@ -327,14 +415,14 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             &mut scratch.positions,
             &mut scratch.world,
             &mut scratch.curves,
-            target_slot_index,
+            target,
             path,
-            data.position_mode,
-            data.spacing_mode,
+            position_mode,
+            spacing_mode,
             spaces_count,
             tangents,
             spaces,
-            position,
+            pose.position,
         );
         if positions.len() < 2 {
             break 'applied false;
@@ -342,12 +430,12 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
 
         let mut bone_x = positions[0];
         let mut bone_y = positions[1];
-        let mut offset_rotation = data.offset_rotation;
+        let mut offset_rotation = data_offset_rotation;
         let tip = if offset_rotation == 0.0 {
-            data.rotate_mode == crate::RotateMode::Chain
+            rotate_mode == RotateMode::Chain
         } else {
             let deg_rad_reflect = {
-                let Some(target_slot) = skeleton.slots.get(target_slot_index) else {
+                let Some(target_slot) = skeleton.slots.get(target) else {
                     break 'applied false;
                 };
                 let Some(parent) = skeleton.bones.get(target_slot.bone) else {
@@ -375,12 +463,17 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                 continue;
             }
 
+            // Upstream U1 (`b1324d8d8`): call `modifyWorld` BEFORE mutating world transform so
+            // child bones that already computed world transforms can decompose local transforms
+            // against the previous parent matrix.
+            skeleton.bone_modify_world(bone_index);
+
             let (mut a, mut b, mut c0, mut d, world_x, world_y) = {
                 let bone = &skeleton.bones[bone_index];
                 (bone.a, bone.b, bone.c, bone.d, bone.world_x, bone.world_y)
             };
-            let new_world_x = world_x + (bone_x - world_x) * mix_x;
-            let new_world_y = world_y + (bone_y - world_y) * mix_y;
+            let new_world_x = world_x + (bone_x - world_x) * pose.mix_x;
+            let new_world_y = world_y + (bone_y - world_y) * pose.mix_y;
 
             let x = *positions.get(p).unwrap_or(&bone_x);
             let y = *positions.get(p + 1).unwrap_or(&bone_y);
@@ -390,7 +483,7 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             if scale {
                 let length = *lengths.get(i).unwrap_or(&0.0);
                 if length >= EPSILON {
-                    let s = (((dx * dx + dy * dy).sqrt() / length) - 1.0) * mix_rotate + 1.0;
+                    let s = (((dx * dx + dy * dy).sqrt() / length) - 1.0) * pose.mix_rotate + 1.0;
                     a *= s;
                     c0 *= s;
                 }
@@ -399,7 +492,7 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             bone_x = x;
             bone_y = y;
 
-            if mix_rotate > 0.0 {
+            if pose.mix_rotate > 0.0 {
                 let mut r = if tangents {
                     *positions.get(p - 1).unwrap_or(&0.0)
                 } else if *spaces.get(i + 1).unwrap_or(&0.0) < EPSILON {
@@ -415,15 +508,14 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                         .data
                         .bones
                         .get(bone_index)
-                        .map(|b| b.length)
-                        .unwrap_or(0.0);
-                    bone_x += (length * (cos * a - sin * c0) - dx) * mix_rotate;
-                    bone_y += (length * (sin * a + cos * c0) - dy) * mix_rotate;
+                        .map_or(0.0, |b| b.length);
+                    bone_x += (length * (cos * a - sin * c0) - dx) * pose.mix_rotate;
+                    bone_y += (length * (sin * a + cos * c0) - dy) * pose.mix_rotate;
                 } else {
                     r += offset_rotation;
                 }
 
-                let r = wrap_pi(r) * mix_rotate;
+                let r = wrap_pi(r) * pose.mix_rotate;
                 let cos = r.cos();
                 let sin = r.sin();
                 let rotated_a = cos * a - sin * c0;
@@ -436,17 +528,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                 d = rotated_d;
             }
 
-            {
-                let bone = &mut skeleton.bones[bone_index];
-                bone.world_x = new_world_x;
-                bone.world_y = new_world_y;
-                bone.a = a;
-                bone.b = b;
-                bone.c = c0;
-                bone.d = d;
-            }
-
-            skeleton.bone_modify_world(bone_index);
+            let bone = &mut skeleton.bones[bone_index];
+            bone.world_x = new_world_x;
+            bone.world_y = new_world_y;
+            bone.a = a;
+            bone.b = b;
+            bone.c = c0;
+            bone.d = d;
 
             applied = true;
             p += 3;
@@ -467,9 +555,9 @@ fn compute_path_world_positions<'a>(
     world: &mut Vec<f32>,
     curves: &mut Vec<f32>,
     target_slot_index: usize,
-    path: &crate::PathAttachmentData,
-    position_mode: crate::PositionMode,
-    spacing_mode: crate::SpacingMode,
+    path: &PathAttachmentData,
+    position_mode: PositionMode,
+    spacing_mode: SpacingMode,
     spaces_count: usize,
     tangents: bool,
     spaces: &[f32],
@@ -482,8 +570,8 @@ fn compute_path_world_positions<'a>(
 
     let closed = path.closed;
     let mut vertices_length = match &path.vertices {
-        crate::MeshVertices::Unweighted(v) => v.len() * 2,
-        crate::MeshVertices::Weighted(v) => v.len() * 2,
+        MeshVertices::Unweighted(v) => v.len() * 2,
+        MeshVertices::Weighted(v) => v.len() * 2,
     };
     if vertices_length < 6 || spaces_count == 0 {
         positions.clear();
@@ -512,12 +600,12 @@ fn compute_path_world_positions<'a>(
         }
 
         let path_length = lengths[curve_count_usize];
-        if position_mode == crate::PositionMode::Percent {
+        if position_mode == PositionMode::Percent {
             position *= path_length;
         }
         let multiplier = match spacing_mode {
-            crate::SpacingMode::Percent => path_length,
-            crate::SpacingMode::Proportional => path_length / spaces_count as f32,
+            SpacingMode::Percent => path_length,
+            SpacingMode::Proportional => path_length / spaces_count as f32,
             _ => 1.0,
         };
 
@@ -622,17 +710,17 @@ fn compute_path_world_positions<'a>(
                 }
             }
 
-            let world_slice = world.as_slice();
+            let ws = world.as_slice();
             add_curve_position(
                 p,
-                world_slice[0],
-                world_slice[1],
-                world_slice[2],
-                world_slice[3],
-                world_slice[4],
-                world_slice[5],
-                world_slice[6],
-                world_slice[7],
+                ws[0],
+                ws[1],
+                ws[2],
+                ws[3],
+                ws[4],
+                ws[5],
+                ws[6],
+                ws[7],
                 output,
                 i * 3,
                 tangents || (i > 0 && space.abs() < EPSILON),
@@ -738,13 +826,13 @@ fn compute_path_world_positions<'a>(
         w += 6;
     }
 
-    if position_mode == crate::PositionMode::Percent {
+    if position_mode == PositionMode::Percent {
         position *= path_length;
     }
 
     let multiplier = match spacing_mode {
-        crate::SpacingMode::Percent => path_length,
-        crate::SpacingMode::Proportional => path_length / spaces_count as f32,
+        SpacingMode::Percent => path_length,
+        SpacingMode::Proportional => path_length / spaces_count as f32,
         _ => 1.0,
     };
 

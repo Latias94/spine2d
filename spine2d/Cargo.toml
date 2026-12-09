@@ -1,12 +1,11 @@
 [package]
 name = "spine2d"
-version = "0.5.0"
+version = "0.6.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 description = "Pure Rust runtime for Spine 4.3 (unofficial)"
 readme = "../README.md"
@@ -19,22 +18,26 @@ exclude = [
 
 [dependencies]
 thiserror.workspace = true
+indexmap.workspace = true
 
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-indexmap = { workspace = true }
-byteorder.workspace = true
+bytemuck = { workspace = true, optional = true }
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [features]
 default = []
-json = ["dep:serde", "dep:serde_json"]
+json = ["dep:serde", "dep:serde_json", "indexmap/serde"]
 binary = []
+bytemuck = ["dep:bytemuck"]
 upstream-smoke = []
 
 [package.metadata.docs.rs]
 no-default-features = true
 all-features = false
-features = []
+features = ["json", "binary", "bytemuck"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [[example]]
@@ -46,3 +49,12 @@ required-features = ["json"]
 name = "render_dump"
 path = "examples/render_dump.rs"
 required-features = ["json"]
+
+[[example]]
+name = "quickstart"
+required-features = ["json"]
+
+[[bench]]
+name = "runtime_bench"
+harness = false
+required-features = ["json", "binary"]

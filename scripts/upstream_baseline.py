@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
+"""Shared Spine upstream baseline helpers (requires Python 3.11+ for tomllib)."""
 from __future__ import annotations
 
 import json
 import subprocess
-import tomllib
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    raise SystemExit("Python 3.11+ is required (uses standard library tomllib).")
+
+import tomllib
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = ROOT_DIR / "spine-upstream.toml"
@@ -27,6 +32,7 @@ class UpstreamBaseline:
     upstream_ref: str
     target_commit: str
     comparison_branch: str
+    latest_tag: str
     runtime_paths: tuple[str, ...]
 
 
@@ -37,15 +43,16 @@ def load_baseline() -> UpstreamBaseline:
     repo = str(raw["repo"])
     return UpstreamBaseline(
         repo=repo,
-        ref_kind=str(raw["ref_kind"]),
+        ref_kind=str(raw.get("ref_kind", "commit")),
         rev=rev,
         commit=commit,
         description=str(raw.get("description", "")),
         repo_url=repo,
-        target_version=rev,
+        target_version=f"4.3@{commit[:8]}",
         upstream_ref=rev,
         target_commit=commit,
-        comparison_branch="4.3",
+        comparison_branch=str(raw.get("comparison_branch", "4.3")),
+        latest_tag=str(raw.get("latest_tag", "")),
         runtime_paths=REFERENCE_RUNTIME_PATHS,
     )
 
@@ -59,7 +66,7 @@ def load_upstream_baseline(path: Path = BASELINE_PATH) -> UpstreamBaseline:
     runtime_paths = tuple(str(p) for p in data["runtime_paths"])
     return UpstreamBaseline(
         repo=repo_url,
-        ref_kind="tag",
+        ref_kind="commit",
         rev=upstream_ref,
         commit=target_commit,
         description="",
@@ -68,6 +75,7 @@ def load_upstream_baseline(path: Path = BASELINE_PATH) -> UpstreamBaseline:
         upstream_ref=upstream_ref,
         target_commit=target_commit,
         comparison_branch=str(data["comparison_branch"]),
+        latest_tag=str(data.get("latest_tag", "")),
         runtime_paths=runtime_paths,
     )
 
@@ -77,7 +85,9 @@ def read_source_commit(source_file: Path) -> str | None:
         return None
     for line in source_file.read_text(encoding="utf-8").splitlines():
         if line.startswith("Commit:") or line.startswith("TargetCommit:"):
-            return line.split(":", 1)[1].strip()
+            val = line.split(":", 1)[1].strip()
+            if val:
+                return val
     return None
 
 
@@ -96,6 +106,19 @@ def git_head(repo_dir: Path) -> str | None:
     return None
 
 
+def git_is_dirty(repo_dir: Path) -> bool:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "status", "--porcelain"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return True
+    return bool(proc.stdout.strip())
+
+
 def git_head_for_examples(examples_root: Path) -> str | None:
     examples_root = examples_root.resolve()
     for path in [examples_root, *examples_root.parents]:
@@ -108,11 +131,23 @@ def git_head_for_examples(examples_root: Path) -> str | None:
     return None
 
 
-def commit_for_examples(examples_root: Path, baseline: UpstreamBaseline | None = None) -> str:
+def commit_for_examples(
+    examples_root: Path,
+    baseline: UpstreamBaseline | None = None,
+    *,
+    allow_fallback: bool = False,
+) -> str:
     baseline = baseline or load_baseline()
-    return (
+    detected = (
         read_source_commit(examples_root.parent / "SOURCE.txt")
         or read_source_commit(examples_root.parent.parent / "SOURCE.txt")
         or git_head_for_examples(examples_root)
-        or baseline.commit
+    )
+    if detected:
+        return detected
+    if allow_fallback:
+        return baseline.commit
+    raise RuntimeError(
+        f"Cannot determine upstream commit for examples dir: {examples_root}. "
+        "Provide a git checkout of spine-runtimes or a SOURCE.txt containing TargetCommit."
     )

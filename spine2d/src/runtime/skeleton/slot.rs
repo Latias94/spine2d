@@ -1,9 +1,17 @@
+use std::sync::Arc;
+
+use crate::{AttachmentData, SlotData};
+
+use super::posed::Posed;
 use super::{Bone, Skeleton};
 
+/// Attachment selection, tint, sequence frame, and vertex deformation for a slot pose.
+/// The resolved attachment is shared with the skin through an `Arc`.
 #[derive(Clone, Debug)]
-pub(crate) struct SlotPose {
-    pub(crate) attachment: Option<String>,
-    pub(crate) attachment_skin: Option<String>,
+pub struct SlotPose {
+    pub(crate) attachment: Option<Arc<AttachmentData>>,
+    pub(crate) attachment_name: Option<Arc<str>>,
+    pub(crate) attachment_skin: Option<Arc<str>>,
     pub(crate) sequence_index: i32,
     pub(crate) deform: Vec<f32>,
     pub(crate) color: [f32; 4],
@@ -12,334 +20,319 @@ pub(crate) struct SlotPose {
 }
 
 impl SlotPose {
-    pub(crate) fn from_slot(slot: &Slot) -> Self {
+    pub(crate) fn from_data(data: &SlotData) -> Self {
         Self {
-            attachment: slot.attachment.clone(),
-            attachment_skin: slot.attachment_skin.clone(),
-            sequence_index: slot.sequence_index,
-            deform: slot.deform.clone(),
-            color: slot.color,
-            has_dark: slot.has_dark,
-            dark_color: slot.dark_color,
-        }
-    }
-}
-
-pub(crate) enum SlotPoseRef<'a> {
-    Pose(&'a Slot),
-    Applied(&'a SlotPose),
-}
-
-impl SlotPoseRef<'_> {
-    pub(crate) fn get_attachment_name(&self) -> Option<&str> {
-        match self {
-            Self::Pose(slot) => slot.attachment.as_deref(),
-            Self::Applied(pose) => pose.attachment.as_deref(),
+            attachment: None,
+            attachment_name: data.attachment.clone(),
+            attachment_skin: None,
+            sequence_index: data.setup_pose.sequence_index,
+            deform: Vec::new(),
+            color: data.setup_pose.color,
+            has_dark: data.setup_pose.has_dark,
+            dark_color: data.setup_pose.dark_color,
         }
     }
 
-    pub(crate) fn get_attachment_skin(&self) -> Option<&str> {
-        match self {
-            Self::Pose(slot) => slot.attachment_skin.as_deref(),
-            Self::Applied(pose) => pose.attachment_skin.as_deref(),
-        }
+    pub(crate) fn copy_from_in_place(&mut self, other: &Self) {
+        self.attachment = other.attachment.clone();
+        self.attachment_name = other.attachment_name.clone();
+        self.attachment_skin = other.attachment_skin.clone();
+        self.sequence_index = other.sequence_index;
+        self.deform.clone_from(&other.deform);
+        self.color = other.color;
+        self.has_dark = other.has_dark;
+        self.dark_color = other.dark_color;
     }
 
-    pub(crate) fn get_sequence_index(&self) -> i32 {
-        match self {
-            Self::Pose(slot) => slot.sequence_index,
-            Self::Applied(pose) => pose.sequence_index,
-        }
+    /// Returns the selected skin placeholder name, if any.
+    pub fn attachment_name(&self) -> Option<&str> {
+        self.attachment_name.as_deref()
     }
 
-    pub(crate) fn get_color(&self) -> [f32; 4] {
-        match self {
-            Self::Pose(slot) => slot.color,
-            Self::Applied(pose) => pose.color,
-        }
-    }
-
-    pub(crate) fn has_dark_color(&self) -> bool {
-        match self {
-            Self::Pose(slot) => slot.has_dark,
-            Self::Applied(pose) => pose.has_dark,
-        }
-    }
-
-    pub(crate) fn get_dark_color(&self) -> [f32; 3] {
-        match self {
-            Self::Pose(slot) => slot.dark_color,
-            Self::Applied(pose) => pose.dark_color,
-        }
-    }
-}
-
-pub(crate) enum SlotPoseMut<'a> {
-    Pose(&'a mut Slot),
-    Applied(&'a mut SlotPose),
-}
-
-impl SlotPoseMut<'_> {
-    pub(crate) fn get_color(&self) -> [f32; 4] {
-        match self {
-            Self::Pose(slot) => slot.color,
-            Self::Applied(pose) => pose.color,
-        }
-    }
-
-    pub(crate) fn set_color(&mut self, color: [f32; 4]) {
-        match self {
-            Self::Pose(slot) => slot.color = color,
-            Self::Applied(pose) => pose.color = color,
-        }
-    }
-
-    pub(crate) fn color_mut(&mut self) -> &mut [f32; 4] {
-        match self {
-            Self::Pose(slot) => &mut slot.color,
-            Self::Applied(pose) => &mut pose.color,
-        }
-    }
-
-    pub(crate) fn set_has_dark_color(&mut self, has_dark: bool) {
-        match self {
-            Self::Pose(slot) => slot.has_dark = has_dark,
-            Self::Applied(pose) => pose.has_dark = has_dark,
-        }
-    }
-
-    pub(crate) fn get_dark_color(&self) -> [f32; 3] {
-        match self {
-            Self::Pose(slot) => slot.dark_color,
-            Self::Applied(pose) => pose.dark_color,
-        }
-    }
-
-    pub(crate) fn set_dark_color(&mut self, dark_color: [f32; 3]) {
-        match self {
-            Self::Pose(slot) => slot.dark_color = dark_color,
-            Self::Applied(pose) => pose.dark_color = dark_color,
-        }
-    }
-
-    pub(crate) fn set_sequence_index(&mut self, sequence_index: i32) {
-        match self {
-            Self::Pose(slot) => slot.sequence_index = sequence_index,
-            Self::Applied(pose) => pose.sequence_index = sequence_index,
-        }
-    }
-
-    pub(crate) fn get_deform(&self) -> &[f32] {
-        match self {
-            Self::Pose(slot) => slot.deform.as_slice(),
-            Self::Applied(pose) => pose.deform.as_slice(),
-        }
-    }
-
-    pub(crate) fn deform_mut(&mut self) -> &mut Vec<f32> {
-        match self {
-            Self::Pose(slot) => &mut slot.deform,
-            Self::Applied(pose) => &mut pose.deform,
-        }
-    }
-
-    pub(crate) fn set_attachment(
-        &mut self,
-        attachment: Option<String>,
-        attachment_skin: Option<String>,
-        clear_deform: bool,
-    ) {
-        match self {
-            Self::Pose(slot) => {
-                slot.attachment = attachment;
-                slot.attachment_skin = attachment_skin;
-                if clear_deform {
-                    slot.deform.clear();
-                }
-                slot.sequence_index = -1;
-            }
-            Self::Applied(pose) => {
-                pose.attachment = attachment;
-                pose.attachment_skin = attachment_skin;
-                if clear_deform {
-                    pose.deform.clear();
-                }
-                pose.sequence_index = -1;
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Slot {
-    pub(crate) data_index: usize,
-    pub(crate) bone: usize,
-    pub(crate) attachment: Option<String>,
-    pub(crate) attachment_skin: Option<String>,
-    pub(crate) attachment_state: i32,
-    pub(crate) sequence_index: i32,
-    pub(crate) deform: Vec<f32>,
-    pub(crate) color: [f32; 4],
-    pub(crate) has_dark: bool,
-    pub(crate) dark_color: [f32; 3],
-    pub(crate) applied_pose: SlotPose,
-    pub(crate) pose_constrained: bool,
-}
-
-impl Slot {
-    fn attachment_data<'a>(
-        skeleton: &'a Skeleton,
-        slot_index: usize,
-        attachment_name: Option<&str>,
-        attachment_skin: Option<&str>,
-    ) -> Option<&'a crate::AttachmentData> {
-        let key = attachment_name?;
-
-        if let Some(source_skin) = attachment_skin
-            && let Some(skin) = skeleton.data.find_skin(source_skin)
-            && let Some(attachment) = skin.get_attachment(slot_index, key)
-        {
-            return Some(attachment);
-        }
-
-        skeleton.get_attachment(slot_index, key)
-    }
-
-    pub fn get_attachment_name(&self) -> Option<&str> {
+    /// Borrows the attachment resolved for this pose, if any.
+    pub fn attachment(&self) -> Option<&AttachmentData> {
         self.attachment.as_deref()
     }
 
-    pub fn get_applied_attachment_name(&self) -> Option<&str> {
-        if self.pose_constrained {
-            self.applied_pose.attachment.as_deref()
-        } else {
-            self.attachment.as_deref()
-        }
+    /// Borrows the resolved attachment pointer, which can be cloned to retain the attachment.
+    pub fn attachment_arc(&self) -> Option<&Arc<AttachmentData>> {
+        self.attachment.as_ref()
     }
 
-    pub fn get_bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
-        &skeleton.bones[self.bone]
-    }
-
-    /// The setup pose data for this slot in the given skeleton.
-    ///
-    /// Mirrors the official runtimes' `Slot::getData`.
-    pub fn get_data<'a>(&self, skeleton: &'a Skeleton) -> &'a crate::SlotData {
-        &skeleton.data.slots[self.data_index]
-    }
-
-    pub fn get_attachment<'a>(&self, skeleton: &'a Skeleton) -> Option<&'a crate::AttachmentData> {
-        Self::attachment_data(
-            skeleton,
-            self.data_index,
-            self.attachment.as_deref(),
-            self.attachment_skin.as_deref(),
-        )
-    }
-
-    pub fn get_applied_attachment<'a>(
-        &self,
-        skeleton: &'a Skeleton,
-    ) -> Option<&'a crate::AttachmentData> {
-        let pose = self.pose_for(true);
-        Self::attachment_data(
-            skeleton,
-            self.data_index,
-            pose.get_attachment_name(),
-            pose.get_attachment_skin(),
-        )
-    }
-
-    pub fn get_sequence_index(&self) -> i32 {
+    /// Returns the sequence frame index. `-1` selects the attachment's setup frame.
+    pub fn sequence_index(&self) -> i32 {
         self.sequence_index
     }
 
-    pub fn get_applied_sequence_index(&self) -> i32 {
-        self.pose_for(true).get_sequence_index()
-    }
-
+    /// Selects the sequence frame, or `-1` for the setup frame.
     pub fn set_sequence_index(&mut self, sequence_index: i32) {
         self.sequence_index = sequence_index;
     }
 
-    pub fn get_deform(&self) -> &[f32] {
+    /// Returns interleaved XY deform data. Unweighted geometry stores local positions and weighted
+    /// geometry stores offsets per influence. An empty slice uses setup geometry.
+    pub fn deform(&self) -> &[f32] {
         &self.deform
     }
 
-    pub fn get_applied_deform(&self) -> &[f32] {
-        if self.pose_constrained {
-            self.applied_pose.deform.as_slice()
-        } else {
-            self.deform.as_slice()
-        }
+    /// Borrows the deform buffer mutably for editing in the active attachment's vertex layout.
+    pub fn deform_mut(&mut self) -> &mut Vec<f32> {
+        &mut self.deform
     }
 
-    pub fn get_color(&self) -> [f32; 4] {
+    /// Returns the light RGBA tint, including alpha.
+    pub fn color(&self) -> [f32; 4] {
         self.color
     }
 
-    pub fn get_color_mut(&mut self) -> &mut [f32; 4] {
+    /// Borrows the light RGBA tint mutably.
+    pub fn color_mut(&mut self) -> &mut [f32; 4] {
         &mut self.color
     }
 
-    pub fn get_applied_color(&self) -> [f32; 4] {
-        self.pose_for(true).get_color()
-    }
-
+    /// Returns whether this pose uses the dark tint for two-color rendering.
     pub fn has_dark_color(&self) -> bool {
         self.has_dark
     }
 
-    pub fn applied_has_dark_color(&self) -> bool {
-        self.pose_for(true).has_dark_color()
-    }
-
+    /// Enables or disables the dark RGB tint.
     pub fn set_has_dark_color(&mut self, has_dark: bool) {
         self.has_dark = has_dark;
     }
 
-    pub fn get_dark_color(&self) -> [f32; 3] {
+    /// Returns the dark RGB tint used when two-color rendering is enabled.
+    pub fn dark_color(&self) -> [f32; 3] {
         self.dark_color
     }
 
-    pub fn get_dark_color_mut(&mut self) -> &mut [f32; 3] {
+    /// Borrows the dark RGB tint mutably.
+    pub fn dark_color_mut(&mut self) -> &mut [f32; 3] {
         &mut self.dark_color
     }
 
-    pub fn get_applied_dark_color(&self) -> [f32; 3] {
-        self.pose_for(true).get_dark_color()
-    }
+    /// Assigns an attachment to this pose following upstream `SlotPose::setAttachment`:
+    /// - If the exact same attachment (`attachment_id`) is already set, this is a no-op and
+    ///   preserves `sequence_index` and `deform`.
+    /// - Clears `deform` unless both old and new attachments are vertex attachments sharing the
+    ///   same `timeline_attachment_id`.
+    /// - Resets `sequence_index = -1` whenever the attachment changes.
+    pub(crate) fn set_attachment_resolved(
+        &mut self,
+        new_attachment: Option<Arc<AttachmentData>>,
+        new_name: Option<Arc<str>>,
+        new_skin: Option<Arc<str>>,
+    ) {
+        let same_attachment = match (&self.attachment, &new_attachment) {
+            (None, None) => true,
+            (Some(old), Some(new)) => {
+                Arc::ptr_eq(old, new) && old.attachment_id() == new.attachment_id()
+            }
+            _ => false,
+        };
+        if same_attachment {
+            return;
+        }
 
-    pub fn get_deform_mut(&mut self) -> &mut Vec<f32> {
-        &mut self.deform
-    }
+        let keep_deform = match (&self.attachment, &new_attachment) {
+            (Some(old), Some(new)) => {
+                old.vertex_attachment_id().is_some()
+                    && new.vertex_attachment_id().is_some()
+                    && old.timeline_attachment_id() == new.timeline_attachment_id()
+            }
+            _ => false,
+        };
 
-    pub(crate) fn pose_for(&self, applied_pose: bool) -> SlotPoseRef<'_> {
-        if applied_pose && self.pose_constrained {
-            SlotPoseRef::Applied(&self.applied_pose)
-        } else {
-            SlotPoseRef::Pose(self)
+        self.attachment = new_attachment;
+        self.attachment_name = new_name;
+        self.attachment_skin = new_skin;
+        if !keep_deform {
+            self.deform.clear();
+        }
+        self.sequence_index = -1;
+    }
+}
+
+/// Runtime slot holding an attachment and appearance on a bone.
+#[derive(Clone, Debug)]
+pub struct Slot {
+    pub(crate) data_index: usize,
+    pub(crate) bone: usize,
+    pub(crate) attachment_state: i32,
+    pub(crate) pose: Posed<SlotPose>,
+}
+
+impl Slot {
+    pub(crate) fn from_data(data_index: usize, data: &SlotData) -> Self {
+        Self {
+            data_index,
+            bone: data.bone,
+            attachment_state: 0,
+            pose: Posed::new(SlotPose::from_data(data)),
         }
     }
 
-    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> SlotPoseMut<'_> {
-        if applied_pose && self.pose_constrained {
-            SlotPoseMut::Applied(&mut self.applied_pose)
-        } else {
-            SlotPoseMut::Pose(self)
-        }
+    /// Returns the slot's index in [`crate::SkeletonData::slots`].
+    pub fn data_index(&self) -> usize {
+        self.data_index
+    }
+
+    /// Returns the index of the bone that drives the slot.
+    pub fn bone_index(&self) -> usize {
+        self.bone
+    }
+
+    /// Borrows the driving bone from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no bone at the slot's bone index.
+    pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
+        &skeleton.bones[self.bone]
+    }
+
+    /// Borrows the setup slot from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no setup slot at this slot's data index.
+    pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a SlotData {
+        &skeleton.data.slots[self.data_index]
+    }
+
+    /// Borrows the raw slot pose that animation tracks modify.
+    pub fn pose(&self) -> &SlotPose {
+        self.pose.raw()
+    }
+
+    /// Borrows the raw slot pose mutably.
+    pub fn pose_mut(&mut self) -> &mut SlotPose {
+        self.pose.raw_mut()
+    }
+
+    /// Borrows the slot pose used by rendering and bounds queries. Aliases [`Self::pose`] when
+    /// unconstrained.
+    pub fn applied(&self) -> &SlotPose {
+        self.pose.applied()
+    }
+
+    /// Borrows the applied slot pose mutably. Edits the raw pose when unconstrained.
+    pub fn applied_mut(&mut self) -> &mut SlotPose {
+        self.pose.applied_mut()
+    }
+
+    #[inline]
+    pub(crate) fn pose_for(&self, applied_pose: bool) -> &SlotPose {
+        self.pose.get(applied_pose)
+    }
+
+    #[inline]
+    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> &mut SlotPose {
+        self.pose.get_mut(applied_pose)
     }
 
     pub(crate) fn set_pose_constrained(&mut self, constrained: bool) {
-        self.pose_constrained = constrained;
-        if constrained {
-            self.reset_constrained_pose();
-        }
+        self.pose.set_constrained(constrained);
     }
 
     pub(crate) fn reset_constrained_pose(&mut self) {
-        if self.pose_constrained {
-            self.applied_pose = SlotPose::from_slot(self);
+        if let Some(applied) = &mut self.pose.applied {
+            applied.copy_from_in_place(&self.pose.pose);
         }
+    }
+
+    // Ergonomic shortcuts
+    /// Returns the raw pose's attachment placeholder, if any.
+    pub fn attachment_name(&self) -> Option<&str> {
+        self.pose.raw().attachment_name()
+    }
+
+    /// Returns the applied pose's attachment placeholder, if any.
+    pub fn applied_attachment_name(&self) -> Option<&str> {
+        self.pose.applied().attachment_name()
+    }
+
+    /// Borrows the resolved attachment in the raw pose.
+    pub fn attachment(&self) -> Option<&AttachmentData> {
+        self.pose.raw().attachment()
+    }
+
+    /// Borrows the resolved attachment used for rendering and bounds queries.
+    pub fn applied_attachment(&self) -> Option<&AttachmentData> {
+        self.pose.applied().attachment()
+    }
+
+    /// Returns the raw sequence frame index. `-1` selects the setup frame.
+    pub fn sequence_index(&self) -> i32 {
+        self.pose.raw().sequence_index
+    }
+
+    /// Sets the raw sequence frame index. Use `-1` for the setup frame.
+    pub fn set_sequence_index(&mut self, sequence_index: i32) {
+        self.pose.raw_mut().sequence_index = sequence_index;
+    }
+
+    /// Returns the applied sequence frame index used for atlas lookup.
+    pub fn applied_sequence_index(&self) -> i32 {
+        self.pose.applied().sequence_index
+    }
+
+    /// Returns the raw pose's deform slice in the format described by [`SlotPose::deform`].
+    pub fn deform(&self) -> &[f32] {
+        &self.pose.raw().deform
+    }
+
+    /// Borrows the raw pose's deform buffer mutably.
+    pub fn deform_mut(&mut self) -> &mut Vec<f32> {
+        &mut self.pose.raw_mut().deform
+    }
+
+    /// Returns the applied deform slice used to compute world vertices.
+    pub fn applied_deform(&self) -> &[f32] {
+        &self.pose.applied().deform
+    }
+
+    /// Returns the raw light RGBA tint.
+    pub fn color(&self) -> [f32; 4] {
+        self.pose.raw().color
+    }
+
+    /// Borrows the raw light RGBA tint mutably.
+    pub fn color_mut(&mut self) -> &mut [f32; 4] {
+        &mut self.pose.raw_mut().color
+    }
+
+    /// Returns the applied light RGBA tint used by rendering.
+    pub fn applied_color(&self) -> [f32; 4] {
+        self.pose.applied().color
+    }
+
+    /// Returns whether the raw pose has the dark tint enabled.
+    pub fn has_dark_color(&self) -> bool {
+        self.pose.raw().has_dark
+    }
+
+    /// Enables or disables the dark tint in the raw pose.
+    pub fn set_has_dark_color(&mut self, has_dark: bool) {
+        self.pose.raw_mut().has_dark = has_dark;
+    }
+
+    /// Returns whether the applied pose uses the dark tint.
+    pub fn applied_has_dark_color(&self) -> bool {
+        self.pose.applied().has_dark
+    }
+
+    /// Returns the raw dark RGB tint.
+    pub fn dark_color(&self) -> [f32; 3] {
+        self.pose.raw().dark_color
+    }
+
+    /// Borrows the raw dark RGB tint mutably.
+    pub fn dark_color_mut(&mut self) -> &mut [f32; 3] {
+        &mut self.pose.raw_mut().dark_color
+    }
+
+    /// Returns the applied dark RGB tint used by rendering.
+    pub fn applied_dark_color(&self) -> [f32; 3] {
+        self.pose.applied().dark_color
     }
 }

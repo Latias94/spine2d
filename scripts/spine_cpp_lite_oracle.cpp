@@ -594,8 +594,10 @@ int main(int argc, char **argv) {
     if (i + 1 != ns) std::cout << ",";
   }
 
-  // Draw order as slot data indices.
-  spine_array_slot draw_order = spine_draw_order_get_pose(spine_skeleton_get_draw_order(skeleton));
+  // Draw order as slot data indices (applied draw order matches rendering and Rust pose dumps;
+  // rawDrawOrder records the unconstrained setup/animation draw order separately).
+  spine_draw_order draw_order_obj = spine_skeleton_get_draw_order(skeleton);
+  spine_array_slot draw_order = spine_draw_order_get_applied_pose(draw_order_obj);
   const size_t nd = spine_array_slot_size(draw_order);
   spine_slot *draw_buf = spine_array_slot_buffer(draw_order);
   std::cout << "],\"drawOrder\":[";
@@ -605,6 +607,18 @@ int main(int argc, char **argv) {
     const int idx = dsd ? spine_slot_data_get_index(dsd) : -1;
     std::cout << idx;
     if (i + 1 != nd) std::cout << ",";
+  }
+
+  spine_array_slot raw_draw_order = spine_draw_order_get_pose(draw_order_obj);
+  const size_t nrd = spine_array_slot_size(raw_draw_order);
+  spine_slot *raw_draw_buf = spine_array_slot_buffer(raw_draw_order);
+  std::cout << "],\"rawDrawOrder\":[";
+  for (size_t i = 0; i < nrd; i++) {
+    spine_slot ds = raw_draw_buf[i];
+    spine_slot_data dsd = spine_slot_get_data(ds);
+    const int idx = dsd ? spine_slot_data_get_index(dsd) : -1;
+    std::cout << idx;
+    if (i + 1 != nrd) std::cout << ",";
   }
 
   // Constraints (runtime values).
@@ -743,6 +757,29 @@ int main(int argc, char **argv) {
               << ",\"active\":" << active
               << "}";
     if (i + 1 != nphys) std::cout << ",";
+  }
+
+  // Slider constraints (applied pose time/mix/active).
+  std::cout << "],\"sliderConstraints\":[";
+  first = true;
+  int sl_i = 0;
+  for (size_t i = 0; i < nc; i++) {
+    spine_constraint cst = constraints_buf[i];
+    const spine_rtti rt = spine_constraint_get_rtti(cst);
+    if (!spine_rtti_instance_of(rt, spine_slider_rtti())) continue;
+    spine_slider_base sl = spine_constraint_cast_to_slider_base(cst);
+    spine_slider_data cd = spine_slider_base_get_data(sl);
+    const char *name = cd ? spine_slider_data_get_name(cd) : "<unknown>";
+    spine_slider_pose pose = spine_slider_base_get_applied_pose(sl);
+    const spine_update u = spine_constraint_cast_to_update(cst);
+    const int active = update_cache_set.count((const void *)u) ? 1 : 0;
+    if (!first) std::cout << ",";
+    first = false;
+    std::cout << "{\"i\":" << sl_i++ << ",\"name\":\"" << json_escape(name) << "\""
+              << ",\"time\":" << spine_slider_pose_get_time(pose)
+              << ",\"mix\":" << spine_slider_pose_get_mix(pose)
+              << ",\"active\":" << active
+              << "}";
   }
 
   std::cout << "]";

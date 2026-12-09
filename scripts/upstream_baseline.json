@@ -1,10 +1,13 @@
 {
   "repo_url": "https://github.com/EsotericSoftware/spine-runtimes",
-  "target_version": "4.3-latest-tag",
-  "upstream_ref": "spine-ts-4.3.8",
-  "target_commit": "8e12b1250ab88c0f890849ea45aab80338cead63",
+  "target_version": "4.3@75a8048c",
+  "upstream_ref": "75a8048c23631ca7f4bc03683bdb95e0ba649b89",
+  "target_commit": "75a8048c23631ca7f4bc03683bdb95e0ba649b89",
   "comparison_branch": "4.3",
+  "latest_tag": "spine-ts-4.3.13",
   "runtime_paths": [
-    "spine-cpp"
+    "spine-cpp",
+    "spine-libgdx",
+    "spine-ts"
   ]
 }

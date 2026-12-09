@@ -1,61 +1,164 @@
-use super::{Bone, Skeleton, atan2_degrees};
-use crate::runtime::MixFrom;
+use std::sync::Arc;
 
+use crate::runtime::MixFrom;
+use crate::{SkeletonData, SliderConstraintData, TransformProperty};
+
+use super::posed::Posed;
+use super::{Bone, Skeleton, atan2_degrees};
+
+/// Keyable inputs to sampling and blending the slider's driven animation.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SliderConstraintPose {
+    /// Animation sample time in seconds. A bone-driven slider can replace the applied value.
+    pub time: f32,
+    /// Weight of the sampled pose on the skeleton.
+    pub mix: f32,
+}
+
+impl SliderConstraintPose {
+    pub(crate) fn from_data(data: &SliderConstraintData) -> Self {
+        Self {
+            time: data.setup_time,
+            mix: data.setup_mix,
+        }
+    }
+}
+
+/// Runtime constraint that samples an animation at a time controlled by its pose or a driver bone.
 #[derive(Clone, Debug)]
 pub struct SliderConstraint {
     pub(crate) data_index: usize,
     pub(crate) bone: Option<usize>,
-    pub(crate) time: f32,
-    pub(crate) mix: f32,
+    pub(crate) pose: Posed<SliderConstraintPose>,
     pub(crate) active: bool,
     pub(super) animation_bones: Vec<usize>,
 }
 
 impl SliderConstraint {
-    pub fn get_data<'a>(&self, skeleton: &'a Skeleton) -> &'a crate::SliderConstraintData {
+    pub(crate) fn from_data(
+        data_index: usize,
+        data: &SliderConstraintData,
+        skeleton_data: &SkeletonData,
+    ) -> Self {
+        let animation_bones = data
+            .animation(skeleton_data)
+            .map(|a| a.bones().to_vec())
+            .unwrap_or_default();
+        Self {
+            data_index,
+            bone: data.bone,
+            pose: Posed::new(SliderConstraintPose::from_data(data)),
+            active: true,
+            animation_bones,
+        }
+    }
+
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no slider constraint data at this constraint's index.
+    pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a SliderConstraintData {
         &skeleton.data.slider_constraints[self.data_index]
     }
 
-    pub fn get_bone<'a>(&self, skeleton: &'a Skeleton) -> Option<&'a Bone> {
+    /// Resolves the driver bone in the supplied skeleton, if present.
+    pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> Option<&'a Bone> {
         self.bone.and_then(|index| skeleton.bones.get(index))
     }
 
+    /// Selects the driver bone by index, or uses the pose time with `None`. Call
+    /// [`Skeleton::update_cache`] to refresh dependencies.
     pub fn set_bone(&mut self, bone: Option<&Bone>) {
-        self.bone = bone.map(|bone| bone.data_index);
+        self.bone = bone.map(|b| b.data_index);
     }
 
-    pub fn get_time(&self) -> f32 {
-        self.time
+    /// Borrows the raw sample time and blend weight targeted by animation tracks.
+    pub fn pose(&self) -> &SliderConstraintPose {
+        self.pose.raw()
     }
 
+    /// Borrows the raw slider parameters mutably.
+    pub fn pose_mut(&mut self) -> &mut SliderConstraintPose {
+        self.pose.raw_mut()
+    }
+
+    /// Borrows the slider parameters as applied during constraint evaluation.
+    pub fn applied(&self) -> &SliderConstraintPose {
+        self.pose.applied()
+    }
+
+    /// Borrows the applied slider parameters mutably. Edits the raw pose when unconstrained.
+    pub fn applied_mut(&mut self) -> &mut SliderConstraintPose {
+        self.pose.applied_mut()
+    }
+
+    #[inline]
+    pub(crate) fn pose_mut_for(&mut self, applied_pose: bool) -> &mut SliderConstraintPose {
+        self.pose.get_mut(applied_pose)
+    }
+
+    #[inline]
+    pub(crate) fn set_pose_constrained(&mut self, constrained: bool) {
+        self.pose.set_constrained(constrained);
+    }
+
+    #[inline]
+    pub(crate) fn reset_constrained_pose(&mut self) {
+        self.pose.reset_constrained();
+    }
+
+    /// Returns the raw animation sample time in seconds.
+    pub fn time(&self) -> f32 {
+        self.pose.raw().time
+    }
+
+    /// Sets the raw animation sample time in seconds for a slider driven by its pose.
     pub fn set_time(&mut self, time: f32) {
-        self.time = time;
+        self.pose.raw_mut().time = time;
     }
 
-    pub fn get_mix(&self) -> f32 {
-        self.mix
+    /// Returns the applied sample time in seconds, including bone-driven time mapping.
+    pub fn applied_time(&self) -> f32 {
+        self.pose.applied().time
     }
 
+    /// Returns the raw weight of the sampled pose.
+    pub fn mix(&self) -> f32 {
+        self.pose.raw().mix
+    }
+
+    /// Sets the raw weight of the sampled pose.
     pub fn set_mix(&mut self, mix: f32) {
-        self.mix = mix;
+        self.pose.raw_mut().mix = mix;
     }
 
+    /// Returns the applied weight of the sampled pose.
+    pub fn applied_mix(&self) -> f32 {
+        self.pose.applied().mix
+    }
+
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }
 
-    pub(crate) fn setup_pose(&mut self, data: &crate::SkeletonData) {
-        let Some(data) = data.slider_constraints.get(self.data_index) else {
-            self.time = 0.0;
-            self.mix = 0.0;
+    pub(crate) fn setup_pose(&mut self, data: &SkeletonData) {
+        let Some(d) = data.slider_constraints.get(self.data_index) else {
+            self.pose.raw_mut().time = 0.0;
+            self.pose.raw_mut().mix = 0.0;
+            self.pose.reset_constrained();
             return;
         };
-        self.time = data.setup_time;
-        self.mix = data.setup_mix;
+        let p = self.pose.raw_mut();
+        p.time = d.setup_time;
+        p.mix = d.setup_mix;
+        self.pose.reset_constrained();
     }
 }
 
@@ -64,20 +167,20 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
         return false;
     }
 
-    let (data_index, bone, mix, pose_time) = {
+    let (data_index, bone, pose) = {
         let c = &skeleton.slider_constraints[constraint_index];
-        (c.data_index, c.bone, c.mix, c.time)
+        (c.data_index, c.bone, *c.applied())
     };
-    if mix == 0.0 {
+    if pose.mix == 0.0 {
         return false;
     }
 
-    let skeleton_data = std::sync::Arc::clone(&skeleton.data);
+    let skeleton_data = Arc::clone(&skeleton.data);
     let (looped, additive, local, property, property_offset, offset, scale, animation) = {
         let Some(data) = skeleton_data.slider_constraints.get(data_index) else {
             return false;
         };
-        let Some(animation) = data.get_animation(skeleton_data.as_ref()) else {
+        let Some(animation) = data.animation(skeleton_data.as_ref()) else {
             return false;
         };
         (
@@ -88,132 +191,100 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             data.property_offset,
             data.offset,
             data.scale,
-            animation,
+            Arc::clone(animation),
         )
     };
-    let animation_duration = animation.duration;
+    let animation_duration = animation.duration();
 
-    let mut time_to_apply = pose_time;
+    let mut time_to_apply = pose.time;
     if let (Some(bone_index), Some(property)) = (bone, property) {
-        let Some(bone) = skeleton.bones.get(bone_index) else {
+        let Some(b) = skeleton.bones.get(bone_index) else {
             return false;
         };
-        if !bone.active {
+        if !b.active {
             return false;
         }
 
-        if local {
-            // Match upstream: `validateLocalTransform` on the applied pose before reading local
-            // properties (local values may be stale after world-space constraints).
-            if bone.local_epoch == skeleton.update_epoch {
-                skeleton.update_applied_transform(bone_index);
-                skeleton.bones[bone_index].local_epoch = 0;
-            }
+        if local && b.local_epoch == skeleton.update_epoch {
+            skeleton.update_applied_transform(bone_index);
+            skeleton.bones[bone_index].local_epoch = 0;
         }
 
+        let sx = skeleton.scale_x;
+        let sy = skeleton.effective_scale_y();
+        let b = &skeleton.bones[bone_index];
+        let bp = b.applied();
+
         let property_value = match property {
-            crate::TransformProperty::Rotate => {
+            TransformProperty::Rotate => {
                 if local {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.arotation)
-                        .unwrap_or(0.0)
+                    bp.rotation
                 } else {
-                    let (a, b, c, d) = {
-                        let bone = &skeleton.bones[bone_index];
-                        (bone.a, bone.b, bone.c, bone.d)
-                    };
-                    let sx = skeleton.scale_x;
-                    let sy = skeleton.scale_y;
-                    let mut value = atan2_degrees(c / sy, a / sx);
+                    let mut value = atan2_degrees(b.c / sy, b.a / sx);
                     if value < 0.0 {
                         value += 360.0;
                     }
-                    // Offsets are always zero in Slider (matches spine-cpp's static `_offsets`).
-                    let _ = (a * d - b * c) * sx * sy;
                     value
                 }
             }
-            crate::TransformProperty::X => {
+            TransformProperty::X => {
                 if local {
-                    skeleton.bones.get(bone_index).map(|b| b.ax).unwrap_or(0.0)
+                    bp.x
                 } else {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.world_x / skeleton.scale_x)
-                        .unwrap_or(0.0)
+                    b.world_x / sx
                 }
             }
-            crate::TransformProperty::Y => {
+            TransformProperty::Y => {
                 if local {
-                    skeleton.bones.get(bone_index).map(|b| b.ay).unwrap_or(0.0)
+                    bp.y
                 } else {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.world_y / skeleton.scale_y)
-                        .unwrap_or(0.0)
+                    b.world_y / sy
                 }
             }
-            crate::TransformProperty::ScaleX => {
+            TransformProperty::ScaleX => {
                 if local {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.ascale_x)
-                        .unwrap_or(0.0)
+                    bp.scale_x
                 } else {
-                    let (a, c) = {
-                        let bone = &skeleton.bones[bone_index];
-                        (bone.a / skeleton.scale_x, bone.c / skeleton.scale_y)
-                    };
+                    let a = b.a / sx;
+                    let c = b.c / sy;
                     (a * a + c * c).sqrt()
                 }
             }
-            crate::TransformProperty::ScaleY => {
+            TransformProperty::ScaleY => {
                 if local {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.ascale_y)
-                        .unwrap_or(0.0)
+                    bp.scale_y
                 } else {
-                    let (b, d) = {
-                        let bone = &skeleton.bones[bone_index];
-                        (bone.b / skeleton.scale_x, bone.d / skeleton.scale_y)
-                    };
-                    (b * b + d * d).sqrt()
+                    let bb = b.b / sx;
+                    let d = b.d / sy;
+                    (bb * bb + d * d).sqrt()
                 }
             }
-            crate::TransformProperty::ShearY => {
+            TransformProperty::ShearY => {
                 if local {
-                    skeleton
-                        .bones
-                        .get(bone_index)
-                        .map(|b| b.ashear_y)
-                        .unwrap_or(0.0)
+                    bp.shear_y
                 } else {
-                    let (a, b, c, d) = {
-                        let bone = &skeleton.bones[bone_index];
-                        (bone.a, bone.b, bone.c, bone.d)
-                    };
-                    let sx = skeleton.scale_x;
-                    let sy = skeleton.scale_y;
-                    ((d / sy).atan2(b / sx) - (c / sy).atan2(a / sx)).to_degrees() - 90.0
+                    ((b.d / sy).atan2(b.b / sx) - (b.c / sy).atan2(b.a / sx)).to_degrees() - 90.0
                 }
             }
         };
 
+        // Match upstream `Slider.cpp:118-124`:
+        // - Looped uses signed remainder `duration + (t % duration)` (so `-0.25 % 1.0 + 1.0 = 0.75`).
+        // - Zero duration clamps looped time cleanly to `0.0` instead of `NaN`.
+        // - Writes computed time back to `applied().time` so callers & oracles observe it.
         time_to_apply = offset + (property_value - property_offset) * scale;
         if looped {
             if animation_duration > 0.0 {
-                time_to_apply = animation_duration + time_to_apply.rem_euclid(animation_duration);
+                time_to_apply = animation_duration + (time_to_apply % animation_duration);
+            } else {
+                time_to_apply = 0.0;
             }
         } else if time_to_apply < 0.0 {
             time_to_apply = 0.0;
         }
+        skeleton.slider_constraints[constraint_index]
+            .applied_mut()
+            .time = time_to_apply;
     }
 
     let animation_bones =
@@ -228,7 +299,7 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
         time_to_apply,
         looped,
         None,
-        mix,
+        pose.mix,
         MixFrom::Current,
         additive,
         false,

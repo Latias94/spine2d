@@ -42,9 +42,9 @@ fn point_attachment_computes_world_position_and_rotation() {
     let data = SkeletonData::from_json_str(JSON).unwrap();
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    let attachment = skeleton.get_attachment(0, "p").unwrap();
+    let attachment = skeleton.attachment(0, "p").unwrap();
     let AttachmentData::Point(p) = attachment else {
         panic!("expected point attachment");
     };
@@ -63,9 +63,9 @@ fn point_attachment_world_rotation_uses_bone_matrix_like_cpp() {
     let data = SkeletonData::from_json_str(SCALED_JSON).unwrap();
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::None);
+    skeleton.update_world_transform(crate::Physics::None);
 
-    let attachment = skeleton.get_attachment(0, "p").unwrap();
+    let attachment = skeleton.attachment(0, "p").unwrap();
     let AttachmentData::Point(p) = attachment else {
         panic!("expected point attachment");
     };

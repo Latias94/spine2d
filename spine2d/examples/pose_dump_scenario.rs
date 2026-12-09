@@ -1,10 +1,9 @@
 use serde_json::json;
 use spine2d::{
     AnimationState, AnimationStateData, ConstraintDataRef, ConstraintRef, Curve, IkConstraintData,
-    MixInterpolation, Physics, Skeleton, SkeletonData, TimelineRef, TrackEntryHandle,
-    UpdateCacheItem,
+    MixInterpolation, Physics, Skeleton, SkeletonData, Timeline, TrackEntryHandle, UpdateCacheItem,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn print_usage_and_exit() -> ! {
@@ -14,7 +13,7 @@ fn print_usage_and_exit() -> ! {
     std::process::exit(2);
 }
 
-fn load_skeleton_data(path: &PathBuf) -> Arc<SkeletonData> {
+fn load_skeleton_data(path: &Path) -> Arc<SkeletonData> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     if ext.eq_ignore_ascii_case("skel") {
         #[cfg(feature = "binary")]
@@ -54,17 +53,12 @@ fn parse_mix_interpolation(s: &str) -> Option<MixInterpolation> {
 }
 
 fn ik_constraint_data(data: &SkeletonData, data_index: usize) -> Option<&IkConstraintData> {
-    data.get_constraints()
-        .into_iter()
-        .find_map(|constraint| match constraint {
-            ConstraintDataRef::Ik(index, item) if index == data_index => Some(item),
-            _ => None,
-        })
+    data.ik_constraints().get(data_index)
 }
 
 fn ik_constraint_name(data: &SkeletonData, data_index: usize) -> String {
     ik_constraint_data(data, data_index)
-        .map(|constraint| constraint.get_name().to_string())
+        .map(|constraint| constraint.name().to_string())
         .unwrap_or_else(|| "<unknown>".to_string())
 }
 
@@ -74,10 +68,10 @@ fn runtime_constraint_name(
     matches: impl Fn(ConstraintRef<'_>) -> bool,
 ) -> String {
     let name = skeleton
-        .get_constraints()
+        .constraints()
         .into_iter()
         .find(|constraint| matches(*constraint))
-        .map(|constraint| constraint.get_data(skeleton).get_name().to_string())
+        .map(|constraint| constraint.data(skeleton).name().to_string())
         .unwrap_or_else(|| "<unknown>".to_string());
     format!("{prefix} {name}")
 }
@@ -85,28 +79,28 @@ fn runtime_constraint_name(
 fn update_cache_debug_labels(skeleton: &Skeleton) -> Vec<String> {
     fn bone_name(skeleton: &Skeleton, index: usize) -> &str {
         skeleton
-            .get_data()
-            .get_bones()
+            .data()
+            .bones()
             .get(index)
-            .map(|b| b.get_name())
+            .map(|b| b.name())
             .unwrap_or("<unknown>")
     }
 
     skeleton
-        .get_update_cache()
+        .update_cache_items()
         .iter()
         .map(|item| match *item {
             UpdateCacheItem::Bone(index) => format!("bone {}", bone_name(skeleton, index)),
             UpdateCacheItem::Ik(index) => runtime_constraint_name(skeleton, "ik", |constraint| {
                 matches!(
-                    constraint.get_data(skeleton),
+                    constraint.data(skeleton),
                     ConstraintDataRef::Ik(i, _) if i == index
                 )
             }),
             UpdateCacheItem::Transform(index) => {
                 runtime_constraint_name(skeleton, "transform", |constraint| {
                     matches!(
-                        constraint.get_data(skeleton),
+                        constraint.data(skeleton),
                         ConstraintDataRef::Transform(i, _) if i == index
                     )
                 })
@@ -114,20 +108,20 @@ fn update_cache_debug_labels(skeleton: &Skeleton) -> Vec<String> {
             UpdateCacheItem::Path(index) => {
                 runtime_constraint_name(skeleton, "path", |constraint| {
                     matches!(
-                        constraint.get_data(skeleton),
+                        constraint.data(skeleton),
                         ConstraintDataRef::Path(i, _) if i == index
                     )
                 })
             }
             UpdateCacheItem::Physics(index) => skeleton
-                .get_physics_constraints()
+                .physics_constraints()
                 .get(index)
-                .map(|constraint| format!("physics {}", constraint.get_data(skeleton).get_name()))
+                .map(|constraint| format!("physics {}", constraint.data(skeleton).name()))
                 .unwrap_or_else(|| "physics <unknown>".to_string()),
             UpdateCacheItem::Slider(index) => {
                 runtime_constraint_name(skeleton, "slider", |constraint| {
                     matches!(
-                        constraint.get_data(skeleton),
+                        constraint.data(skeleton),
                         ConstraintDataRef::Slider(i, _) if i == index
                     )
                 })
@@ -334,7 +328,7 @@ fn bone_timeline_info(
         "index": index,
         "kind": kind,
         "boneIndex": bone_index,
-        "boneName": data.get_bones().get(bone_index).map(|b| b.get_name()).unwrap_or("<unknown>"),
+        "boneName": data.bones().get(bone_index).map(|b| b.name()).unwrap_or("<unknown>"),
         "frames": frames,
     })
 }
@@ -353,19 +347,44 @@ fn curve_info(curve: &Curve) -> serde_json::Value {
     }
 }
 
+fn timeline_label(index: usize, timeline: &Timeline) -> String {
+    match timeline {
+        Timeline::Event(_) => "Event".to_string(),
+        Timeline::SlotAttachment(_) => format!("SlotAttachment({index})"),
+        Timeline::Deform(_) => format!("Deform({index})"),
+        Timeline::Sequence(_) => format!("Sequence({index})"),
+        Timeline::Bone(_) => format!("Bone({index})"),
+        Timeline::SlotColor(_) => format!("SlotColor({index})"),
+        Timeline::SlotRgb(_) => format!("SlotRgb({index})"),
+        Timeline::SlotAlpha(_) => format!("SlotAlpha({index})"),
+        Timeline::SlotRgba2(_) => format!("SlotRgba2({index})"),
+        Timeline::SlotRgb2(_) => format!("SlotRgb2({index})"),
+        Timeline::IkConstraint(_) => format!("IkConstraint({index})"),
+        Timeline::TransformConstraint(_) => format!("TransformConstraint({index})"),
+        Timeline::PathConstraint(_) => format!("PathConstraint({index})"),
+        Timeline::PhysicsConstraint(_) => format!("PhysicsConstraint({index})"),
+        Timeline::PhysicsReset(_) => format!("PhysicsReset({index})"),
+        Timeline::SliderTime(_) => format!("SliderTime({index})"),
+        Timeline::SliderMix(_) => format!("SliderMix({index})"),
+        Timeline::DrawOrder(_) => "DrawOrder".to_string(),
+        Timeline::DrawOrderFolder(_) => format!("DrawOrderFolder({index})"),
+    }
+}
+
 fn dump_animation_data(data: &SkeletonData, name: &str) {
     let Some((index, animation)) = data
-        .get_animations()
+        .animations()
         .iter()
         .enumerate()
-        .find(|(_, animation)| animation.get_name() == name)
+        .find(|(_, animation)| animation.name() == name)
     else {
         panic!("missing animation: {name}");
     };
     let ik_timelines: Vec<_> = animation
-        .get_timelines()
+        .timelines()
+        .iter()
         .filter_map(|timeline| match timeline {
-            TimelineRef::IkConstraint { timeline, .. } => Some(timeline),
+            Timeline::IkConstraint(t) => Some(t),
             _ => None,
         })
         .map(|timeline| {
@@ -396,20 +415,24 @@ fn dump_animation_data(data: &SkeletonData, name: &str) {
         })
         .collect();
     let bone_timelines: Vec<_> = animation
-        .get_timelines()
-        .filter_map(|timeline| match timeline {
-            TimelineRef::Bone { index, timeline } => Some((index, timeline)),
+        .timelines()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, timeline)| match timeline {
+            Timeline::Bone(t) => Some((i, t)),
             _ => None,
         })
-        .map(|(index, timeline)| bone_timeline_info(data, index, timeline))
+        .map(|(i, timeline)| bone_timeline_info(data, i, timeline))
         .collect();
     let out = json!({
         "index": index,
-        "name": animation.get_name(),
-        "duration": animation.get_duration(),
+        "name": animation.name(),
+        "duration": animation.duration(),
         "timelineOrder": animation
-            .get_timelines()
-            .map(timeline_label)
+            .timelines()
+            .iter()
+            .enumerate()
+            .map(|(i, t)| timeline_label(i, t))
             .collect::<Vec<_>>(),
         "ikTimelines": ik_timelines,
         "boneTimelines": bone_timelines,
@@ -418,30 +441,6 @@ fn dump_animation_data(data: &SkeletonData, name: &str) {
         "{}",
         serde_json::to_string_pretty(&out).expect("animation data json")
     );
-}
-
-fn timeline_label(timeline: TimelineRef<'_>) -> String {
-    match timeline {
-        TimelineRef::Event { .. } => "Event".to_string(),
-        TimelineRef::SlotAttachment { index, .. } => format!("SlotAttachment({index})"),
-        TimelineRef::Deform { index, .. } => format!("Deform({index})"),
-        TimelineRef::Sequence { index, .. } => format!("Sequence({index})"),
-        TimelineRef::Bone { index, .. } => format!("Bone({index})"),
-        TimelineRef::SlotColor { index, .. } => format!("SlotColor({index})"),
-        TimelineRef::SlotRgb { index, .. } => format!("SlotRgb({index})"),
-        TimelineRef::SlotAlpha { index, .. } => format!("SlotAlpha({index})"),
-        TimelineRef::SlotRgba2 { index, .. } => format!("SlotRgba2({index})"),
-        TimelineRef::SlotRgb2 { index, .. } => format!("SlotRgb2({index})"),
-        TimelineRef::IkConstraint { index, .. } => format!("IkConstraint({index})"),
-        TimelineRef::TransformConstraint { index, .. } => format!("TransformConstraint({index})"),
-        TimelineRef::PathConstraint { index, .. } => format!("PathConstraint({index})"),
-        TimelineRef::PhysicsConstraint { index, .. } => format!("PhysicsConstraint({index})"),
-        TimelineRef::PhysicsReset { index, .. } => format!("PhysicsReset({index})"),
-        TimelineRef::SliderTime { index, .. } => format!("SliderTime({index})"),
-        TimelineRef::SliderMix { index, .. } => format!("SliderMix({index})"),
-        TimelineRef::DrawOrder { .. } => "DrawOrder".to_string(),
-        TimelineRef::DrawOrderFolder { index, .. } => format!("DrawOrderFolder({index})"),
-    }
 }
 
 fn debug_dump_bones(label: &str, skeleton: &Skeleton, total_time: f32) {
@@ -459,44 +458,40 @@ fn debug_dump_bones(label: &str, skeleton: &Skeleton, total_time: f32) {
 
     eprintln!("[DEBUG-runwalk] {label} t={total_time:.6}");
     for name in names {
-        let Some((i, bone)) = skeleton.get_bones().iter().enumerate().find(|(i, _)| {
+        let Some((i, bone)) = skeleton.bones().iter().enumerate().find(|(i, _)| {
             skeleton
-                .get_data()
-                .get_bones()
+                .data()
+                .bones()
                 .get(*i)
-                .is_some_and(|b| b.get_name() == name)
+                .is_some_and(|b| b.name() == name)
         }) else {
             eprintln!("[DEBUG-runwalk] missing bone {name}");
             continue;
         };
+        let p = bone.pose();
+        let a = bone.applied();
         eprintln!(
-            "[DEBUG-runwalk] bone[{i}] {name} pose x={:.9} y={:.9} rot={:.9} sx={:.9} sy={:.9} shx={:.9} shy={:.9} world a={:.9} b={:.9} c={:.9} d={:.9} x={:.9} y={:.9} applied x={:.9} y={:.9} rot={:.9} sx={:.9} sy={:.9} shx={:.9} shy={:.9} world a={:.9} b={:.9} c={:.9} d={:.9} x={:.9} y={:.9}",
-            bone.get_x(),
-            bone.get_y(),
-            bone.get_rotation(),
-            bone.get_scale_x(),
-            bone.get_scale_y(),
-            bone.get_shear_x(),
-            bone.get_shear_y(),
-            bone.get_a(),
-            bone.get_b(),
-            bone.get_c(),
-            bone.get_d(),
-            bone.get_world_x(),
-            bone.get_world_y(),
-            bone.get_applied_x(),
-            bone.get_applied_y(),
-            bone.get_applied_rotation(),
-            bone.get_applied_scale_x(),
-            bone.get_applied_scale_y(),
-            bone.get_applied_shear_x(),
-            bone.get_applied_shear_y(),
-            bone.get_a(),
-            bone.get_b(),
-            bone.get_c(),
-            bone.get_d(),
-            bone.get_world_x(),
-            bone.get_world_y(),
+            "[DEBUG-runwalk] bone[{i}] {name} pose x={:.9} y={:.9} rot={:.9} sx={:.9} sy={:.9} shx={:.9} shy={:.9} world a={:.9} b={:.9} c={:.9} d={:.9} x={:.9} y={:.9} applied x={:.9} y={:.9} rot={:.9} sx={:.9} sy={:.9} shx={:.9} shy={:.9}",
+            p.x,
+            p.y,
+            p.rotation,
+            p.scale_x,
+            p.scale_y,
+            p.shear_x,
+            p.shear_y,
+            bone.a(),
+            bone.b(),
+            bone.c(),
+            bone.d(),
+            bone.world_x(),
+            bone.world_y(),
+            a.x,
+            a.y,
+            a.rotation,
+            a.scale_x,
+            a.scale_y,
+            a.shear_x,
+            a.shear_y,
         );
     }
 }
@@ -519,7 +514,6 @@ fn main() {
     let mut total_time = 0.0f32;
     let mut physics: Physics = Physics::None;
 
-    // Setup pose once; scenario steps do not reset the skeleton each frame.
     skeleton.setup_pose();
 
     let mut i = 0;
@@ -540,9 +534,9 @@ fn main() {
             "--set-skin" if i + 1 < args.len() => {
                 let name = args[i + 1].as_str();
                 if name == "none" {
-                    skeleton.set_skin(None);
+                    skeleton.clear_skin();
                 } else {
-                    skeleton.set_skin(Some(name));
+                    skeleton.set_skin(name).expect("valid skin");
                 }
                 i += 2;
             }
@@ -550,14 +544,21 @@ fn main() {
                 let from = args[i + 1].as_str();
                 let to = args[i + 2].as_str();
                 let duration: f32 = args[i + 3].parse().unwrap();
-                state.get_data().set_mix(from, to, duration);
+                state
+                    .data_mut()
+                    .set_mix(from, to, duration)
+                    .expect("valid mix");
                 i += 4;
             }
             "--set" if i + 3 < args.len() => {
                 let track: usize = args[i + 1].parse().unwrap();
                 let anim = args[i + 2].as_str();
                 let looped: bool = args[i + 3].parse::<i32>().unwrap_or(0) != 0;
-                last_entry = Some(state.set_animation(track, anim, looped));
+                last_entry = Some(
+                    state
+                        .set_animation(track, anim, looped)
+                        .expect("valid anim"),
+                );
                 i += 4;
             }
             "--add" if i + 4 < args.len() => {
@@ -565,20 +566,32 @@ fn main() {
                 let anim = args[i + 2].as_str();
                 let looped: bool = args[i + 3].parse::<i32>().unwrap_or(0) != 0;
                 let delay: f32 = args[i + 4].parse().unwrap();
-                last_entry = Some(state.add_animation(track, anim, looped, delay));
+                last_entry = Some(
+                    state
+                        .add_animation(track, anim, looped, delay)
+                        .expect("valid anim"),
+                );
                 i += 5;
             }
             "--set-empty" if i + 2 < args.len() => {
                 let track: usize = args[i + 1].parse().unwrap();
                 let mix_duration: f32 = args[i + 2].parse().unwrap();
-                last_entry = Some(state.set_empty_animation(track, mix_duration));
+                last_entry = Some(
+                    state
+                        .set_empty_animation(track, mix_duration)
+                        .expect("valid mix duration"),
+                );
                 i += 3;
             }
             "--add-empty" if i + 3 < args.len() => {
                 let track: usize = args[i + 1].parse().unwrap();
                 let mix_duration: f32 = args[i + 2].parse().unwrap();
                 let delay: f32 = args[i + 3].parse().unwrap();
-                last_entry = Some(state.add_empty_animation(track, mix_duration, delay));
+                last_entry = Some(
+                    state
+                        .add_empty_animation(track, mix_duration, delay)
+                        .expect("valid mix duration"),
+                );
                 i += 4;
             }
             "--entry-alpha" if i + 1 < args.len() => {
@@ -692,7 +705,7 @@ fn main() {
                 state.apply(&mut skeleton);
                 debug_dump_bones("after-apply-before-world", &skeleton, total_time + dt);
                 skeleton.update(dt);
-                skeleton.update_world_transform_with_physics(physics);
+                skeleton.update_world_transform(physics);
                 debug_dump_bones("after-world", &skeleton, total_time + dt);
                 total_time += dt;
                 i += 2;
@@ -704,43 +717,42 @@ fn main() {
     }
 
     let bones: Vec<_> = skeleton
-        .get_bones()
+        .bones()
         .iter()
         .enumerate()
         .map(|(i, bone)| {
             let name = skeleton
-                .get_data()
-                .get_bones()
+                .data()
+                .bones()
                 .get(i)
-                .map(|b| b.get_name())
+                .map(|b| b.name())
                 .unwrap_or("<unknown>");
+            let a = bone.applied();
             json!({
                 "i": i,
                 "name": name,
                 "active": if bone.is_active() { 1 } else { 0 },
-                "world": {"a": bone.get_a(), "b": bone.get_b(), "c": bone.get_c(), "d": bone.get_d(), "x": bone.get_world_x(), "y": bone.get_world_y()},
-                "applied": {"x": bone.get_applied_x(), "y": bone.get_applied_y(), "rotation": bone.get_applied_rotation(), "scaleX": bone.get_applied_scale_x(), "scaleY": bone.get_applied_scale_y(), "shearX": bone.get_applied_shear_x(), "shearY": bone.get_applied_shear_y()},
+                "world": {"a": bone.a(), "b": bone.b(), "c": bone.c(), "d": bone.d(), "x": bone.world_x(), "y": bone.world_y()},
+                "applied": {"x": a.x, "y": a.y, "rotation": a.rotation, "scaleX": a.scale_x, "scaleY": a.scale_y, "shearX": a.shear_x, "shearY": a.shear_y},
             })
         })
         .collect();
 
     let slots: Vec<_> = skeleton
-        .get_slots()
+        .slots()
         .iter()
         .enumerate()
         .map(|(i, slot)| {
             let name = skeleton
-                .get_data()
-                .get_slots()
+                .data()
+                .slots()
                 .get(i)
-                .map(|s| s.get_name())
+                .map(|s| s.name())
                 .unwrap_or("<unknown>");
-            let attachment = slot
-                .get_applied_attachment(&skeleton)
-                .map(|a| json!({"name": a.get_name()}));
-            let has_dark = if slot.has_dark_color() { 1 } else { 0 };
-            let dark_color = if slot.has_dark_color() {
-                let dark = slot.get_dark_color();
+            let attachment = slot.applied_attachment().map(|a| json!({"name": a.name()}));
+            let has_dark = if slot.applied_has_dark_color() { 1 } else { 0 };
+            let dark_color = if slot.applied_has_dark_color() {
+                let dark = slot.applied_dark_color();
                 [dark[0], dark[1], dark[2], 1.0]
             } else {
                 [0.0, 0.0, 0.0, 0.0]
@@ -748,7 +760,7 @@ fn main() {
             json!({
                 "i": i,
                 "name": name,
-                "color": slot.get_color(),
+                "color": slot.applied_color(),
                 "hasDark": has_dark,
                 "darkColor": dark_color,
                 "attachment": attachment,
@@ -757,72 +769,86 @@ fn main() {
         .collect();
 
     let draw_order: Vec<_> = skeleton
-        .get_draw_order()
+        .draw_order()
+        .iter()
+        .copied()
+        .map(|slot_index| slot_index as i32)
+        .collect();
+
+    let raw_draw_order: Vec<_> = skeleton
+        .draw_order_pose()
         .iter()
         .copied()
         .map(|slot_index| slot_index as i32)
         .collect();
 
     let ik_constraints: Vec<_> = skeleton
-        .get_constraints()
-        .into_iter()
-        .filter_map(|constraint| match constraint {
-            ConstraintRef::Ik(constraint) => Some(constraint),
-            _ => None,
-        })
+        .ik_constraints()
+        .iter()
         .enumerate()
         .map(|(i, c)| {
+            let p = c.applied();
             json!({
                 "i": i,
-                "name": c.get_data(&skeleton).get_name(),
-                "mix": c.get_mix(),
-                "softness": c.get_softness(),
-                "bendDirection": c.get_bend_direction(),
+                "name": c.data(&skeleton).name(),
+                "mix": p.mix,
+                "softness": p.softness,
+                "bendDirection": p.bend_direction,
                 "active": if c.is_active() { 1 } else { 0 },
             })
         })
         .collect();
 
     let transform_constraints: Vec<_> = skeleton
-        .get_constraints()
-        .into_iter()
-        .filter_map(|constraint| match constraint {
-            ConstraintRef::Transform(constraint) => Some(constraint),
-            _ => None,
-        })
+        .transform_constraints()
+        .iter()
         .enumerate()
         .map(|(i, c)| {
+            let p = c.applied();
             json!({
                 "i": i,
-                "name": c.get_data(&skeleton).get_name(),
-                "mixRotate": c.get_mix_rotate(),
-                "mixX": c.get_mix_x(),
-                "mixY": c.get_mix_y(),
-                "mixScaleX": c.get_mix_scale_x(),
-                "mixScaleY": c.get_mix_scale_y(),
-                "mixShearY": c.get_mix_shear_y(),
+                "name": c.data(&skeleton).name(),
+                "mixRotate": p.mix_rotate,
+                "mixX": p.mix_x,
+                "mixY": p.mix_y,
+                "mixScaleX": p.mix_scale_x,
+                "mixScaleY": p.mix_scale_y,
+                "mixShearY": p.mix_shear_y,
                 "active": if c.is_active() { 1 } else { 0 },
             })
         })
         .collect();
 
     let path_constraints: Vec<_> = skeleton
-        .get_constraints()
-        .into_iter()
-        .filter_map(|constraint| match constraint {
-            ConstraintRef::Path(constraint) => Some(constraint),
-            _ => None,
-        })
+        .path_constraints()
+        .iter()
         .enumerate()
         .map(|(i, c)| {
+            let p = c.applied();
             json!({
                 "i": i,
-                "name": c.get_data(&skeleton).get_name(),
-                "position": c.get_position(),
-                "spacing": c.get_spacing(),
-                "mixRotate": c.get_mix_rotate(),
-                "mixX": c.get_mix_x(),
-                "mixY": c.get_mix_y(),
+                "name": c.data(&skeleton).name(),
+                "position": p.position,
+                "spacing": p.spacing,
+                "mixRotate": p.mix_rotate,
+                "mixX": p.mix_x,
+                "mixY": p.mix_y,
+                "active": if c.is_active() { 1 } else { 0 },
+            })
+        })
+        .collect();
+
+    let slider_constraints: Vec<_> = skeleton
+        .slider_constraints()
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let p = c.applied();
+            json!({
+                "i": i,
+                "name": c.data(&skeleton).name(),
+                "time": p.time,
+                "mix": p.mix,
                 "active": if c.is_active() { 1 } else { 0 },
             })
         })
@@ -835,32 +861,28 @@ fn main() {
             json!(update_cache_debug_labels(&skeleton)),
         );
         let transform_constraint_data: Vec<_> = skeleton
-            .get_constraints()
-            .into_iter()
-            .filter_map(|constraint| match constraint {
-                ConstraintRef::Transform(constraint) => Some(constraint),
-                _ => None,
-            })
+            .transform_constraints()
+            .iter()
             .map(|c| {
-                let c = c.get_data(&skeleton);
+                let c = c.data(&skeleton);
                 let bone_names: Vec<_> = c
-                    .get_bones()
+                    .bones()
                     .iter()
-                    .filter_map(|&i| skeleton.get_data().get_bones().get(i).map(|b| b.get_name()))
+                    .filter_map(|&i| skeleton.data().bones().get(i).map(|b| b.name()))
                     .collect();
-                let source_name = c.get_source(skeleton.get_data()).get_name();
+                let source_name = c.source(skeleton.data()).name();
                 json!({
-                    "name": c.get_name(),
-                    "bones": c.get_bones().len(),
+                    "name": c.name(),
+                    "bones": c.bones().len(),
                     "boneNames": bone_names,
                     "source": source_name,
-                    "properties": c.get_properties().len(),
-                    "mixX": c.get_mix_x(),
-                    "mixY": c.get_mix_y(),
-                    "localSource": c.get_local_source(),
-                    "localTarget": c.get_local_target(),
-                    "additive": c.get_additive(),
-                    "clamp": c.get_clamp(),
+                    "properties": c.properties().len(),
+                    "mixX": c.mix_x(),
+                    "mixY": c.mix_y(),
+                    "localSource": c.local_source(),
+                    "localTarget": c.local_target(),
+                    "additive": c.additive(),
+                    "clamp": c.clamp(),
                 })
             })
             .collect();
@@ -870,15 +892,11 @@ fn main() {
         );
     }
     if let Some(slot_name) = dump_slot_vertices.as_deref()
-        && let Some(slot_index) = skeleton
-            .get_data()
-            .get_slots()
-            .iter()
-            .position(|s| s.get_name() == slot_name)
+        && let Some(slot_index) = skeleton.data().find_slot_index(slot_name)
     {
-        let slot = &skeleton.get_slots()[slot_index];
+        let slot = &skeleton.slots()[slot_index];
         if let Some(world_vertices) = slot
-            .get_applied_attachment(&skeleton)
+            .applied_attachment()
             .and_then(|attachment| attachment.compute_world_vertices(&skeleton, slot_index))
         {
             debug_map.insert("slot".to_string(), json!(slot_name));
@@ -904,9 +922,11 @@ fn main() {
         "bones": bones,
         "slots": slots,
         "drawOrder": draw_order,
+        "rawDrawOrder": raw_draw_order,
         "ikConstraints": ik_constraints,
         "transformConstraints": transform_constraints,
         "pathConstraints": path_constraints,
+        "sliderConstraints": slider_constraints,
         "debug": debug,
     });
 

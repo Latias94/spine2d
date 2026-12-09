@@ -13,6 +13,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -31,13 +32,13 @@ or set SPINE2D_UPSTREAM_EXAMPLES_DIR to <spine-runtimes>/examples."
 
 fn assert_skeleton_world_finite(example: &str, skeleton: &Skeleton) {
     for (i, bone) in skeleton.bones.iter().enumerate() {
-        let ok = bone.x.is_finite()
-            && bone.y.is_finite()
-            && bone.rotation.is_finite()
-            && bone.scale_x.is_finite()
-            && bone.scale_y.is_finite()
-            && bone.shear_x.is_finite()
-            && bone.shear_y.is_finite()
+        let ok = bone.x().is_finite()
+            && bone.y().is_finite()
+            && bone.rotation().is_finite()
+            && bone.scale_x().is_finite()
+            && bone.scale_y().is_finite()
+            && bone.shear_x().is_finite()
+            && bone.shear_y().is_finite()
             && bone.a.is_finite()
             && bone.b.is_finite()
             && bone.c.is_finite()
@@ -54,8 +55,8 @@ fn assert_skeleton_world_finite(example: &str, skeleton: &Skeleton) {
             bone.b,
             bone.c,
             bone.d,
-            bone.x,
-            bone.y
+            bone.x(),
+            bone.y()
         );
     }
 }
@@ -137,19 +138,19 @@ fn run_each_animation_sample_smoke(path: &Path, example_label: &str) {
     for anim in animations {
         let mut skeleton = Skeleton::new(data.clone());
         skeleton.setup_pose();
-        skeleton.update_world_transform_with_physics(crate::Physics::Update);
+        skeleton.update_world_transform(crate::Physics::Update);
 
         let mut state_data = AnimationStateData::new(data.clone());
-        state_data.set_default_mix(0.2);
+        state_data.set_default_mix(0.2).unwrap();
         let mut state = AnimationState::new(state_data);
-        state.set_animation(0, anim.as_str(), true);
+        state.set_animation(0, anim.as_str(), true).unwrap();
 
         for _ in 0..120 {
             let dt = 1.0 / 60.0;
             state.update(dt);
             state.apply(&mut skeleton);
             skeleton.update(dt);
-            skeleton.update_world_transform_with_physics(crate::Physics::Update);
+            skeleton.update_world_transform(crate::Physics::Update);
             assert_skeleton_world_finite(example_label, &skeleton);
         }
     }
@@ -172,25 +173,27 @@ fn run_queued_animations_smoke(data: Arc<SkeletonData>, example_label: &str) {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::Update);
+    skeleton.update_world_transform(crate::Physics::Update);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_default_mix(0.2);
+    state_data.set_default_mix(0.2).unwrap();
     let mut state = AnimationState::new(state_data);
 
-    state.set_animation(0, animations[0].as_str(), false);
+    state
+        .set_animation(0, animations[0].as_str(), false)
+        .unwrap();
     for name in animations.iter().skip(1) {
-        state.add_animation(0, name, false, 0.0);
+        state.add_animation(0, name, false, 0.0).unwrap();
     }
 
     for _ in 0..MAX_FRAMES {
-        if state.get_track(0).is_none() {
+        if state.track(0).is_none() {
             break;
         }
         state.update(dt);
         state.apply(&mut skeleton);
         skeleton.update(dt);
-        skeleton.update_world_transform_with_physics(crate::Physics::Update);
+        skeleton.update_world_transform(crate::Physics::Update);
         assert_skeleton_world_finite(example_label, &skeleton);
     }
 }
@@ -210,17 +213,21 @@ fn run_multitrack_overlay_smoke(data: Arc<SkeletonData>, example_label: &str) {
 
     let mut skeleton = Skeleton::new(data.clone());
     skeleton.setup_pose();
-    skeleton.update_world_transform_with_physics(crate::Physics::Update);
+    skeleton.update_world_transform(crate::Physics::Update);
 
     let mut state_data = AnimationStateData::new(data.clone());
-    state_data.set_default_mix(0.2);
+    state_data.set_default_mix(0.2).unwrap();
     let mut state = AnimationState::new(state_data);
 
-    state.set_animation(0, animations[0].as_str(), true);
-    state.set_animation(1, animations[1].as_str(), true);
+    state
+        .set_animation(0, animations[0].as_str(), true)
+        .unwrap();
+    state
+        .set_animation(1, animations[1].as_str(), true)
+        .unwrap();
 
     if let Some(name) = animations.get(2) {
-        let e = state.set_animation(2, name, true);
+        let e = state.set_animation(2, name, true).unwrap();
         e.set_additive(&mut state, true);
         e.set_alpha(&mut state, 0.5);
     }
@@ -229,7 +236,7 @@ fn run_multitrack_overlay_smoke(data: Arc<SkeletonData>, example_label: &str) {
         state.update(dt);
         state.apply(&mut skeleton);
         skeleton.update(dt);
-        skeleton.update_world_transform_with_physics(crate::Physics::Update);
+        skeleton.update_world_transform(crate::Physics::Update);
         assert_skeleton_world_finite(example_label, &skeleton);
     }
 }

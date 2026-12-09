@@ -1,194 +1,266 @@
 # spine2d
 
-Experimental, pure Rust runtime for Spine 4.3 (unofficial).
+[![CI](https://github.com/Latias94/spine2d/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/spine2d/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/spine2d.svg)](https://crates.io/crates/spine2d)
+[![docs.rs](https://docs.rs/spine2d/badge.svg)](https://docs.rs/spine2d)
+[![MSRV 1.98](https://img.shields.io/badge/MSRV-1.98-blue.svg)](https://www.rust-lang.org)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Latias94/spine2d/blob/main/LICENSE-MIT)
 
-![](https://raw.githubusercontent.com/Latias94/spine2d/main/screenshots/spine2d.gif)
+**Unofficial, pure Rust runtime for [Spine 4.3](https://esotericsoftware.com/) skeletal animations.**
 
-## Important notice
+Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89) with a safe (`#![forbid(unsafe_code)]`), `Send + Sync`, zero-steady-state-allocation core and first-class integrations for **wgpu 31**, **Bevy 0.20**, and **WebAssembly** (WebGPU with WebGL2 fallback). Requires **Rust 1.98+** (2024 edition).
 
-- This project is **unofficial** and is **not affiliated with Esoteric Software**.
-- This is a **pure Rust runtime**, not an FFI binding to the official `spine-c` / `spine-cpp` runtimes. Compatibility and behavioural parity are an explicit goal, but you should treat this as an experimental implementation and manage the integration risk accordingly.
-- If you need “official runtime parity + support” today, use the official runtimes (or a binding to them).
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Latias94/spine2d/main/screenshots/spine2d.gif" alt="spine2d v0.6 runtime showcase: Spineboy, Snowglobe and Celestial Circus" width="860" />
+</p>
 
-## Goals
+## Workspace Crates
 
-- Pure Rust implementation (no C/C++ toolchain).
-- Works on `wasm32-unknown-unknown` (web) and native targets.
-- Core crate is renderer-agnostic; rendering integrations live in separate crates.
-- Drive parity via oracles and upstream tests (not “approximate compatibility”).
+| Crate | Links | Purpose |
+| --- | --- | --- |
+| **`spine2d`** | [crates.io](https://crates.io/crates/spine2d) · [docs.rs](https://docs.rs/spine2d) | Renderer-agnostic Spine 4.3 core: JSON & `.skel` loaders, atlas parser, `AnimationState`, all 5 constraint solvers (IK, Transform, Path, Physics, Slider), clipping, `SkeletonBounds`, and reusable `DrawList`. |
+| **`spine2d-wgpu`** | [crates.io](https://crates.io/crates/spine2d-wgpu) · [docs.rs](https://docs.rs/spine2d-wgpu) | Pure **wgpu 31** renderer with direct 48-byte `Vertex` uploads, `u32` indices, frame-local offset-allocated `PreparedDraw`, multi-atlas page identity, two-color tint, MSAA, depth testing, and optional `webgl`. |
+| **`spine2d-bevy`** | [crates.io](https://crates.io/crates/spine2d-bevy) · [docs.rs](https://docs.rs/spine2d-bevy) | **Bevy 0.20** integration with native `Send + Sync` per-entity `SpineRuntime` components, parallel ECS stepping, asset hot-reload, gameplay commands/messages, `SpinePhysicsMovement`, and a specialized 2D `SpineMaterial`. |
+| **`spine2d-web`** | [live demo](https://latias94.github.io/spine2d/) · [source](https://github.com/Latias94/spine2d/tree/main/spine2d-web) | Browser viewer (`wasm32-unknown-unknown` + Trunk + wgpu 31) with automatic WebGPU → WebGL2 fallback (unpublished workspace demo). |
 
-## Non-goals (for now)
+## Why `spine2d` v0.6?
 
-- FFI bindings to the official runtimes (`spine-c`, `spine-cpp`).
-- Guaranteeing perfect behavioural parity with official runtimes from day one (we are iterating toward it, with an oracle-based workflow).
+- **Verified Spine 4.3 parity.** Implements JSON & binary `.skel`, skins & linked meshes, attachment sequences, deformation, draw-order folders, two-color tinting, clipping, and all five constraints (IK, Transform, Path, Physics, Slider). Verified against **358 recorded `spine-cpp@75a8048c` pose and render oracle goldens** plus U1–U7 behavioral regressions. See the [parity matrix](https://github.com/Latias94/spine2d/blob/main/docs/parity.md) and [upstream audit](https://github.com/Latias94/spine2d/blob/main/docs/upstream-audit-4.3-latest.md).
+- **Safe & concurrent by construction.** `#![forbid(unsafe_code)]` across `spine2d`, `spine2d-wgpu`, and `spine2d-bevy`. All primary data, runtime, renderer, and bounds types are compile-time asserted `Send + Sync`. Share immutable `Arc<SkeletonData>` and `Arc<Atlas>` across threads with independent per-skeleton `y_down` conventions.
+- **Zero steady-state heap allocations.** After warm-up, the core `update → apply → update_world_transform → render` loop performs **0 heap allocations** (measured across 200+ frames on embedded fixtures, alternating atlases/string events, and official Spineboy/Tank/Snowglobe exports).
+- **Bounded & validated loading.** Unified `LoadLimits` caps raw input sizes, decoded payload budgets, tables, geometry, timelines, sequences, and linked-mesh depth; `SkeletonData::validate()` runs automatically on load, and `SkeletonDataId` / `AtlasId` reject mismatched bindings.
 
-## Project layout
+### Steady-State Performance (v0.5.0 → v0.6.0)
 
-- `spine2d`: core runtime + parsing + renderer-agnostic render output.
-- `spine2d-wgpu`: wgpu renderer integration built on top of `spine2d`.
-- `spine2d-bevy`: Bevy `Material2d` backend built on top of the core runtime.
-- `spine2d-web`: Trunk + wgpu web demo/viewer (`wasm32-unknown-unknown`).
+Measured on official Spine 4.3 JSON exports over 500 steady-state frames (`update + apply + world_transform + render` in release mode, x86_64 desktop CPU):
 
-## wgpu version selection
+| Export & Animation | v0.5 Heap Allocs / Frame | v0.6 Heap Allocs / Frame | v0.5 `apply` | v0.6 `apply` | v0.5 Frame Total | v0.6 Frame Total | Draws |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `spineboy` (`run` + `shoot`) | 195.5 / 94.2 KB | **0 / 0 B** | 8.18 µs | **1.72 µs** (4.8×) | 20.23 µs | **10.34 µs** (2.0×) | 2 → 2 |
+| `tank` (`drive` + `shoot`) | 1,010.5 / 278.5 KB | **0 / 0 B** | 34.85 µs | **6.96 µs** (5.0×) | 90.28 µs | **36.54 µs** (2.5×) | 36 → **3** |
+| `snowglobe` (`shake` + physics) | 392.0 / 197.6 KB | **0 / 0 B** | 2.67 µs | **0.82 µs** (3.3×) | 48.51 µs | **24.21 µs** (2.0×) | 8 → 8 |
 
-`spine2d-wgpu` defaults to wgpu 29, matching Bevy 0.19 and egui 0.35. It re-exports the selected crate as `spine2d_wgpu::wgpu` so renderer-facing types always use the active backend version.
+## Feature Flags
+
+`spine2d` defaults to an **empty feature set** (`indexmap` + `thiserror` only — zero `serde`, `serde_core`, or `byteorder`).
+
+| Crate & Feature | Effect |
+| --- | --- |
+| `spine2d` (default / `--no-default-features`) | Runtime model, `Atlas` parser, `AnimationState`, all 5 constraints, clipping, `SkeletonBounds`, `SkeletonRenderer`, `DrawList`. |
+| `spine2d/json` | Spine 4.3 JSON loader (`serde`, `serde_json`, `indexmap/serde`). |
+| `spine2d/binary` | Spine 4.3 `.skel` loader using pure stdlib big-endian decoding (independent of `json`). |
+| `spine2d/bytemuck` | `Pod` + `Zeroable` for the 48-byte `#[repr(C)]` `Vertex`. |
+| `spine2d-wgpu/{json,binary,webgl}` | Forwards core loaders and enables `wgpu/webgl` for WebGL2. Automatically enables `spine2d/bytemuck` and re-exports `spine2d_wgpu::wgpu`. |
+
+## Quick Start
+
+### 1. Core Runtime (`spine2d`)
 
 ```toml
-# Default wgpu 29 backend.
-spine2d-wgpu = { version = "0.5", features = ["json"] }
-
-# Explicit wgpu 29 backend when default features are disabled.
-spine2d-wgpu = { version = "0.5", default-features = false, features = ["json", "wgpu-29"] }
-
-# Opt-in wgpu 30 backend.
-spine2d-wgpu = { version = "0.5", default-features = false, features = ["json", "wgpu-30"] }
+[dependencies]
+spine2d = { version = "0.6", features = ["json", "binary"] }
 ```
 
-Exactly one of `wgpu-29` and `wgpu-30` must be enabled. Consequently, `--all-features` is not a valid renderer build; test the two backends separately. The egui-based `spine_runtimes` viewer currently requires wgpu 29, while the renderer library, basic example, and `spine2d-web` support both versions.
+```rust,no_run
+use std::sync::Arc;
+use spine2d::{
+    AnimationEventRecord, AnimationState, AnimationStateData, Atlas, DrawList, LoadLimits,
+    Physics, Skeleton, SkeletonData, SkeletonRenderer,
+};
 
-WebAssembly consumers can additionally enable `spine2d-wgpu/webgl` to compile wgpu's WebGL2 fallback. `spine2d-web` enables this automatically and prefers WebGPU when the browser can create an adapter.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let limits = LoadLimits::default();
+    let data = SkeletonData::from_json_str_with_limits(
+        &std::fs::read_to_string("character.json")?,
+        1.0,
+        limits,
+    )?;
+    let atlas = Atlas::parse_with_limits(&std::fs::read_to_string("character.atlas")?, &limits)?;
 
-## Assets / redistribution
+    let mut skeleton = Skeleton::new(Arc::clone(&data));
+    let mut mix = AnimationStateData::new(data);
+    mix.set_default_mix(0.2)?;
+    let mut state = AnimationState::new(mix);
+    state.set_animation(0, "idle", true)?;
 
-- This repository does **not** ship official Spine example exports by default.
-- Local dev scripts can download `spine-runtimes` and import example exports into `assets/` for testing/demos. Make sure you comply with the Spine license terms for your usage and redistribution.
-  - Import examples locally: `python3 ./scripts/prepare_spine_runtimes_web_assets.py --scope tests`
+    let mut renderer = SkeletonRenderer::new();
+    let mut draws = DrawList::new();
+    let mut events: Vec<AnimationEventRecord> = Vec::new();
 
-
-## Optional upstream smoke tests (local data)
-
-Some smoke tests can parse official exported example JSON files from the upstream `spine-runtimes` repository. These files are not committed here by default.
-
-- Fetch + import: `python3 ./scripts/fetch_spine_runtimes_examples.py --mode json --scope tests`
-- Import from an existing checkout: `./scripts/import_spine_runtimes_examples.zsh --mode json --scope tests`
-- Run tests: `cargo test -p spine2d --features json,upstream-smoke`
-- Run tests (including `.skel` parsing): `cargo test -p spine2d --features json,binary,upstream-smoke`
-
-## Demo
-
-### wgpu demo (native)
-
-- Minimal UV test window: `cargo run -p spine2d-wgpu --example basic --features json`
-- Render upstream example skeletons (requires importing `--mode export`): `python3 ./scripts/fetch_spine_runtimes_examples.py --mode export --scope tests`; `cargo run -p spine2d-wgpu --example spine_runtimes --features json -- spineboy run --speed 1.0`
-  - Note: the demo resets the skeleton to setup pose each frame before `AnimationState::apply` to avoid accumulated constraint drift.
-  - Tip: the demo has an egui top bar to switch example/animation/skin and adjust speed/margin.
-
-### Web demo (wasm + Trunk)
-
-- Install target: `rustup target add wasm32-unknown-unknown`
-- Install Trunk: `cargo install trunk --locked`
-- Run dev server: `cd spine2d-web && trunk serve`
-  - The viewer prefers WebGPU and automatically falls back to WebGL2 when WebGPU cannot create an adapter.
-  - If neither backend is available, the page reports the renderer error instead of leaving a blank canvas.
-  - Note: the viewer can load local official exports if `assets/spine-runtimes/web_manifest.json` exists (generated by script; not committed).
-  - Note: the web demo tracks `devicePixelRatio` and reconfigures the surface on resize.
-  - Note: the demo auto-fits the initial bounds to the viewport (camera fit is computed once from the first frame).
-  - Controls: Play/Pause, Restart, Fit, Speed, Animation, Skin.
-
-### Using official example exports locally
-
-- Prepare assets + web manifest: `python3 ./scripts/prepare_spine_runtimes_web_assets.py --scope tests`
-  - The preparation command streams Git download progress and reports file import progress.
-- Then run: `cd spine2d-web && trunk serve`
-  - The demo will auto-detect `assets/spine-runtimes/web_manifest.json` and populate the Example dropdown.
-  - Optional URL params: `?example=spineboy&anim=run`
-
-### Bevy backend
-
-The Bevy integration is published as the `spine2d-bevy` crate and tracks `bevy 0.19`. Install it with `cargo add spine2d-bevy`.
-
-The Bevy examples can run with bundled demo assets, but the interactive viewer needs local Spine example exports for the full example/animation/skin switcher. Prepare those assets first when you want to test with real upstream data:
-
-```sh
-python3 ./scripts/prepare_spine_runtimes_web_assets.py --scope tests
+    for _ in 0..60 {
+        let dt = 1.0 / 60.0;
+        events.clear();
+        state.update_with_events(dt, &mut events);
+        state.try_apply_with_events(&mut skeleton, &mut events)?;
+        skeleton.update(dt);
+        skeleton.update_world_transform(Physics::Update);
+        renderer.render(&skeleton, Some(&atlas), &mut draws);
+        // Upload draws.vertices, draws.indices and draws.draws to your GPU backend.
+    }
+    Ok(())
+}
 ```
 
-The script writes ignored files under `assets/spine-runtimes/`, including `assets/spine-runtimes/web_manifest.json`. Without that manifest, the viewer falls back to the bundled `demo` assets.
+For binary exports, call `SkeletonData::from_skel_bytes(&bytes)` or `from_skel_bytes_with_limits(...)`. Use `SkeletonRenderer::append` to batch multiple skeletons into one `DrawList`, `SkeletonBounds` for bounding-box hit testing, and `Skeleton::render_bounds` for clipping- and trim-aware visible bounds.
 
-Run the built-in Bevy examples:
+### 2. Native / WebGPU Renderer (`spine2d-wgpu`)
 
-- `cargo run -p spine2d-bevy --example basic`
-- `cargo run -p spine2d-bevy --example metadata`
-- `cargo run -p spine2d-bevy --example bounds`
-- `cargo run -p spine2d-bevy --example multi_spine`
-- `cargo run -p spine2d-bevy --example mixing`
-- `cargo run -p spine2d-bevy --example mixing_inspector`
-- `cargo run -p spine2d-bevy --example runtime_controls`
-- `cargo run -p spine2d-bevy --example viewer`
+```toml
+[dependencies]
+spine2d = { version = "0.6", features = ["json", "binary"] }
+spine2d-wgpu = { version = "0.6", features = ["json", "binary"] }
+```
 
-The viewer reads `assets/spine-runtimes/web_manifest.json` and lets you switch examples, animations, skins, playback state, speed, and camera fit from the keyboard.
-The `mixing` example auto-runs gameplay-style presets for idle, walk, run, one-shot actions, queued recovery, and empty-animation fades without manual setup.
-The `mixing_inspector` example provides an egui tuning panel for default mix, pair mix, entry mix duration, queue mix duration, empty mix duration, alpha, additive, and reverse settings.
+```rust,no_run
+use spine2d::{Atlas, DrawList};
+use spine2d_wgpu::{AtlasTextureMap, PrepareError, PreparedDraw, SpineRenderer, wgpu};
 
-The Bevy integration is centered on a public `Spine` component plus optional runtime control components:
+fn upload_atlas_page(
+    renderer: &SpineRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &Atlas,
+    page: usize,
+    rgba8: &[u8],
+    textures: &mut AtlasTextureMap,
+) -> Option<()> {
+    let page_data = atlas.pages().get(page)?;
+    let binding = renderer.create_atlas_page_bind_group(device, queue, page_data, rgba8)?;
+    textures.insert(atlas.id(), page, binding);
+    Some(())
+}
 
-```rust
+fn prepare_frame(
+    renderer: &mut SpineRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    draws: &DrawList,
+) -> Result<PreparedDraw, PrepareError> {
+    renderer.begin_frame();
+    renderer.update_globals_ortho_centered(queue, 1280.0, 720.0);
+    renderer.prepare(device, queue, draws)
+}
+
+fn draw_frame(
+    renderer: &SpineRenderer,
+    pass: &mut wgpu::RenderPass<'_>,
+    prepared: &PreparedDraw,
+    textures: &AtlasTextureMap,
+) {
+    renderer.render(pass, prepared, textures);
+}
+```
+
+Use `SpineRenderer::with_options` for MSAA and depth testing, and `AtlasTextureMap::remove_atlas` when unloading an atlas. Multiple `PreparedDraw` ranges can be prepared per frame and rendered in separate passes before the next `begin_frame()`.
+
+### 3. Bevy 0.20 Integration (`spine2d-bevy`)
+
+```toml
+[dependencies]
+bevy = "0.20"
+spine2d-bevy = "0.6"
+```
+
+`Spine2dPlugin::default()` registers `.spine.json`, `.skel`, and `.atlas` asset loaders (opt in to plain `.json` via `register_plain_json_extension: true`).
+
+```rust,no_run
 use bevy::prelude::*;
-use spine2d_bevy::{Spine, Spine2dPlugin};
+use spine2d_bevy::{Spine, Spine2dPlugin, SpineAnimationStateConfig};
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin::default())
         .add_systems(Startup, setup)
         .run();
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
-    commands.spawn(
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.spawn(Camera2d);
+    commands.spawn((
         Spine::new(
-            asset_server.load("demo.json"),
-            asset_server.load("demo.atlas"),
+            assets.load("character.spine.json"),
+            assets.load("character.atlas"),
         )
-        .with_animation_name("spin", true),
-    );
+        .with_animation_name("idle", true),
+        SpineAnimationStateConfig::new().with_default_mix(0.2),
+        Transform::default(),
+    ));
 }
 ```
 
-Add `SpineAnimation` or `SpineSkin` only when you want component-driven runtime control after spawn. Add `SpineAnimationStateConfig` when you want to configure `AnimationStateData` mix settings at spawn time or update them later through component changes:
+Control playback via `SpineAnimationCommand` / `SpineSkeletonCommand` messages or `SpineAnimation` / `SpineSkin` / `SpineSkeletonControl` / `SpinePhysicsMovement` / `SpineFlipY` components, scheduled around `SpineSystemSet`. Inspect live state via `SpineReady`, `SpineRuntime`, `SpineRuntimeState`, `SpineBounds`, `SpineLifecycleEvent`, and `SpineAnimationEvent`.
 
-```rust
-use spine2d_bevy::{Spine, SpineAnimationStateConfig};
+### 4. Browser Viewer (`spine2d-web`)
 
-commands.spawn((
-    Spine::new(
-        asset_server.load("character.json"),
-        asset_server.load("character.atlas"),
-    )
-    .with_animation_name("idle", true),
-    SpineAnimationStateConfig::new()
-        .with_default_mix(0.2)
-        .with_mix("run", "walk", 0.1),
-));
+The browser viewer ships with clean-room, hand-painted Spine 4.3 showcase models (**Astral Mage** with layered hat/capelet/hand-grip/skirt occlusion, 6 Physics constraints across charm/cape/tail, weighted cloth & tail meshes, blinking eyes, additive spell VFX, two-color tint, 3 skins & 8 Bézier animations; **Arcane Lantern** with Physics pendulum chain, stained-glass clipping window, additive spirit & weighted silk ribbon across 2 skins) plus drag-and-drop preview of any local `.skel`/`.json` + `.atlas` + `.png` export, cursor-anchored pan/zoom, physics & background switchers, and a live WebGPU/WebGL2 telemetry HUD.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+cd spine2d-web && trunk serve --open
 ```
 
-Use `SpineSkeletonControl` for durable skeleton-level controls such as physics mode, wind, gravity, and skeleton time. Gameplay systems can also write `SpineAnimationCommand` messages to set, queue, clear, mix out, or configure track animations, and `SpineSkeletonCommand` messages for one-shot skeleton operations such as setup-pose reset. Track-entry options are carried by `SpineTrackEntrySettings` and applied immediately to the entry returned by the runtime:
+Optionally run `python3 scripts/prepare_spine_runtimes_web_assets.py --scope tests` to also add local licensed `spine-runtimes` exports to the example selector.
 
-```rust
-use spine2d_bevy::{SpineAnimationCommand, SpineTrackEntrySettings};
+## Runnable Examples
 
-animation_commands.write(
-    SpineAnimationCommand::set_animation(entity, 0, "run", true).with_entry_settings(
-        SpineTrackEntrySettings::new()
-            .with_mix_duration(0.2)
-            .with_alpha(0.85),
-    ),
-);
+Every interactive example works out of the box (using bundled procedural/demo assets or auto-discovering local `repo-ref/spine-runtimes/examples` when present):
+
+| Crate | Command | What it demonstrates |
+| --- | --- | --- |
+| `spine2d` | `cargo run --locked -p spine2d --example quickstart --features json` | Headless loading, events, physics, draw list, bounds hit-test & multi-thread `Arc` sharing |
+| `spine2d-wgpu` | `cargo run --locked -p spine2d-wgpu --example basic --features json` | Minimal procedural articulated wgpu 31 window |
+| `spine2d-wgpu` | `cargo run --locked -p spine2d-wgpu --example spine_runtimes --features json,binary` | Full interactive Spine 4.3 viewer & deterministic `--screenshot <out.png>` capture |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example basic` | Playback, mix transitions, lifecycle & animation events |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example runtime_controls` | Physics modes, wind/gravity, `SpineFlipY`, solver `y_down`, host `SpinePhysicsMovement` |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example multi_spine` | Parallel ECS stepping of shared `Arc<SkeletonData>` instances with live spawn/despawn |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example bounds` | Live `SpineBounds` gizmo & cursor AABB hit-testing |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example metadata` | Inspecting bones, slots, skins, animations, events & constraints on load |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example mixing` | `bevy_egui` preset mixing showcase (auto-loads `spineboy` when available) |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example mixing_inspector` | `bevy_egui` live mix/delay/track inspector |
+| `spine2d-bevy` | `cargo run --locked -p spine2d-bevy --example viewer` | Multi-model interactive browser & deterministic `--screenshot <out.png>` capture |
+| `spine2d-web` | `cd spine2d-web && trunk serve --open` | WebGPU / WebGL2 browser viewer |
+
+## Verification & Development
+
+Core tests, allocation gates, and synthetic Criterion benchmarks run without upstream files. To run the complete 358-golden C++ oracle suite, place a licensed `spine-runtimes` checkout at the pinned commit under `repo-ref/spine-runtimes/` (or set `SPINE2D_UPSTREAM_EXAMPLES_DIR`).
+
+```sh
+# Formatting, rustdoc, doctests & lints
+cargo fmt --all -- --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d --features json,binary,bytemuck
+cargo test --locked --doc -p spine2d --features json,binary,bytemuck
+cargo clippy --locked -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
+
+# Core tests & Criterion benchmarks
+cargo nextest run --locked -p spine2d --no-default-features
+cargo nextest run --locked -p spine2d --features json,binary,bytemuck
+cargo bench --locked -p spine2d --bench runtime_bench --features json,binary -- --quick
+
+# Full pinned upstream parity gate (requires local licensed checkout)
+python3 scripts/check_upstream_baseline.py --repo repo-ref/spine-runtimes
+cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke
+
+# GPU integration & WebAssembly checks
+SPINE2D_WGPU_REQUIRE_ADAPTER=1 cargo nextest run --locked -p spine2d-wgpu --all-features
+SPINE2D_BEVY_GPU_TESTS=1 cargo nextest run --locked -p spine2d-bevy
+cargo clippy --locked -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
+cargo nextest run --locked -p spine2d-web
 ```
 
-Use the public `SpineReady` marker or `SpineLifecycleEvent` messages to observe when an entity has an active runtime instance. `SpineLifecycleEvent` also reports when that instance is released because the component was removed, the entity was despawned, or a skeleton/atlas asset reload invalidated the runtime. The backend maintains public `SpineBounds` and `SpineRuntimeState` components with the current Bevy local-space bounds, active tracks, skeleton time, physics mode, wind, and gravity for camera fitting, hit areas, and gameplay queries.
+## Documentation
 
-Use `SpineFlipY(true)` when your project uses a Y-down space and you want the backend to mirror Spine geometry for you.
+- [Changelog & v0.5 → v0.6 Migration Guide](https://github.com/Latias94/spine2d/blob/main/CHANGELOG.md#060)
+- [Architecture Decisions & Named Upstream Deviations](https://github.com/Latias94/spine2d/blob/main/docs/decisions.md)
+- [Spine 4.3 Parity Matrix](https://github.com/Latias94/spine2d/blob/main/docs/parity.md)
+- [Upstream Audit (U1–U7) & License Boundary Review](https://github.com/Latias94/spine2d/blob/main/docs/upstream-audit-4.3-latest.md)
+- [Upstream Behavior Tests & Oracle Workflow](https://github.com/Latias94/spine2d/blob/main/docs/upstream-tests.md)
+- [Roadmap](https://github.com/Latias94/spine2d/blob/main/docs/roadmap.md)
+- [Releasing](https://github.com/Latias94/spine2d/blob/main/docs/releasing.md)
 
-Coordinate note: `spine2d-bevy` forwards Spine-local positions into Bevy without an implicit Y flip by default. Bevy world space is also Y-up, so the backend stays convention-neutral unless you opt in to `SpineFlipY(true)`. If a project uses Y-down or screen-space coordinates, attach `SpineFlipY(true)` to the entity or apply that conversion in the game's own transform/camera layer.
+## License & Spine Notice
 
-## License
+`spine2d` is dual-licensed under **MIT OR Apache-2.0**. See [LICENSE-MIT](https://github.com/Latias94/spine2d/blob/main/LICENSE-MIT) and [LICENSE-APACHE](https://github.com/Latias94/spine2d/blob/main/LICENSE-APACHE).
 
-Dual-licensed under `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`.
-
-
-## Spine license notice
-
-Spine is developed by Esoteric Software. This project is not affiliated with them.
-Using Spine runtimes and Spine data generally requires a Spine Editor license.
-See the official license terms: https://esotericsoftware.com/spine-editor-license
+Spine is developed by Esoteric Software. `spine2d` is an independent, clean-room Rust implementation and is unaffiliated with Esoteric Software. Neither this repository's runtime code nor the published crates redistribute upstream Spine Runtimes source files. Use of Spine exports is subject to the applicable [Spine license terms](https://esotericsoftware.com/spine-editor-license).
