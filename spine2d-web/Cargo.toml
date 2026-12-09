@@ -25,10 +25,17 @@ log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = [
+    "AddEventListenerOptions",
+    "Blob",
+    "DataTransfer",
     "Document",
+    "DomRect",
+    "DragEvent",
     "Element",
     "ErrorEvent",
     "Event",
+    "File",
+    "FileList",
     "Headers",
     "HtmlButtonElement",
     "HtmlCanvasElement",
@@ -36,13 +43,17 @@ web-sys = { version = "0.3", features = [
     "HtmlOptionElement",
     "HtmlSelectElement",
     "HtmlSpanElement",
+    "KeyboardEvent",
     "Location",
+    "MouseEvent",
     "Node",
     "Performance",
+    "PointerEvent",
     "ReadableStream",
     "ReadableStreamDefaultReader",
     "Response",
     "WebGl2RenderingContext",
+    "WheelEvent",
     "Window",
 ] }
 

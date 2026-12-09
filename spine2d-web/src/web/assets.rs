@@ -7,17 +7,20 @@ use spine2d::{
     AnimationState, AnimationStateData, Atlas, LoadLimits, Physics, Skeleton, SkeletonData,
 };
 use spine2d_wgpu::{AtlasTextureMap, wgpu};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{ReadableStreamDefaultReader, Window};
+use web_sys::{File, ReadableStreamDefaultReader, Window};
 
 use super::gpu::Graphics;
-use crate::viewer::{DEMO_ATLAS, DEMO_NAME, DEMO_SKELETON_JSON, Manifest, SkeletonFormat};
+use crate::viewer::{
+    DEMO_ATLAS, DEMO_NAME, DEMO_SKELETON_JSON, LocalSelection, Manifest, SkeletonFormat,
+};
 
 const MANIFEST_URL: &str = "assets/spine-runtimes/web_manifest.json";
 
 pub(super) struct Bundle {
     name: String,
+    is_local: bool,
     atlas: Atlas,
     data: Arc<SkeletonData>,
     images: Vec<Option<RgbaImage>>,
@@ -38,6 +41,7 @@ impl Bundle {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             name: DEMO_NAME.into(),
+            is_local: false,
             atlas,
             data,
             images: vec![Some(image)],
@@ -52,21 +56,12 @@ impl Bundle {
         is_current: &impl Fn() -> bool,
     ) -> Result<Self, String> {
         let limits = LoadLimits::default();
+        let format = SkeletonFormat::from_url(skeleton_url)
+            .ok_or_else(|| format!("Unsupported skeleton format for {skeleton_url}"))?;
         let skeleton =
             fetch_bytes(window, skeleton_url, limits.max_input_bytes, is_current).await?;
         ensure_current(is_current)?;
-        let data = match SkeletonFormat::from_url(skeleton_url) {
-            Some(SkeletonFormat::Json) => {
-                let text = std::str::from_utf8(&skeleton)
-                    .map_err(|e| format!("Read {skeleton_url}: {e}"))?;
-                SkeletonData::from_json_str_with_limits(text, 1.0, limits)
-            }
-            Some(SkeletonFormat::Binary) => {
-                SkeletonData::from_skel_bytes_with_limits(&skeleton, 1.0, limits)
-            }
-            None => return Err(format!("Unsupported skeleton format for {skeleton_url}")),
-        }
-        .map_err(|e| format!("Parse {skeleton_url}: {e}"))?;
+        let data = parse_skeleton(&skeleton, format, skeleton_url, limits)?;
         let text = fetch_text(window, atlas_url, limits.max_input_bytes, is_current).await?;
         ensure_current(is_current)?;
         let mut atlas = Atlas::parse_with_limits(&text, &limits)
@@ -101,6 +96,70 @@ impl Bundle {
         }
         Ok(Self {
             name,
+            is_local: false,
+            atlas,
+            data,
+            images,
+        })
+    }
+
+    pub(super) async fn local(
+        files: &[File],
+        is_current: &impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        ensure_current(is_current)?;
+        let limits = LoadLimits::default();
+        let relative_path = JsValue::from_str("webkitRelativePath");
+        let paths = files
+            .iter()
+            .map(|file| {
+                js_sys::Reflect::get(file, &relative_path)
+                    .ok()
+                    .and_then(|path| path.as_string())
+                    .filter(|path| !path.is_empty())
+                    .unwrap_or_else(|| file.name())
+            })
+            .collect::<Vec<_>>();
+        let selection = LocalSelection::select(&paths)?;
+        let mut atlas = {
+            let atlas_file = &files[selection.atlas];
+            let bytes = read_file(atlas_file, limits.max_input_bytes, is_current).await?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| format!("Read {:?}: {error}", atlas_file.name()))?;
+            Atlas::parse_with_limits(text, &limits)
+                .map_err(|error| format!("Parse {:?}: {error}", atlas_file.name()))?
+        };
+        let pages = selection.match_pages(&paths, &atlas)?;
+
+        let skeleton = &files[selection.skeleton];
+        let filename = skeleton.name();
+        let data = {
+            let bytes = read_file(skeleton, limits.max_input_bytes, is_current).await?;
+            parse_skeleton(&bytes, selection.format, &filename, limits)?
+        };
+        let name = filename
+            .rsplit_once('.')
+            .map(|(stem, _)| stem.trim())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(&filename)
+            .to_owned();
+
+        let mut remaining = limits.max_decoded_bytes;
+        let mut images = Vec::with_capacity(pages.len());
+        for (index, file_index) in pages.into_iter().enumerate() {
+            let file = &files[file_index];
+            let bytes = read_file(file, limits.max_input_bytes, is_current).await?;
+            let image = decode_png(&bytes, remaining)
+                .map_err(|error| format!("Read {:?}: {error}", file.name()))?;
+            remaining -= image.as_raw().len();
+            atlas
+                .set_page_size(index, image.width(), image.height())
+                .map_err(|error| error.to_string())?;
+            images.push(Some(image));
+        }
+        Ok(Self {
+            name,
+            is_local: true,
             atlas,
             data,
             images,
@@ -146,12 +205,14 @@ impl Bundle {
                 textures.insert(self.atlas.id(), page.index, binding);
                 uploaded = true;
             } else {
-                log::warn!(
-                    "Atlas page {} ({} by {}) exceeds device limits or has invalid pixel data",
-                    page.texture_path,
-                    page.width,
-                    page.height
+                let message = format!(
+                    "Atlas page {:?} ({} by {}) exceeds device limits or has invalid pixel data",
+                    page.texture_path, page.width, page.height
                 );
+                if self.is_local {
+                    return Err(message);
+                }
+                log::warn!("{message}");
             }
         }
         if !uploaded {
@@ -168,6 +229,7 @@ pub(super) struct Scene {
     pub(super) bundle: Bundle,
     pub(super) skeleton: Skeleton,
     pub(super) animation: Option<String>,
+    pub(super) physics: Physics,
     state: AnimationState,
 }
 
@@ -188,6 +250,7 @@ impl Scene {
             bundle,
             skeleton,
             animation,
+            physics: Physics::default(),
             state,
         };
         scene.restart()?;
@@ -198,6 +261,10 @@ impl Scene {
         &self.bundle.name
     }
 
+    pub(super) fn is_local(&self) -> bool {
+        self.bundle.is_local
+    }
+
     pub(super) fn atlas(&self) -> &Atlas {
         &self.bundle.atlas
     }
@@ -206,7 +273,7 @@ impl Scene {
         self.state.update(dt);
         self.state.apply(&mut self.skeleton);
         self.skeleton.update(dt);
-        self.skeleton.update_world_transform(Physics::Update);
+        self.skeleton.update_world_transform(self.physics);
     }
 
     pub(super) fn restart(&mut self) -> Result<(), String> {
@@ -312,8 +379,50 @@ fn ensure_current(is_current: &impl Fn() -> bool) -> Result<(), String> {
     if is_current() {
         Ok(())
     } else {
-        Err("Example load superseded".into())
+        Err("Scene load superseded".into())
     }
+}
+
+fn parse_skeleton(
+    bytes: &[u8],
+    format: SkeletonFormat,
+    filename: &str,
+    limits: LoadLimits,
+) -> Result<Arc<SkeletonData>, String> {
+    match format {
+        SkeletonFormat::Json => {
+            let text =
+                std::str::from_utf8(bytes).map_err(|error| format!("Read {filename}: {error}"))?;
+            SkeletonData::from_json_str_with_limits(text, 1.0, limits)
+        }
+        SkeletonFormat::Binary => SkeletonData::from_skel_bytes_with_limits(bytes, 1.0, limits),
+    }
+    .map_err(|error| format!("Parse {filename}: {error}"))
+}
+
+async fn read_file(
+    file: &File,
+    limit: usize,
+    is_current: &impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    ensure_current(is_current)?;
+    let too_large = || {
+        format!(
+            "File {:?} exceeds the {limit}-byte input limit.",
+            file.name()
+        )
+    };
+    if file.size() > limit as f64 {
+        return Err(too_large());
+    }
+    let result = JsFuture::from(file.array_buffer()).await;
+    ensure_current(is_current)?;
+    let error = |error| format!("Read {:?}: {error:?}", file.name());
+    let buffer: js_sys::ArrayBuffer = result.map_err(error)?.dyn_into().map_err(error)?;
+    if buffer.byte_length() as usize > limit {
+        return Err(too_large());
+    }
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 async fn fetch_text(

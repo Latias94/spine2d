@@ -12,11 +12,11 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element, HtmlCanvasElement, Window};
 
 use crate::viewer::{
-    Backend, ExampleSource, LoadGeneration, Manifest, connect_with_fallback, query_param,
-    select_example,
+    Backend, CameraView, DEMO_NAME, ExampleSource, LoadGeneration, Manifest, connect_with_fallback,
+    query_param, select_example,
 };
 use assets::{Bundle, Scene, fetch_manifest};
-use gpu::{Fault, Graphics, RenderError, backend_name};
+use gpu::{Background, Fault, Graphics, RenderError, backend_name};
 
 const RENDERER_ERROR: &str = "Graphics renderer unavailable. Enable hardware acceleration or use a browser that supports WebGPU or WebGL2, then reload.";
 
@@ -48,19 +48,11 @@ async fn run(
     canvas: HtmlCanvasElement,
     status: Element,
 ) -> Result<(), JsValue> {
-    let manifest = match fetch_manifest(&window).await {
-        Ok(manifest) => Some(manifest),
-        Err(error) => {
-            log::info!("Upstream example manifest unavailable: {error}");
-            None
-        }
-    };
     let search = window.location().search()?;
     let requested_example = query_value(&search, "example");
     let requested_anim = query_value(&search, "anim");
     let requested_skin = query_value(&search, "skin");
-    let selection = select_example(manifest.as_ref(), requested_example.as_deref());
-    let (demo_anim, demo_skin) = if matches!(selection, Ok(ExampleSource::Demo)) {
+    let (demo_anim, demo_skin) = if matches!(requested_example.as_deref(), None | Some(DEMO_NAME)) {
         (requested_anim.as_deref(), requested_skin.as_deref())
     } else {
         (None, None)
@@ -68,31 +60,56 @@ async fn run(
     let scene = Bundle::demo()
         .and_then(|bundle| Scene::new(bundle, demo_anim, demo_skin))
         .map_err(|e| JsValue::from_str(&e))?;
+    let mut load_generation = LoadGeneration::default();
+    let startup_ticket = load_generation.begin();
     let state = Rc::new(RefCell::new(WebState {
-        window,
+        window: window.clone(),
         status,
         canvas,
         graphics: GraphicsState::Connecting,
         scene,
-        manifest,
-        load_generation: LoadGeneration::default(),
+        manifest: None,
+        load_generation,
         graphics_message: None,
-        load_message: selection.as_ref().err().cloned(),
+        load_message: None,
         scene_message: None,
         frames: None,
+        telemetry: ui::Telemetry::new(&document)?,
         renderer: SkeletonRenderer::new(),
         draw_list: DrawList::new(),
-        bounds: None,
+        camera: CameraView::default(),
+        background: Background::default(),
         last_timestamp: None,
         paused: false,
         speed: 1.0,
     }));
     let selects = ui::install(&document, &state)?;
     ui::install_frames(&state);
-    if let Ok(source @ ExampleSource::Export { .. }) = selection {
-        ui::load_example(&state, selects, Ok(source), requested_anim, requested_skin);
-    }
     connect_graphics(&state, Backend::WebGpu, true);
+
+    let manifest = match fetch_manifest(&window).await {
+        Ok(manifest) => Some(manifest),
+        Err(error) => {
+            log::info!("Upstream example manifest unavailable: {error}");
+            None
+        }
+    };
+    let selection = {
+        let mut viewer = state.borrow_mut();
+        if let Some(manifest) = &manifest
+            && let Err(error) = selects.add_examples(manifest)
+        {
+            log::warn!("Add manifest examples: {error:?}");
+        }
+        viewer.manifest = manifest;
+        if !viewer.load_generation.is_current(startup_ticket) {
+            return Ok(());
+        }
+        select_example(viewer.manifest.as_ref(), requested_example.as_deref())
+    };
+    if !matches!(selection, Ok(ExampleSource::Demo)) {
+        ui::load_example(&state, selects, selection, requested_anim, requested_skin);
+    }
     Ok(())
 }
 
@@ -157,6 +174,7 @@ fn connect_graphics(state: &Rc<RefCell<WebState>>, first: Backend, can_retry: bo
             if let Err(error) = result.and_then(|gpu| state.attach_graphics(gpu, can_retry)) {
                 log::error!("Initialize graphics: {error}");
                 state.graphics = GraphicsState::Failed;
+                state.telemetry.update_backend(&state.graphics);
                 state.graphics_message = Some(RENDERER_ERROR.into());
                 state.update_status();
                 ui::sync_frames(&mut state);
@@ -225,9 +243,11 @@ struct WebState {
     load_message: Option<String>,
     scene_message: Option<String>,
     frames: Option<ui::Frames>,
+    telemetry: ui::Telemetry,
     renderer: SkeletonRenderer,
     draw_list: DrawList,
-    bounds: Option<[f32; 4]>,
+    camera: CameraView,
+    background: Background,
     last_timestamp: Option<f64>,
     paused: bool,
     speed: f32,
@@ -245,7 +265,12 @@ impl WebState {
     }
 
     fn refit(&mut self) {
-        self.bounds = None;
+        self.camera.reset();
+        self.invalidate_fit();
+    }
+
+    fn invalidate_fit(&mut self) {
+        self.camera.fit_bounds(None);
         self.last_timestamp = None;
     }
 
@@ -263,11 +288,13 @@ impl WebState {
             textures: None,
             can_retry,
         }));
-        self.refit();
+        self.telemetry.update_backend(&self.graphics);
+        self.last_timestamp = None;
         Ok(())
     }
 
-    fn set_scene(&mut self, scene: Scene) {
+    fn set_scene(&mut self, mut scene: Scene) {
+        scene.physics = self.scene.physics;
         self.scene = scene;
         self.scene_message = None;
         self.refit();
@@ -281,7 +308,7 @@ impl WebState {
             fault
         } else {
             let textures = graphics.textures.as_ref()?;
-            let Some((width, height, resized)) = graphics.gpu.resize_to_canvas() else {
+            let Some((width, height)) = graphics.gpu.resize_to_canvas() else {
                 self.last_timestamp = None;
                 return None;
             };
@@ -295,19 +322,21 @@ impl WebState {
                 Some(self.scene.atlas()),
                 &mut self.draw_list,
             );
-            if resized || self.bounds.is_none() {
-                let bounds = self.bounds.or_else(|| draw_bounds(&self.draw_list));
-                self.bounds = bounds;
-                if let Some(bounds) = bounds {
-                    graphics.gpu.renderer.update_globals_matrix(
-                        &graphics.gpu.queue,
-                        fit_matrix(bounds, width, height),
-                    );
-                }
+            if !self.camera.has_bounds() {
+                self.camera.fit_bounds(draw_bounds(&self.draw_list));
             }
-            match graphics.gpu.render(&self.draw_list, textures) {
+            graphics
+                .gpu
+                .update_camera(self.camera.matrix(width as f32, height as f32));
+            match graphics
+                .gpu
+                .render(&self.draw_list, textures, self.background)
+            {
                 Ok(presented) => {
-                    graphics.can_retry |= presented;
+                    if let Some(stats) = presented {
+                        graphics.can_retry = true;
+                        self.telemetry.record_frame(timestamp, stats);
+                    }
                     return None;
                 }
                 Err(RenderError::Geometry(error)) => {
@@ -346,6 +375,7 @@ impl WebState {
         } else {
             GraphicsState::Failed
         };
+        self.telemetry.update_backend(&self.graphics);
         self.graphics_message = Some(
             if retry.is_some() {
                 "Graphics connection interrupted. Reconnecting…"
@@ -374,23 +404,4 @@ fn draw_bounds(draw_list: &DrawList) -> Option<[f32; 4]> {
         bounds[3] = bounds[3].max(y);
     }
     bounds.into_iter().all(f32::is_finite).then_some(bounds)
-}
-
-fn fit_matrix([min_x, min_y, max_x, max_y]: [f32; 4], width: u32, height: u32) -> [[f32; 4]; 4] {
-    let width = width as f32;
-    let height = height as f32;
-    let scale = 0.90 * (width / (max_x - min_x).max(1.0)).min(height / (max_y - min_y).max(1.0));
-    let sx = 2.0 * scale / width;
-    let sy = 2.0 * scale / height;
-    [
-        [sx, 0.0, 0.0, 0.0],
-        [0.0, sy, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [
-            -0.5 * (min_x + max_x) * sx,
-            -0.5 * (min_y + max_y) * sy,
-            0.0,
-            1.0,
-        ],
-    ]
 }

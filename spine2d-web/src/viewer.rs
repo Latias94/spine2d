@@ -1,13 +1,14 @@
-//! Platform-independent backend, example selection, and canvas sizing rules.
+//! Platform-independent backend, scene selection, and camera rules.
 //!
 //! The browser viewer starts in `Connecting` and moves to `Ready` or `Failed`. In `Ready`,
 //! animation frames are scheduled once atlas textures are available. A WebGPU fault restarts
 //! the connection with WebGL2. Scene loads use generation tickets so only the current
 //! selection can replace the scene and its textures.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
+use spine2d::Atlas;
 
 pub(crate) const DEMO_SKELETON_JSON: &str = include_str!("../assets/demo.json");
 pub(crate) const DEMO_ATLAS: &str = include_str!("../assets/demo.atlas");
@@ -73,6 +74,113 @@ pub(crate) fn canvas_size(width: i32, height: i32, dpr: f64, limit: u32) -> Opti
     Some((pixels(width), pixels(height)))
 }
 
+pub(crate) struct CameraView {
+    pan_x: f32,
+    pan_y: f32,
+    zoom: f32,
+    bounds: Option<[f32; 4]>,
+}
+
+impl Default for CameraView {
+    fn default() -> Self {
+        Self {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            zoom: 1.0,
+            bounds: None,
+        }
+    }
+}
+
+impl CameraView {
+    pub(crate) fn fit_bounds(&mut self, bounds: Option<[f32; 4]>) {
+        self.bounds = bounds.filter(|&[min_x, min_y, max_x, max_y]| {
+            [min_x, min_y, max_x, max_y].into_iter().all(f32::is_finite)
+                && min_x <= max_x
+                && min_y <= max_y
+        });
+    }
+
+    pub(crate) fn has_bounds(&self) -> bool {
+        self.bounds.is_some()
+    }
+
+    pub(crate) fn pan_by_pixels(&mut self, dx: f32, dy: f32, width: f32, height: f32) {
+        if valid_viewport(width, height) && dx.is_finite() && dy.is_finite() {
+            self.pan_x += 2.0 * (dx / width);
+            self.pan_y -= 2.0 * (dy / height);
+        }
+    }
+
+    pub(crate) fn zoom_at(&mut self, x: f32, y: f32, width: f32, height: f32, factor: f32) {
+        if !valid_viewport(width, height)
+            || !x.is_finite()
+            || !y.is_finite()
+            || !factor.is_finite()
+            || factor <= 0.0
+        {
+            return;
+        }
+        let zoom = (self.zoom * factor).clamp(0.1, 20.0);
+        if zoom != self.zoom {
+            // Scale around the cursor in clip space using the zoom actually applied.
+            let ratio = zoom / self.zoom;
+            let x = 2.0 * (x / width) - 1.0;
+            let y = 1.0 - 2.0 * (y / height);
+            self.pan_x = x + (self.pan_x - x) * ratio;
+            self.pan_y = y + (self.pan_y - y) * ratio;
+            self.zoom = zoom;
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.pan_x = 0.0;
+        self.pan_y = 0.0;
+        self.zoom = 1.0;
+    }
+
+    /// Returns the column-major world-to-clip matrix used by the renderer.
+    pub(crate) fn matrix(&self, width: f32, height: f32) -> [[f32; 4]; 4] {
+        let identity = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let Some(bounds) = self.bounds.filter(|_| valid_viewport(width, height)) else {
+            return identity;
+        };
+        let [min_x, min_y, max_x, max_y] = bounds.map(f64::from);
+        let (width, height) = (f64::from(width), f64::from(height));
+        let units_per_pixel = ((max_x - min_x) / width).max((max_y - min_y) / height);
+        let units_per_pixel = if units_per_pixel > 0.0 {
+            units_per_pixel
+        } else {
+            1.0 / width.min(height)
+        };
+        let scale = (0.90 * 2.0) * f64::from(self.zoom) / units_per_pixel;
+        let sx = scale / width;
+        let sy = scale / height;
+        let x = f64::from(self.pan_x) - 0.5 * (min_x + max_x) * sx;
+        let y = f64::from(self.pan_y) - 0.5 * (min_y + max_y) * sy;
+        let [sx, sy, x, y] = [sx, sy, x, y].map(|value| value as f32);
+        if [sx, sy, x, y].into_iter().all(f32::is_finite) {
+            [
+                [sx, 0.0, 0.0, 0.0],
+                [0.0, sy, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [x, y, 0.0, 1.0],
+            ]
+        } else {
+            identity
+        }
+    }
+}
+
+fn valid_viewport(width: f32, height: f32) -> bool {
+    width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SkeletonFormat {
     Json,
@@ -81,8 +189,11 @@ pub(crate) enum SkeletonFormat {
 
 impl SkeletonFormat {
     pub(crate) fn from_url(url: &str) -> Option<Self> {
-        let path = url.split(['?', '#']).next()?;
-        let (_, extension) = path.rsplit_once('.')?;
+        Self::from_path(url.split(['?', '#']).next()?)
+    }
+
+    fn from_path(path: &str) -> Option<Self> {
+        let extension = local_extension(path)?;
         if extension.eq_ignore_ascii_case("json") {
             Some(Self::Json)
         } else if extension.eq_ignore_ascii_case("skel") {
@@ -91,6 +202,156 @@ impl SkeletonFormat {
             None
         }
     }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LocalSelection {
+    pub(crate) skeleton: usize,
+    pub(crate) format: SkeletonFormat,
+    pub(crate) atlas: usize,
+}
+
+impl LocalSelection {
+    pub(crate) fn select(paths: &[String]) -> Result<Self, String> {
+        let mut binary = Vec::new();
+        let mut json = Vec::new();
+        let mut atlases = Vec::new();
+        for (index, path) in paths.iter().enumerate() {
+            match SkeletonFormat::from_path(path) {
+                Some(SkeletonFormat::Binary) => binary.push(index),
+                Some(SkeletonFormat::Json) => json.push(index),
+                None if has_extension(path, "atlas") => atlases.push(index),
+                None => {}
+            }
+        }
+        let (skeleton, format) = match (binary.as_slice(), json.as_slice()) {
+            ([index], _) => (*index, SkeletonFormat::Binary),
+            ([], [index]) => (*index, SkeletonFormat::Json),
+            ([], []) => {
+                return Err("No skeleton selected. Add a .skel or .json file.".into());
+            }
+            _ => return Err("Multiple skeletons selected. Choose one .skel or .json file.".into()),
+        };
+        let atlas = match atlases.as_slice() {
+            [index] => *index,
+            [] => return Err("No atlas selected. Add the skeleton's .atlas file.".into()),
+            _ => return Err("Multiple atlases selected. Choose one .atlas file.".into()),
+        };
+        Ok(Self {
+            skeleton,
+            format,
+            atlas,
+        })
+    }
+
+    /// Finds the selected PNG for each texture page, in atlas order.
+    pub(crate) fn match_pages(
+        &self,
+        paths: &[String],
+        atlas: &Atlas,
+    ) -> Result<Vec<usize>, String> {
+        let atlas_path = normalize_local_path(&paths[self.atlas]);
+        let atlas_dir = atlas_path.rsplit_once('/').map(|(dir, _)| dir);
+        let mut by_path = PngIndex::default();
+        let mut by_name = PngIndex::default();
+        for (index, file) in paths
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| has_extension(path, "png"))
+        {
+            let path = normalize_local_path(file);
+            by_name.insert(local_basename(&path).to_owned(), index);
+            by_path.insert(path, index);
+        }
+        let mut indices = Vec::with_capacity(atlas.pages().len());
+        let mut missing = Vec::new();
+        for page in atlas.pages() {
+            let page_path = &page.texture_path;
+            let path = normalize_local_path(page_path);
+            let relative = atlas_dir.map(|dir| normalize_local_path(&format!("{dir}/{page_path}")));
+            let mut candidates = relative.as_deref().into_iter().chain([path.as_str()]);
+            let name = local_basename(&path);
+            let matched = candidates
+                .clone()
+                .find_map(|path| by_path.exact.get(path))
+                .or_else(|| candidates.find_map(|path| by_path.folded.get(&path.to_lowercase())))
+                .or_else(|| by_name.exact.get(name))
+                .or_else(|| by_name.folded.get(&name.to_lowercase()));
+            match matched {
+                Some(PngMatch::Unique(index)) => indices.push(*index),
+                Some(PngMatch::Ambiguous) => {
+                    return Err(format!(
+                        "Multiple PNG files match atlas page {page_path:?}. Choose only the matching PNG."
+                    ));
+                }
+                None => missing.push(page_path),
+            }
+        }
+        if missing.is_empty() {
+            return Ok(indices);
+        }
+        let mut names = missing
+            .iter()
+            .take(4)
+            .map(|name| format!("{name:?}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if missing.len() > 4 {
+            names.push_str(&format!(" and {} more", missing.len() - 4));
+        }
+        Err(format!(
+            "Missing atlas page PNGs ({names}). Include all PNG files named in the atlas."
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PngMatch {
+    Unique(usize),
+    Ambiguous,
+}
+
+#[derive(Default)]
+struct PngIndex {
+    exact: HashMap<String, PngMatch>,
+    folded: HashMap<String, PngMatch>,
+}
+
+impl PngIndex {
+    fn insert(&mut self, key: String, index: usize) {
+        let folded = key.to_lowercase();
+        for (map, key) in [(&mut self.exact, key), (&mut self.folded, folded)] {
+            map.entry(key)
+                .and_modify(|entry| *entry = PngMatch::Ambiguous)
+                .or_insert(PngMatch::Unique(index));
+        }
+    }
+}
+
+fn normalize_local_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." if parts.last().is_some_and(|last| *last != "..") => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/")
+}
+
+fn local_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn local_extension(path: &str) -> Option<&str> {
+    local_basename(path).rsplit_once('.').map(|(_, ext)| ext)
+}
+
+fn has_extension(path: &str, ext: &str) -> bool {
+    local_extension(path).is_some_and(|value| value.eq_ignore_ascii_case(ext))
 }
 
 #[derive(Debug, Deserialize)]
@@ -206,7 +467,7 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use spine2d::{
-        AnimationState, AnimationStateData, Atlas, LoadLimits, Physics, Skeleton, SkeletonData,
+        AnimationState, AnimationStateData, LoadLimits, Physics, Skeleton, SkeletonData,
     };
 
     use super::*;
@@ -296,6 +557,216 @@ mod tests {
         assert_eq!(canvas_size(20, 10, f64::NAN, 32), Some((20, 10)));
         assert_eq!(canvas_size(0, 100, 2.0, 4096), None);
         assert_eq!(canvas_size(100, 0, 2.0, 4096), None);
+    }
+
+    fn file_paths(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|path| (*path).to_owned()).collect()
+    }
+
+    fn atlas_with_pages(paths: &[&str]) -> Atlas {
+        let text = paths
+            .iter()
+            .map(|path| format!("{path}\nsize: 16, 16\n"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Atlas::parse(&text).expect("parse test atlas")
+    }
+
+    #[test]
+    fn local_selection_uses_the_only_skeleton_or_prefers_skel() {
+        assert_eq!(
+            LocalSelection::select(&file_paths(&["hero#1.JSON", "hero.ATLAS", "hero.png"])),
+            Ok(LocalSelection {
+                skeleton: 0,
+                format: SkeletonFormat::Json,
+                atlas: 1,
+            })
+        );
+        assert_eq!(
+            LocalSelection::select(&file_paths(&["hero.json", "hero.atlas", "hero.SKEL"])),
+            Ok(LocalSelection {
+                skeleton: 2,
+                format: SkeletonFormat::Binary,
+                atlas: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn local_selection_reports_missing_and_ambiguous_inputs() {
+        for (paths, expected) in [
+            (&["hero.atlas", "hero.png"][..], "No skeleton selected"),
+            (&["hero.skel", "hero.png"], "No atlas selected"),
+            (
+                &["hero.json", "other.json", "hero.atlas"],
+                "Multiple skeletons",
+            ),
+            (
+                &["hero.skel", "other.SKEL", "hero.atlas"],
+                "Multiple skeletons",
+            ),
+            (
+                &["hero.skel", "hero.atlas", "other.ATLAS"],
+                "Multiple atlases",
+            ),
+        ] {
+            let error = LocalSelection::select(&file_paths(paths)).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn local_pages_match_normalized_paths_and_case_insensitive_fallbacks_in_atlas_order() {
+        let paths = file_paths(&[
+            "export/hero.skel",
+            "export/hero.atlas",
+            "head.PNG",
+            "elsewhere/body.png",
+            "export/textures/body.png",
+            "elsewhere/HAT.png",
+            "shared/emblem.png",
+            "unrelated/glow.png",
+            "Textures/GLOW.PNG",
+        ]);
+        let atlas = atlas_with_pages(&[
+            r".\textures\unused\..\body.png",
+            "Textures/glow.png",
+            "./art/Hat.png",
+            "diff/head.png",
+            "../shared/emblem.png",
+        ]);
+        let selection = LocalSelection::select(&paths).unwrap();
+        assert_eq!(
+            selection.match_pages(&paths, &atlas),
+            Ok(vec![4, 8, 5, 2, 6])
+        );
+    }
+
+    #[test]
+    fn local_pages_prefer_exact_case_and_report_ambiguous_filenames() {
+        let paths = file_paths(&["hero.json", "hero.atlas", "a/page.PNG", "b/Page.png"]);
+        let selection = LocalSelection::select(&paths).unwrap();
+        assert_eq!(
+            selection.match_pages(&paths, &atlas_with_pages(&["Page.png"])),
+            Ok(vec![3])
+        );
+        let error = selection
+            .match_pages(&paths, &atlas_with_pages(&["textures/page.png"]))
+            .unwrap_err();
+        assert!(error.contains("Multiple PNG files match atlas page \"textures/page.png\""));
+
+        let paths = file_paths(&["hero.json", "hero.atlas", "page.png", "page.png"]);
+        let selection = LocalSelection::select(&paths).unwrap();
+        assert!(
+            selection
+                .match_pages(&paths, &atlas_with_pages(&["page.png"]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn local_pages_report_every_missing_texture_for_small_atlases() {
+        let paths = file_paths(&["hero.json", "hero.atlas", "body.png", "hat.webp"]);
+        let selection = LocalSelection::select(&paths).unwrap();
+        let error = selection
+            .match_pages(
+                &paths,
+                &atlas_with_pages(&["body.png", "hat.png", "pack/shoes.png"]),
+            )
+            .unwrap_err();
+        assert!(error.contains("Missing atlas page PNGs"));
+        assert!(error.contains("\"hat.png\", \"pack/shoes.png\""));
+        assert!(!error.contains("body.png"));
+    }
+
+    fn project(matrix: [[f32; 4]; 4], x: f32, y: f32) -> [f32; 2] {
+        [
+            matrix[0][0] * x + matrix[3][0],
+            matrix[1][1] * y + matrix[3][1],
+        ]
+    }
+
+    fn assert_position(actual: [f32; 2], expected: [f32; 2]) {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn camera_fits_and_centers_in_both_viewport_orientations() {
+        let mut camera = CameraView::default();
+        camera.fit_bounds(Some([10.0, 20.0, 210.0, 120.0]));
+        for (width, height, corner) in
+            [(800.0, 300.0, [0.675, 0.9]), (300.0, 800.0, [0.9, 0.16875])]
+        {
+            let matrix = camera.matrix(width, height);
+            assert_position(project(matrix, 110.0, 70.0), [0.0, 0.0]);
+            assert_position(project(matrix, 210.0, 120.0), corner);
+            assert_position(project(matrix, 10.0, 20.0), corner.map(|axis| -axis));
+        }
+        camera.fit_bounds(Some([0.0, 0.0, 0.5, 0.25]));
+        assert_position(project(camera.matrix(800.0, 400.0), 0.5, 0.25), [0.9, 0.9]);
+    }
+
+    #[test]
+    fn camera_pans_in_css_pixels_and_reset_restores_the_fit_matrix() {
+        let mut camera = CameraView::default();
+        camera.fit_bounds(Some([-100.0, -50.0, 100.0, 50.0]));
+        let fitted = camera.matrix(800.0, 400.0);
+        camera.pan_by_pixels(80.0, 20.0, 800.0, 400.0);
+        assert_position(project(camera.matrix(1600.0, 800.0), 0.0, 0.0), [0.2, -0.1]);
+        camera.zoom_at(400.0, 200.0, 800.0, 400.0, 2.0);
+        assert_position(project(camera.matrix(800.0, 400.0), 0.0, 0.0), [0.4, -0.2]);
+        camera.reset();
+        assert_eq!(camera.matrix(800.0, 400.0), fitted);
+    }
+
+    #[test]
+    fn camera_zoom_preserves_cursor_anchor_at_both_limits() {
+        let mut camera = CameraView::default();
+        camera.fit_bounds(Some([-90.0, -45.0, 90.0, 45.0]));
+        camera.pan_by_pixels(40.0, 20.0, 800.0, 400.0);
+        let anchor = [0.3, -0.2];
+        let world = [20.0, -5.0];
+        assert_position(
+            project(camera.matrix(800.0, 400.0), world[0], world[1]),
+            anchor,
+        );
+        for (factor, zoom) in [
+            (2.0, 2.0),
+            (1000.0, 20.0),
+            (2.0, 20.0),
+            (0.0001, 0.1),
+            (0.5, 0.1),
+        ] {
+            camera.zoom_at(520.0, 240.0, 800.0, 400.0, factor);
+            assert_eq!(camera.zoom, zoom);
+            assert_position(
+                project(camera.matrix(800.0, 400.0), world[0], world[1]),
+                anchor,
+            );
+        }
+    }
+
+    #[test]
+    fn camera_handles_degenerate_bounds_and_ignores_invalid_gestures() {
+        let mut camera = CameraView::default();
+        assert!(!camera.has_bounds());
+        let identity = camera.matrix(800.0, 600.0);
+        camera.fit_bounds(Some([3.0, 4.0, 3.0, 4.0]));
+        assert!(camera.has_bounds());
+        let fitted = camera.matrix(800.0, 600.0);
+        assert_position(project(fitted, 3.0, 4.0), [0.0, 0.0]);
+        camera.pan_by_pixels(10.0, 10.0, 0.0, 600.0);
+        camera.pan_by_pixels(10.0, f32::INFINITY, 800.0, 600.0);
+        for factor in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            camera.zoom_at(10.0, 10.0, 800.0, 600.0, factor);
+        }
+        assert_eq!(camera.matrix(800.0, 600.0), fitted);
+        assert_eq!(camera.matrix(800.0, 0.0), identity);
+        camera.fit_bounds(Some([f32::NAN, 0.0, 2.0, 2.0]));
+        assert!(!camera.has_bounds());
+        assert_eq!(camera.matrix(800.0, 600.0), identity);
     }
 
     #[test]
