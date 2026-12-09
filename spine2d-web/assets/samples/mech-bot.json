@@ -1,0 +1,1502 @@
+{
+  "skeleton": {
+    "hash": "mechbot43v06",
+    "spine": "4.3.00",
+    "x": -180,
+    "y": -140,
+    "width": 360,
+    "height": 320
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "shadow",
+      "parent": "root",
+      "y": -110
+    },
+    {
+      "name": "torso",
+      "parent": "root",
+      "y": 10
+    },
+    {
+      "name": "nozzle",
+      "parent": "torso",
+      "y": -74
+    },
+    {
+      "name": "flame",
+      "parent": "nozzle",
+      "y": -44
+    },
+    {
+      "name": "foot_l",
+      "parent": "torso",
+      "x": -34,
+      "y": -74
+    },
+    {
+      "name": "foot_r",
+      "parent": "torso",
+      "x": 34,
+      "y": -74
+    },
+    {
+      "name": "scarf_1",
+      "parent": "torso",
+      "x": -56,
+      "y": -18,
+      "rotation": 195,
+      "length": 34
+    },
+    {
+      "name": "scarf_2",
+      "parent": "scarf_1",
+      "x": 32,
+      "rotation": 6,
+      "length": 34
+    },
+    {
+      "name": "scarf_3",
+      "parent": "scarf_2",
+      "x": 32,
+      "rotation": 8,
+      "length": 32
+    },
+    {
+      "name": "antenna_base",
+      "parent": "torso",
+      "x": -14,
+      "y": 70,
+      "rotation": 96,
+      "length": 36
+    },
+    {
+      "name": "antenna_tip",
+      "parent": "antenna_base",
+      "x": 38
+    },
+    {
+      "name": "arm_l_upper",
+      "parent": "torso",
+      "x": -64,
+      "y": 2,
+      "rotation": 225,
+      "length": 36
+    },
+    {
+      "name": "arm_l_lower",
+      "parent": "arm_l_upper",
+      "x": 34,
+      "rotation": 35,
+      "length": 34
+    },
+    {
+      "name": "hand_l",
+      "parent": "arm_l_lower",
+      "x": 34
+    },
+    {
+      "name": "arm_r_upper",
+      "parent": "torso",
+      "x": 64,
+      "y": 4,
+      "rotation": 15,
+      "length": 36
+    },
+    {
+      "name": "arm_r_lower",
+      "parent": "arm_r_upper",
+      "x": 34,
+      "rotation": 45,
+      "length": 34
+    },
+    {
+      "name": "hand_r",
+      "parent": "arm_r_lower",
+      "x": 34
+    },
+    {
+      "name": "ik_hand_target",
+      "parent": "root",
+      "x": 122,
+      "y": 72
+    },
+    {
+      "name": "visor",
+      "parent": "torso",
+      "y": 26
+    },
+    {
+      "name": "eye_l",
+      "parent": "visor",
+      "x": -22,
+      "y": 2
+    },
+    {
+      "name": "eye_r",
+      "parent": "visor",
+      "x": 22,
+      "y": 2
+    },
+    {
+      "name": "core",
+      "parent": "torso",
+      "y": -42
+    }
+  ],
+  "slots": [
+    {
+      "name": "shadow",
+      "bone": "shadow",
+      "attachment": "shadow"
+    },
+    {
+      "name": "scarf_3",
+      "bone": "scarf_3",
+      "attachment": "scarf"
+    },
+    {
+      "name": "scarf_2",
+      "bone": "scarf_2",
+      "attachment": "scarf"
+    },
+    {
+      "name": "scarf_1",
+      "bone": "scarf_1",
+      "attachment": "scarf"
+    },
+    {
+      "name": "flame",
+      "bone": "flame",
+      "color": "78ecffff",
+      "attachment": "flame",
+      "blend": "additive"
+    },
+    {
+      "name": "nozzle",
+      "bone": "nozzle",
+      "attachment": "nozzle"
+    },
+    {
+      "name": "foot_l",
+      "bone": "foot_l",
+      "attachment": "foot"
+    },
+    {
+      "name": "foot_r",
+      "bone": "foot_r",
+      "attachment": "foot"
+    },
+    {
+      "name": "arm_l_upper",
+      "bone": "arm_l_upper",
+      "attachment": "arm"
+    },
+    {
+      "name": "arm_l_lower",
+      "bone": "arm_l_lower",
+      "attachment": "arm"
+    },
+    {
+      "name": "hand_l",
+      "bone": "hand_l",
+      "attachment": "hand"
+    },
+    {
+      "name": "antenna_stem",
+      "bone": "antenna_base",
+      "attachment": "antenna_stem"
+    },
+    {
+      "name": "antenna_halo",
+      "bone": "antenna_tip",
+      "color": "88f4ffcc",
+      "attachment": "halo",
+      "blend": "additive"
+    },
+    {
+      "name": "antenna_orb",
+      "bone": "antenna_tip",
+      "attachment": "orb"
+    },
+    {
+      "name": "body",
+      "bone": "torso",
+      "attachment": "body"
+    },
+    {
+      "name": "visor",
+      "bone": "visor",
+      "attachment": "visor"
+    },
+    {
+      "name": "eye_l",
+      "bone": "eye_l",
+      "color": "96fff4ff",
+      "attachment": "eye_open"
+    },
+    {
+      "name": "eye_r",
+      "bone": "eye_r",
+      "color": "96fff4ff",
+      "attachment": "eye_open"
+    },
+    {
+      "name": "core_halo",
+      "bone": "core",
+      "color": "60e8ffaa",
+      "attachment": "halo",
+      "blend": "additive"
+    },
+    {
+      "name": "core_orb",
+      "bone": "core",
+      "color": "ffffffff",
+      "dark": "104058",
+      "attachment": "orb"
+    },
+    {
+      "name": "arm_r_upper",
+      "bone": "arm_r_upper",
+      "attachment": "arm"
+    },
+    {
+      "name": "arm_r_lower",
+      "bone": "arm_r_lower",
+      "attachment": "arm"
+    },
+    {
+      "name": "hand_r",
+      "bone": "hand_r",
+      "attachment": "hand"
+    }
+  ],
+  "constraints": [
+    {
+      "type": "ik",
+      "name": "right_arm_ik",
+      "order": 0,
+      "bones": [
+        "arm_r_upper",
+        "arm_r_lower"
+      ],
+      "target": "ik_hand_target",
+      "bendPositive": true,
+      "softness": 4.0
+    },
+    {
+      "type": "physics",
+      "name": "antenna_physics",
+      "order": 1,
+      "bone": "antenna_base",
+      "rotate": 1.0,
+      "inertia": 1.2,
+      "strength": 110.0,
+      "damping": 0.86,
+      "mass": 0.9,
+      "wind": -0.4,
+      "gravity": 0.3,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "scarf_1_phys",
+      "order": 2,
+      "bone": "scarf_1",
+      "rotate": 1.0,
+      "inertia": 1.1,
+      "strength": 95.0,
+      "damping": 0.84,
+      "mass": 0.9,
+      "wind": -1.4,
+      "gravity": 0.65,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "scarf_2_phys",
+      "order": 3,
+      "bone": "scarf_2",
+      "rotate": 1.0,
+      "inertia": 1.25,
+      "strength": 85.0,
+      "damping": 0.82,
+      "mass": 1.0,
+      "wind": -1.8,
+      "gravity": 0.75,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "scarf_3_phys",
+      "order": 4,
+      "bone": "scarf_3",
+      "rotate": 1.0,
+      "inertia": 1.4,
+      "strength": 75.0,
+      "damping": 0.8,
+      "mass": 1.05,
+      "wind": -2.2,
+      "gravity": 0.85,
+      "mix": 1.0
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "shadow": {
+          "shadow": {
+            "width": 130,
+            "height": 32
+          }
+        },
+        "nozzle": {
+          "nozzle": {
+            "width": 54,
+            "height": 24
+          }
+        },
+        "flame": {
+          "flame": {
+            "width": 64,
+            "height": 96
+          }
+        },
+        "visor": {
+          "visor": {
+            "width": 108,
+            "height": 56
+          }
+        },
+        "eye_l": {
+          "eye_open": {
+            "width": 18,
+            "height": 26
+          },
+          "eye_blink": {
+            "width": 20,
+            "height": 8
+          }
+        },
+        "eye_r": {
+          "eye_open": {
+            "width": 18,
+            "height": 26
+          },
+          "eye_blink": {
+            "width": 20,
+            "height": 8
+          }
+        },
+        "antenna_stem": {
+          "antenna_stem": {
+            "x": 18,
+            "rotation": -90,
+            "width": 10,
+            "height": 42
+          }
+        },
+        "antenna_halo": {
+          "halo": {
+            "width": 54,
+            "height": 54
+          }
+        },
+        "core_halo": {
+          "halo": {
+            "width": 52,
+            "height": 52
+          }
+        },
+        "body": {
+          "body": {
+            "name": "cyan/body",
+            "width": 136,
+            "height": 144
+          }
+        },
+        "foot_l": {
+          "foot": {
+            "name": "cyan/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "foot_r": {
+          "foot": {
+            "name": "cyan/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "arm_l_upper": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_l_lower": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_l": {
+          "hand": {
+            "name": "cyan/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "arm_r_upper": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_r_lower": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_r": {
+          "hand": {
+            "name": "cyan/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "antenna_orb": {
+          "orb": {
+            "name": "cyan/orb",
+            "width": 28,
+            "height": 28
+          }
+        },
+        "core_orb": {
+          "orb": {
+            "name": "cyan/orb",
+            "width": 26,
+            "height": 26
+          }
+        },
+        "scarf_1": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 20
+          }
+        },
+        "scarf_2": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 18
+          }
+        },
+        "scarf_3": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 42,
+            "height": 16
+          }
+        }
+      }
+    },
+    {
+      "name": "cyan",
+      "attachments": {
+        "body": {
+          "body": {
+            "name": "cyan/body",
+            "width": 136,
+            "height": 144
+          }
+        },
+        "foot_l": {
+          "foot": {
+            "name": "cyan/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "foot_r": {
+          "foot": {
+            "name": "cyan/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "arm_l_upper": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_l_lower": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_l": {
+          "hand": {
+            "name": "cyan/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "arm_r_upper": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_r_lower": {
+          "arm": {
+            "name": "cyan/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_r": {
+          "hand": {
+            "name": "cyan/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "antenna_orb": {
+          "orb": {
+            "name": "cyan/orb",
+            "width": 28,
+            "height": 28
+          }
+        },
+        "core_orb": {
+          "orb": {
+            "name": "cyan/orb",
+            "width": 26,
+            "height": 26
+          }
+        },
+        "scarf_1": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 20
+          }
+        },
+        "scarf_2": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 18
+          }
+        },
+        "scarf_3": {
+          "scarf": {
+            "name": "cyan/scarf",
+            "x": 16,
+            "width": 42,
+            "height": 16
+          }
+        }
+      }
+    },
+    {
+      "name": "amber",
+      "attachments": {
+        "body": {
+          "body": {
+            "name": "amber/body",
+            "width": 136,
+            "height": 144
+          }
+        },
+        "foot_l": {
+          "foot": {
+            "name": "amber/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "foot_r": {
+          "foot": {
+            "name": "amber/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "arm_l_upper": {
+          "arm": {
+            "name": "amber/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_l_lower": {
+          "arm": {
+            "name": "amber/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_l": {
+          "hand": {
+            "name": "amber/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "arm_r_upper": {
+          "arm": {
+            "name": "amber/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_r_lower": {
+          "arm": {
+            "name": "amber/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_r": {
+          "hand": {
+            "name": "amber/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "antenna_orb": {
+          "orb": {
+            "name": "amber/orb",
+            "width": 28,
+            "height": 28
+          }
+        },
+        "core_orb": {
+          "orb": {
+            "name": "amber/orb",
+            "width": 26,
+            "height": 26
+          }
+        },
+        "scarf_1": {
+          "scarf": {
+            "name": "amber/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 20
+          }
+        },
+        "scarf_2": {
+          "scarf": {
+            "name": "amber/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 18
+          }
+        },
+        "scarf_3": {
+          "scarf": {
+            "name": "amber/scarf",
+            "x": 16,
+            "width": 42,
+            "height": 16
+          }
+        }
+      }
+    },
+    {
+      "name": "obsidian",
+      "attachments": {
+        "body": {
+          "body": {
+            "name": "obsidian/body",
+            "width": 136,
+            "height": 144
+          }
+        },
+        "foot_l": {
+          "foot": {
+            "name": "obsidian/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "foot_r": {
+          "foot": {
+            "name": "obsidian/foot",
+            "width": 42,
+            "height": 30
+          }
+        },
+        "arm_l_upper": {
+          "arm": {
+            "name": "obsidian/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_l_lower": {
+          "arm": {
+            "name": "obsidian/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_l": {
+          "hand": {
+            "name": "obsidian/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "arm_r_upper": {
+          "arm": {
+            "name": "obsidian/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "arm_r_lower": {
+          "arm": {
+            "name": "obsidian/arm",
+            "x": 18,
+            "width": 48,
+            "height": 22
+          }
+        },
+        "hand_r": {
+          "hand": {
+            "name": "obsidian/hand",
+            "x": 8,
+            "width": 32,
+            "height": 30
+          }
+        },
+        "antenna_orb": {
+          "orb": {
+            "name": "obsidian/orb",
+            "width": 28,
+            "height": 28
+          }
+        },
+        "core_orb": {
+          "orb": {
+            "name": "obsidian/orb",
+            "width": 26,
+            "height": 26
+          }
+        },
+        "scarf_1": {
+          "scarf": {
+            "name": "obsidian/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 20
+          }
+        },
+        "scarf_2": {
+          "scarf": {
+            "name": "obsidian/scarf",
+            "x": 16,
+            "width": 44,
+            "height": 18
+          }
+        },
+        "scarf_3": {
+          "scarf": {
+            "name": "obsidian/scarf",
+            "x": 16,
+            "width": 42,
+            "height": 16
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "hover": {
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": 0.0,
+              "y": 0.0,
+              "curve": [
+                0.33,
+                0.0,
+                0.67,
+                16.0,
+                0.33,
+                0.0,
+                0.67,
+                18.0
+              ]
+            },
+            {
+              "time": 1.0,
+              "x": 8.0,
+              "y": 18.0,
+              "curve": [
+                1.33,
+                8.0,
+                1.67,
+                0.0,
+                1.33,
+                18.0,
+                1.67,
+                0.0
+              ]
+            },
+            {
+              "time": 2.0,
+              "x": 0.0,
+              "y": 0.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -4.0
+            },
+            {
+              "time": 1.0,
+              "value": 5.0
+            },
+            {
+              "time": 2.0,
+              "value": -4.0
+            }
+          ]
+        },
+        "shadow": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "time": 1.0,
+              "x": 0.82,
+              "y": 0.82
+            },
+            {
+              "time": 2.0,
+              "x": 1.0,
+              "y": 1.0
+            }
+          ]
+        },
+        "flame": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 0.92,
+              "y": 0.85
+            },
+            {
+              "time": 0.25,
+              "x": 1.08,
+              "y": 1.18
+            },
+            {
+              "time": 0.5,
+              "x": 0.9,
+              "y": 0.82
+            },
+            {
+              "time": 0.75,
+              "x": 1.12,
+              "y": 1.24
+            },
+            {
+              "time": 1.0,
+              "x": 0.94,
+              "y": 0.9
+            },
+            {
+              "time": 1.25,
+              "x": 1.1,
+              "y": 1.2
+            },
+            {
+              "time": 1.5,
+              "x": 0.88,
+              "y": 0.8
+            },
+            {
+              "time": 1.75,
+              "x": 1.06,
+              "y": 1.15
+            },
+            {
+              "time": 2.0,
+              "x": 0.92,
+              "y": 0.85
+            }
+          ]
+        },
+        "arm_l_upper": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -8.0
+            },
+            {
+              "time": 1.0,
+              "value": 10.0
+            },
+            {
+              "time": 2.0,
+              "value": -8.0
+            }
+          ]
+        },
+        "ik_hand_target": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -4.0,
+              "y": -6.0
+            },
+            {
+              "time": 0.5,
+              "x": 14.0,
+              "y": 26.0
+            },
+            {
+              "time": 1.0,
+              "x": -10.0,
+              "y": 32.0
+            },
+            {
+              "time": 1.5,
+              "x": 14.0,
+              "y": 22.0
+            },
+            {
+              "time": 2.0,
+              "x": -4.0,
+              "y": -6.0
+            }
+          ]
+        },
+        "hand_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -12.0
+            },
+            {
+              "time": 0.5,
+              "value": 24.0
+            },
+            {
+              "time": 1.0,
+              "value": -18.0
+            },
+            {
+              "time": 1.5,
+              "value": 22.0
+            },
+            {
+              "time": 2.0,
+              "value": -12.0
+            }
+          ]
+        },
+        "foot_l": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -8.0
+            },
+            {
+              "time": 1.0,
+              "value": 6.0
+            },
+            {
+              "time": 2.0,
+              "value": -8.0
+            }
+          ]
+        },
+        "foot_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 6.0
+            },
+            {
+              "time": 1.0,
+              "value": -8.0
+            },
+            {
+              "time": 2.0,
+              "value": 6.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "eye_l": {
+          "attachment": [
+            {
+              "time": 0.0,
+              "name": "eye_open"
+            },
+            {
+              "time": 1.4,
+              "name": "eye_blink"
+            },
+            {
+              "time": 1.54,
+              "name": "eye_open"
+            }
+          ]
+        },
+        "eye_r": {
+          "attachment": [
+            {
+              "time": 0.0,
+              "name": "eye_open"
+            },
+            {
+              "time": 1.4,
+              "name": "eye_blink"
+            },
+            {
+              "time": 1.54,
+              "name": "eye_open"
+            }
+          ]
+        },
+        "core_orb": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "d8ffffff",
+              "dark": "0e3854"
+            },
+            {
+              "time": 1.0,
+              "light": "ffffffff",
+              "dark": "36b8d8"
+            },
+            {
+              "time": 2.0,
+              "light": "d8ffffff",
+              "dark": "0e3854"
+            }
+          ]
+        },
+        "core_halo": {
+          "rgba": [
+            {
+              "time": 0.0,
+              "color": "55e0ff88"
+            },
+            {
+              "time": 1.0,
+              "color": "96f8ffee"
+            },
+            {
+              "time": 2.0,
+              "color": "55e0ff88"
+            }
+          ]
+        }
+      }
+    },
+    "wave": {
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -10.0,
+              "y": -6.0
+            },
+            {
+              "time": 0.4,
+              "x": 6.0,
+              "y": 24.0
+            },
+            {
+              "time": 0.8,
+              "x": -6.0,
+              "y": 4.0
+            },
+            {
+              "time": 1.2,
+              "x": 10.0,
+              "y": 22.0
+            },
+            {
+              "time": 1.6,
+              "x": -10.0,
+              "y": -6.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -9.0
+            },
+            {
+              "time": 0.4,
+              "value": 8.0
+            },
+            {
+              "time": 0.8,
+              "value": -6.0
+            },
+            {
+              "time": 1.2,
+              "value": 9.0
+            },
+            {
+              "time": 1.6,
+              "value": -9.0
+            }
+          ]
+        },
+        "ik_hand_target": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -18.0,
+              "y": 38.0
+            },
+            {
+              "time": 0.25,
+              "x": 20.0,
+              "y": 44.0
+            },
+            {
+              "time": 0.5,
+              "x": -18.0,
+              "y": 38.0
+            },
+            {
+              "time": 0.75,
+              "x": 20.0,
+              "y": 44.0
+            },
+            {
+              "time": 1.0,
+              "x": -18.0,
+              "y": 38.0
+            },
+            {
+              "time": 1.25,
+              "x": 20.0,
+              "y": 44.0
+            },
+            {
+              "time": 1.6,
+              "x": -18.0,
+              "y": 38.0
+            }
+          ]
+        },
+        "arm_l_upper": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 24.0
+            },
+            {
+              "time": 0.8,
+              "value": -18.0
+            },
+            {
+              "time": 1.6,
+              "value": 24.0
+            }
+          ]
+        },
+        "flame": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "time": 0.4,
+              "x": 1.22,
+              "y": 1.38
+            },
+            {
+              "time": 0.8,
+              "x": 0.92,
+              "y": 0.86
+            },
+            {
+              "time": 1.2,
+              "x": 1.18,
+              "y": 1.32
+            },
+            {
+              "time": 1.6,
+              "x": 1.0,
+              "y": 1.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "core_orb": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "ffffffff",
+              "dark": "2498c0"
+            },
+            {
+              "time": 0.8,
+              "light": "fff4c8ff",
+              "dark": "d47a28"
+            },
+            {
+              "time": 1.6,
+              "light": "ffffffff",
+              "dark": "2498c0"
+            }
+          ]
+        }
+      }
+    },
+    "boost": {
+      "bones": {
+        "torso": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -18.0,
+              "y": 6.0
+            },
+            {
+              "time": 0.35,
+              "x": 26.0,
+              "y": 28.0
+            },
+            {
+              "time": 0.7,
+              "x": 16.0,
+              "y": 14.0
+            },
+            {
+              "time": 1.05,
+              "x": -10.0,
+              "y": 22.0
+            },
+            {
+              "time": 1.4,
+              "x": -18.0,
+              "y": 6.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -14.0
+            },
+            {
+              "time": 0.35,
+              "value": -24.0
+            },
+            {
+              "time": 0.7,
+              "value": -18.0
+            },
+            {
+              "time": 1.05,
+              "value": -8.0
+            },
+            {
+              "time": 1.4,
+              "value": -14.0
+            }
+          ]
+        },
+        "ik_hand_target": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": 18.0,
+              "y": 18.0
+            },
+            {
+              "time": 0.7,
+              "x": 30.0,
+              "y": 32.0
+            },
+            {
+              "time": 1.4,
+              "x": 18.0,
+              "y": 18.0
+            }
+          ]
+        },
+        "arm_l_upper": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -35.0
+            },
+            {
+              "time": 0.7,
+              "value": -50.0
+            },
+            {
+              "time": 1.4,
+              "value": -35.0
+            }
+          ]
+        },
+        "flame": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 1.25,
+              "y": 1.45
+            },
+            {
+              "time": 0.175,
+              "x": 1.45,
+              "y": 1.85
+            },
+            {
+              "time": 0.35,
+              "x": 1.28,
+              "y": 1.5
+            },
+            {
+              "time": 0.525,
+              "x": 1.48,
+              "y": 1.92
+            },
+            {
+              "time": 0.7,
+              "x": 1.3,
+              "y": 1.55
+            },
+            {
+              "time": 0.875,
+              "x": 1.46,
+              "y": 1.86
+            },
+            {
+              "time": 1.05,
+              "x": 1.26,
+              "y": 1.48
+            },
+            {
+              "time": 1.225,
+              "x": 1.42,
+              "y": 1.78
+            },
+            {
+              "time": 1.4,
+              "x": 1.25,
+              "y": 1.45
+            }
+          ]
+        }
+      },
+      "slots": {
+        "flame": {
+          "rgba": [
+            {
+              "time": 0.0,
+              "color": "78f0ffff"
+            },
+            {
+              "time": 0.35,
+              "color": "ffbe68ff"
+            },
+            {
+              "time": 0.7,
+              "color": "78f0ffff"
+            },
+            {
+              "time": 1.05,
+              "color": "ff88d8ff"
+            },
+            {
+              "time": 1.4,
+              "color": "78f0ffff"
+            }
+          ]
+        },
+        "core_orb": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "ffffffff",
+              "dark": "28b4e8"
+            },
+            {
+              "time": 0.7,
+              "light": "ffe490ff",
+              "dark": "e85828"
+            },
+            {
+              "time": 1.4,
+              "light": "ffffffff",
+              "dark": "28b4e8"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -14,7 +14,7 @@ use web_sys::{
 use super::assets::{Bundle, Scene};
 use super::gpu::{Background, FrameStats, backend_name};
 use super::{GraphicsState, WebState, connect_graphics, show_status};
-use crate::viewer::{Backend, DEMO_NAME, ExampleSource, Manifest, select_example};
+use crate::viewer::{Backend, BundledExample, ExampleSource, Manifest, select_example};
 
 type Viewer = Rc<RefCell<WebState>>;
 
@@ -140,7 +140,14 @@ pub(super) fn install(document: &Document, state: &Viewer) -> Result<Selects, Js
         animation: element_by_id(document, "anim")?,
         skin: element_by_id(document, "skin")?,
     };
-    selects.populate(&selects.example, [(DEMO_NAME, DEMO_NAME)], DEMO_NAME)?;
+    let initial_name = state.borrow().scene.name().to_owned();
+    selects.populate(
+        &selects.example,
+        BundledExample::ALL
+            .into_iter()
+            .map(|entry| (entry.name(), entry.label())),
+        &initial_name,
+    )?;
     selects.sync_scene(&state.borrow().scene)?;
     input::install_camera(&stage, state)?;
     input::install_files(document, state, &selects)?;
@@ -340,7 +347,7 @@ fn load_scene(
         }
         LoadSource::Example(source) => {
             let name = match source {
-                ExampleSource::Demo => DEMO_NAME.to_owned(),
+                ExampleSource::Bundled(example) => example.name().to_owned(),
                 ExampleSource::Export { name, .. } => name.clone(),
             };
             if let Err(error) = selects.sync_example(&viewer.scene) {
@@ -360,7 +367,7 @@ fn load_scene(
             return;
         }
         let result = match source {
-            LoadSource::Example(ExampleSource::Demo) => Bundle::demo(),
+            LoadSource::Example(ExampleSource::Bundled(example)) => Bundle::bundled(example),
             LoadSource::Example(ExampleSource::Export {
                 name,
                 skeleton,

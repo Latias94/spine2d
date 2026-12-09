@@ -14,6 +14,68 @@ pub(crate) const DEMO_SKELETON_JSON: &str = include_str!("../assets/demo.json");
 pub(crate) const DEMO_ATLAS: &str = include_str!("../assets/demo.atlas");
 pub(crate) const DEMO_NAME: &str = "demo";
 
+const MECH_BOT_JSON: &str = include_str!("../assets/samples/mech-bot.json");
+const MECH_BOT_ATLAS: &str = include_str!("../assets/samples/mech-bot.atlas");
+const CRYSTAL_LANTERN_JSON: &str = include_str!("../assets/samples/crystal-lantern.json");
+const CRYSTAL_LANTERN_ATLAS: &str = include_str!("../assets/samples/crystal-lantern.atlas");
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum BundledExample {
+    MechBot,
+    CrystalLantern,
+    Demo,
+}
+
+impl BundledExample {
+    pub(crate) const DEFAULT: Self = Self::MechBot;
+    pub(crate) const ALL: [Self; 3] = [Self::MechBot, Self::CrystalLantern, Self::Demo];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::MechBot => "mech-bot",
+            Self::CrystalLantern => "crystal-lantern",
+            Self::Demo => DEMO_NAME,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::MechBot => "Mech Bot",
+            Self::CrystalLantern => "Crystal Lantern",
+            Self::Demo => "Minimal Demo",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|entry| entry.name() == name)
+    }
+
+    pub(crate) fn skeleton_json(self) -> &'static str {
+        match self {
+            Self::MechBot => MECH_BOT_JSON,
+            Self::CrystalLantern => CRYSTAL_LANTERN_JSON,
+            Self::Demo => DEMO_SKELETON_JSON,
+        }
+    }
+
+    pub(crate) fn atlas_text(self) -> &'static str {
+        match self {
+            Self::MechBot => MECH_BOT_ATLAS,
+            Self::CrystalLantern => CRYSTAL_LANTERN_ATLAS,
+            Self::Demo => DEMO_ATLAS,
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn png_bytes(self) -> &'static [u8] {
+        match self {
+            Self::MechBot => include_bytes!("../assets/samples/mech-bot.png"),
+            Self::CrystalLantern => include_bytes!("../assets/samples/crystal-lantern.png"),
+            Self::Demo => include_bytes!("../assets/page.png"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Backend {
     WebGpu,
@@ -371,7 +433,7 @@ pub(crate) struct ManifestExample {
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ExampleSource {
-    Demo,
+    Bundled(BundledExample),
     Export {
         name: String,
         skeleton: String,
@@ -391,8 +453,11 @@ pub(crate) fn select_example(
     requested: Option<&str>,
 ) -> Result<ExampleSource, String> {
     match requested {
-        None | Some(DEMO_NAME) => Ok(ExampleSource::Demo),
+        None => Ok(ExampleSource::Bundled(BundledExample::DEFAULT)),
         Some(name) => {
+            if let Some(bundled) = BundledExample::from_name(name) {
+                return Ok(ExampleSource::Bundled(bundled));
+            }
             let manifest = manifest.ok_or_else(|| {
                 format!("Cannot load example {name:?}: the example manifest is unavailable.")
             })?;
@@ -421,9 +486,10 @@ impl Manifest {
         }
         let mut names = HashSet::new();
         for entry in &manifest.examples {
-            if entry.name == DEMO_NAME {
+            if BundledExample::from_name(&entry.name).is_some() {
                 return Err(format!(
-                    "Example name {DEMO_NAME:?} is reserved for the bundled demo"
+                    "Example name {:?} is reserved for a bundled showcase",
+                    entry.name
                 ));
             }
             if entry.name.trim().is_empty() || !names.insert(&entry.name) {
@@ -803,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn url_selects_the_bundled_demo_unless_an_export_is_requested() {
+    fn url_selects_the_bundled_examples_unless_an_export_is_requested() {
         let manifest = Manifest::parse(
             r#"{"version":1,"base":"exports","examples":[
             {"name":"hero","skeleton":"hero.json","atlas":"hero.atlas"}
@@ -811,9 +877,26 @@ mod tests {
         )
         .unwrap();
         let select = |search| select_example(Some(&manifest), query_param(search, "example"));
-        assert_eq!(select("").unwrap(), ExampleSource::Demo);
-        assert_eq!(select("?anim=spin").unwrap(), ExampleSource::Demo);
-        assert_eq!(select("?example=demo").unwrap(), ExampleSource::Demo);
+        assert_eq!(
+            select("").unwrap(),
+            ExampleSource::Bundled(BundledExample::MechBot)
+        );
+        assert_eq!(
+            select("?anim=hover").unwrap(),
+            ExampleSource::Bundled(BundledExample::MechBot)
+        );
+        assert_eq!(
+            select("?example=mech-bot").unwrap(),
+            ExampleSource::Bundled(BundledExample::MechBot)
+        );
+        assert_eq!(
+            select("?example=crystal-lantern").unwrap(),
+            ExampleSource::Bundled(BundledExample::CrystalLantern)
+        );
+        assert_eq!(
+            select("?example=demo").unwrap(),
+            ExampleSource::Bundled(BundledExample::Demo)
+        );
         assert_eq!(
             select("?anim=idle&example=hero").unwrap(),
             ExampleSource::Export {
@@ -832,7 +915,51 @@ mod tests {
                 .unwrap_err()
                 .contains("manifest is unavailable")
         );
-        assert_eq!(select_example(None, None).unwrap(), ExampleSource::Demo);
+        assert_eq!(
+            select_example(None, None).unwrap(),
+            ExampleSource::Bundled(BundledExample::MechBot)
+        );
+    }
+
+    #[test]
+    fn bundled_showcase_examples_validate_and_render() {
+        use spine2d::{DrawList, SkeletonRenderer};
+
+        let limits = LoadLimits::default();
+        for example in BundledExample::ALL {
+            assert!(!example.label().is_empty());
+            let atlas = Atlas::parse_with_limits(example.atlas_text(), &limits)
+                .unwrap_or_else(|e| panic!("parse atlas for {}: {e}", example.name()));
+            let data =
+                SkeletonData::from_json_str_with_limits(example.skeleton_json(), 1.0, limits)
+                    .unwrap_or_else(|e| panic!("parse skeleton for {}: {e}", example.name()));
+            data.validate()
+                .unwrap_or_else(|e| panic!("validate {}: {e}", example.name()));
+            assert!(
+                !data.animations().is_empty(),
+                "{} must define animations",
+                example.name()
+            );
+            let mut skeleton = Skeleton::new(data.clone());
+            let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
+            let mut renderer = SkeletonRenderer::new();
+            let mut draws = DrawList::new();
+            state
+                .set_animation(0, data.animations()[0].name(), true)
+                .unwrap();
+            for _ in 0..10 {
+                state.update(1.0 / 60.0);
+                assert!(state.apply(&mut skeleton));
+                skeleton.update(1.0 / 60.0);
+                skeleton.update_world_transform(Physics::Update);
+            }
+            renderer.render(&skeleton, Some(&atlas), &mut draws);
+            assert!(
+                !draws.draws.is_empty() && !draws.indices.is_empty(),
+                "{} produced empty draw list",
+                example.name()
+            );
+        }
     }
 
     #[test]
@@ -844,7 +971,14 @@ mod tests {
             )
             .is_err()
         );
-        assert!(Manifest::parse(r#"{"version":1,"examples":[{"name":"demo","skeleton":"a.json","atlas":"a.atlas"}]}"#).is_err());
+        for reserved in ["mech-bot", "crystal-lantern", "demo"] {
+            assert!(
+                Manifest::parse(&format!(
+                    r#"{{"version":1,"examples":[{{"name":"{reserved}","skeleton":"a.json","atlas":"a.atlas"}}]}}"#
+                ))
+                .is_err()
+            );
+        }
         assert!(
             Manifest::parse(
                 r#"{"version":1,"examples":[

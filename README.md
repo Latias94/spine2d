@@ -193,13 +193,15 @@ Control playback via `SpineAnimationCommand` / `SpineSkeletonCommand` messages o
 
 ### 4. Browser Viewer (`spine2d-web`)
 
+The browser viewer ships with clean-room, built-in Spine 4.3 showcase models (**Mech Bot** with 2-bone IK, Physics antenna/scarf, additive plasma thrusters, two-color tint & 3 skins; **Crystal Lantern** with Physics pendulum chain, clipping window & weighted mesh ribbons) plus drag-and-drop preview of any local `.skel`/`.json` + `.atlas` + `.png` export, cursor-anchored pan/zoom, physics & background switchers, and a live WebGPU/WebGL2 telemetry HUD.
+
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install trunk --locked
-# Optional: populate local upstream examples for the example selector
-python3 scripts/prepare_spine_runtimes_web_assets.py --scope tests
 cd spine2d-web && trunk serve --open
 ```
+
+Optionally run `python3 scripts/prepare_spine_runtimes_web_assets.py --scope tests` to also add local licensed `spine-runtimes` exports to the example selector.
 
 ## Runnable Examples
 

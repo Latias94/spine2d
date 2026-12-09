@@ -1,0 +1,57 @@
+mech-bot.png
+size: 512,512
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+cyan/body
+  bounds: 8,8,136,144
+amber/body
+  bounds: 152,8,136,144
+obsidian/body
+  bounds: 296,8,136,144
+flame
+  bounds: 440,8,64,96
+halo
+  bounds: 8,160,64,64
+visor
+  bounds: 80,160,108,56
+antenna_stem
+  bounds: 196,160,10,42
+shadow
+  bounds: 214,160,130,32
+cyan/foot
+  bounds: 352,160,42,30
+amber/foot
+  bounds: 402,160,42,30
+obsidian/foot
+  bounds: 452,160,42,30
+cyan/hand
+  bounds: 8,232,32,30
+amber/hand
+  bounds: 48,232,32,30
+obsidian/hand
+  bounds: 88,232,32,30
+cyan/orb
+  bounds: 128,232,28,28
+amber/orb
+  bounds: 164,232,28,28
+obsidian/orb
+  bounds: 200,232,28,28
+eye_open
+  bounds: 236,232,18,26
+nozzle
+  bounds: 262,232,54,24
+cyan/arm
+  bounds: 324,232,48,22
+amber/arm
+  bounds: 380,232,48,22
+obsidian/arm
+  bounds: 436,232,48,22
+cyan/scarf
+  bounds: 8,270,44,20
+amber/scarf
+  bounds: 60,270,44,20
+obsidian/scarf
+  bounds: 112,270,44,20
+eye_blink
+  bounds: 164,270,20,8

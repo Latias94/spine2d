@@ -12,8 +12,8 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element, HtmlCanvasElement, Window};
 
 use crate::viewer::{
-    Backend, CameraView, DEMO_NAME, ExampleSource, LoadGeneration, Manifest, connect_with_fallback,
-    query_param, select_example,
+    Backend, BundledExample, CameraView, ExampleSource, LoadGeneration, Manifest,
+    connect_with_fallback, query_param, select_example,
 };
 use assets::{Bundle, Scene, fetch_manifest};
 use gpu::{Background, Fault, Graphics, RenderError, backend_name};
@@ -52,13 +52,19 @@ async fn run(
     let requested_example = query_value(&search, "example");
     let requested_anim = query_value(&search, "anim");
     let requested_skin = query_value(&search, "skin");
-    let (demo_anim, demo_skin) = if matches!(requested_example.as_deref(), None | Some(DEMO_NAME)) {
+    let initial_bundled = requested_example
+        .as_deref()
+        .and_then(BundledExample::from_name)
+        .unwrap_or(BundledExample::DEFAULT);
+    let requested_is_initial =
+        requested_example.is_none() || requested_example.as_deref() == Some(initial_bundled.name());
+    let (init_anim, init_skin) = if requested_is_initial {
         (requested_anim.as_deref(), requested_skin.as_deref())
     } else {
         (None, None)
     };
-    let scene = Bundle::demo()
-        .and_then(|bundle| Scene::new(bundle, demo_anim, demo_skin))
+    let scene = Bundle::bundled(initial_bundled)
+        .and_then(|bundle| Scene::new(bundle, init_anim, init_skin))
         .map_err(|e| JsValue::from_str(&e))?;
     let mut load_generation = LoadGeneration::default();
     let startup_ticket = load_generation.begin();
@@ -107,7 +113,7 @@ async fn run(
         }
         select_example(viewer.manifest.as_ref(), requested_example.as_deref())
     };
-    if !matches!(selection, Ok(ExampleSource::Demo)) {
+    if selection != Ok(ExampleSource::Bundled(initial_bundled)) {
         ui::load_example(&state, selects, selection, requested_anim, requested_skin);
     }
     Ok(())

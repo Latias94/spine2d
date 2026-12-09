@@ -1,0 +1,892 @@
+{
+  "skeleton": {
+    "hash": "crystallantern43v06",
+    "spine": "4.3.00",
+    "x": -140,
+    "y": -220,
+    "width": 280,
+    "height": 450
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "anchor",
+      "parent": "root",
+      "y": 210
+    },
+    {
+      "name": "chain_1",
+      "parent": "anchor",
+      "y": -10,
+      "rotation": -90,
+      "length": 40
+    },
+    {
+      "name": "chain_2",
+      "parent": "chain_1",
+      "x": 38,
+      "length": 40
+    },
+    {
+      "name": "lantern",
+      "parent": "chain_2",
+      "x": 38,
+      "length": 148
+    },
+    {
+      "name": "lantern_upright",
+      "parent": "lantern",
+      "x": 76,
+      "rotation": 90
+    },
+    {
+      "name": "inner_swirl",
+      "parent": "lantern_upright"
+    },
+    {
+      "name": "tail_1",
+      "parent": "lantern",
+      "x": 156,
+      "length": 42
+    },
+    {
+      "name": "tail_2",
+      "parent": "tail_1",
+      "x": 42,
+      "length": 42
+    },
+    {
+      "name": "tail_3",
+      "parent": "tail_2",
+      "x": 42,
+      "length": 42
+    }
+  ],
+  "slots": [
+    {
+      "name": "mount",
+      "bone": "anchor",
+      "attachment": "mount"
+    },
+    {
+      "name": "chain_1",
+      "bone": "chain_1",
+      "attachment": "chain"
+    },
+    {
+      "name": "chain_2",
+      "bone": "chain_2",
+      "attachment": "chain"
+    },
+    {
+      "name": "ribbon",
+      "bone": "lantern",
+      "attachment": "ribbon"
+    },
+    {
+      "name": "glass_back",
+      "bone": "lantern_upright",
+      "attachment": "glass_back"
+    },
+    {
+      "name": "clip_window",
+      "bone": "lantern_upright",
+      "attachment": "window"
+    },
+    {
+      "name": "inner_core",
+      "bone": "lantern_upright",
+      "color": "ffffffff",
+      "dark": "183858",
+      "attachment": "core",
+      "blend": "additive"
+    },
+    {
+      "name": "inner_swirl",
+      "bone": "inner_swirl",
+      "color": "ffffffdd",
+      "attachment": "swirl",
+      "blend": "additive"
+    },
+    {
+      "name": "glass_ribs",
+      "bone": "lantern_upright",
+      "attachment": "glass_ribs"
+    },
+    {
+      "name": "cap_top",
+      "bone": "lantern_upright",
+      "attachment": "cap_top"
+    },
+    {
+      "name": "cap_bot",
+      "bone": "lantern_upright",
+      "attachment": "cap_bot"
+    }
+  ],
+  "constraints": [
+    {
+      "type": "physics",
+      "name": "chain_1_phys",
+      "order": 0,
+      "bone": "chain_1",
+      "rotate": 1.0,
+      "inertia": 1.1,
+      "strength": 55.0,
+      "damping": 0.88,
+      "mass": 1.1,
+      "wind": 0.4,
+      "gravity": 1.6,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "chain_2_phys",
+      "order": 1,
+      "bone": "chain_2",
+      "rotate": 1.0,
+      "inertia": 1.2,
+      "strength": 50.0,
+      "damping": 0.86,
+      "mass": 1.1,
+      "wind": 0.6,
+      "gravity": 1.6,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "lantern_phys",
+      "order": 2,
+      "bone": "lantern",
+      "rotate": 1.0,
+      "inertia": 1.3,
+      "strength": 48.0,
+      "damping": 0.85,
+      "mass": 1.25,
+      "wind": 0.5,
+      "gravity": 1.8,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_1_phys",
+      "order": 3,
+      "bone": "tail_1",
+      "rotate": 1.0,
+      "inertia": 1.3,
+      "strength": 62.0,
+      "damping": 0.82,
+      "mass": 0.85,
+      "wind": 1.3,
+      "gravity": 1.2,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_2_phys",
+      "order": 4,
+      "bone": "tail_2",
+      "rotate": 1.0,
+      "inertia": 1.45,
+      "strength": 54.0,
+      "damping": 0.8,
+      "mass": 0.8,
+      "wind": 1.8,
+      "gravity": 1.1,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_3_phys",
+      "order": 5,
+      "bone": "tail_3",
+      "rotate": 1.0,
+      "inertia": 1.6,
+      "strength": 48.0,
+      "damping": 0.78,
+      "mass": 0.75,
+      "wind": 2.2,
+      "gravity": 1.0,
+      "mix": 1.0
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "mount": {
+          "mount": {
+            "width": 92,
+            "height": 22
+          }
+        },
+        "chain_1": {
+          "chain": {
+            "x": 20,
+            "rotation": 90,
+            "width": 18,
+            "height": 44
+          }
+        },
+        "chain_2": {
+          "chain": {
+            "x": 20,
+            "rotation": 90,
+            "width": 18,
+            "height": 44
+          }
+        },
+        "glass_back": {
+          "glass_back": {
+            "width": 132,
+            "height": 152
+          }
+        },
+        "glass_ribs": {
+          "glass_ribs": {
+            "width": 132,
+            "height": 152
+          }
+        },
+        "cap_top": {
+          "cap_top": {
+            "y": 72,
+            "width": 116,
+            "height": 28
+          }
+        },
+        "cap_bot": {
+          "cap_bot": {
+            "y": -72,
+            "width": 98,
+            "height": 26
+          }
+        },
+        "clip_window": {
+          "window": {
+            "type": "clipping",
+            "end": "inner_swirl",
+            "vertexCount": 6,
+            "vertices": [
+              -30.0,
+              68.0,
+              30.0,
+              68.0,
+              56.0,
+              0.0,
+              30.0,
+              -68.0,
+              -30.0,
+              -68.0,
+              -56.0,
+              0.0
+            ]
+          }
+        },
+        "inner_core": {
+          "core": {
+            "name": "aurora/core",
+            "width": 164,
+            "height": 164
+          }
+        },
+        "inner_swirl": {
+          "swirl": {
+            "name": "aurora/swirl",
+            "width": 144,
+            "height": 104
+          }
+        },
+        "ribbon": {
+          "ribbon": {
+            "type": "mesh",
+            "name": "aurora/ribbon",
+            "uvs": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.333,
+              1.0,
+              0.333,
+              0.0,
+              0.667,
+              1.0,
+              0.667,
+              0.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "triangles": [
+              0,
+              2,
+              1,
+              1,
+              2,
+              3,
+              2,
+              4,
+              3,
+              3,
+              4,
+              5,
+              4,
+              6,
+              5,
+              5,
+              6,
+              7
+            ],
+            "vertices": [
+              1,
+              7,
+              0.0,
+              -14.0,
+              1.0,
+              1,
+              7,
+              0.0,
+              14.0,
+              1.0,
+              2,
+              7,
+              42.0,
+              -13.0,
+              0.5,
+              8,
+              0.0,
+              -13.0,
+              0.5,
+              2,
+              7,
+              42.0,
+              13.0,
+              0.5,
+              8,
+              0.0,
+              13.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              -11.0,
+              0.5,
+              9,
+              0.0,
+              -11.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              11.0,
+              0.5,
+              9,
+              0.0,
+              11.0,
+              0.5,
+              1,
+              9,
+              42.0,
+              -7.0,
+              1.0,
+              1,
+              9,
+              42.0,
+              7.0,
+              1.0
+            ],
+            "hull": 8,
+            "width": 32,
+            "height": 128
+          }
+        }
+      }
+    },
+    {
+      "name": "aurora",
+      "attachments": {
+        "inner_core": {
+          "core": {
+            "name": "aurora/core",
+            "width": 164,
+            "height": 164
+          }
+        },
+        "inner_swirl": {
+          "swirl": {
+            "name": "aurora/swirl",
+            "width": 144,
+            "height": 104
+          }
+        },
+        "ribbon": {
+          "ribbon": {
+            "type": "mesh",
+            "name": "aurora/ribbon",
+            "uvs": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.333,
+              1.0,
+              0.333,
+              0.0,
+              0.667,
+              1.0,
+              0.667,
+              0.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "triangles": [
+              0,
+              2,
+              1,
+              1,
+              2,
+              3,
+              2,
+              4,
+              3,
+              3,
+              4,
+              5,
+              4,
+              6,
+              5,
+              5,
+              6,
+              7
+            ],
+            "vertices": [
+              1,
+              7,
+              0.0,
+              -14.0,
+              1.0,
+              1,
+              7,
+              0.0,
+              14.0,
+              1.0,
+              2,
+              7,
+              42.0,
+              -13.0,
+              0.5,
+              8,
+              0.0,
+              -13.0,
+              0.5,
+              2,
+              7,
+              42.0,
+              13.0,
+              0.5,
+              8,
+              0.0,
+              13.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              -11.0,
+              0.5,
+              9,
+              0.0,
+              -11.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              11.0,
+              0.5,
+              9,
+              0.0,
+              11.0,
+              0.5,
+              1,
+              9,
+              42.0,
+              -7.0,
+              1.0,
+              1,
+              9,
+              42.0,
+              7.0,
+              1.0
+            ],
+            "hull": 8,
+            "width": 32,
+            "height": 128
+          }
+        }
+      }
+    },
+    {
+      "name": "ember",
+      "attachments": {
+        "inner_core": {
+          "core": {
+            "name": "ember/core",
+            "width": 164,
+            "height": 164
+          }
+        },
+        "inner_swirl": {
+          "swirl": {
+            "name": "ember/swirl",
+            "width": 144,
+            "height": 104
+          }
+        },
+        "ribbon": {
+          "ribbon": {
+            "type": "mesh",
+            "name": "ember/ribbon",
+            "uvs": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.333,
+              1.0,
+              0.333,
+              0.0,
+              0.667,
+              1.0,
+              0.667,
+              0.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "triangles": [
+              0,
+              2,
+              1,
+              1,
+              2,
+              3,
+              2,
+              4,
+              3,
+              3,
+              4,
+              5,
+              4,
+              6,
+              5,
+              5,
+              6,
+              7
+            ],
+            "vertices": [
+              1,
+              7,
+              0.0,
+              -14.0,
+              1.0,
+              1,
+              7,
+              0.0,
+              14.0,
+              1.0,
+              2,
+              7,
+              42.0,
+              -13.0,
+              0.5,
+              8,
+              0.0,
+              -13.0,
+              0.5,
+              2,
+              7,
+              42.0,
+              13.0,
+              0.5,
+              8,
+              0.0,
+              13.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              -11.0,
+              0.5,
+              9,
+              0.0,
+              -11.0,
+              0.5,
+              2,
+              8,
+              42.0,
+              11.0,
+              0.5,
+              9,
+              0.0,
+              11.0,
+              0.5,
+              1,
+              9,
+              42.0,
+              -7.0,
+              1.0,
+              1,
+              9,
+              42.0,
+              7.0,
+              1.0
+            ],
+            "hull": 8,
+            "width": 32,
+            "height": 128
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "breeze": {
+      "bones": {
+        "anchor": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -22.0,
+              "y": 0.0
+            },
+            {
+              "time": 1.2,
+              "x": 22.0,
+              "y": 6.0
+            },
+            {
+              "time": 2.4,
+              "x": -22.0,
+              "y": 0.0
+            }
+          ]
+        },
+        "inner_swirl": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -26.0,
+              "y": -20.0
+            },
+            {
+              "time": 0.8,
+              "x": 28.0,
+              "y": 24.0
+            },
+            {
+              "time": 1.6,
+              "x": -20.0,
+              "y": 28.0
+            },
+            {
+              "time": 2.4,
+              "x": -26.0,
+              "y": -20.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 2.4,
+              "value": 360.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "inner_core": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "e0ffffff",
+              "dark": "123458"
+            },
+            {
+              "time": 1.2,
+              "light": "ffffffff",
+              "dark": "46b8e0"
+            },
+            {
+              "time": 2.4,
+              "light": "e0ffffff",
+              "dark": "123458"
+            }
+          ]
+        }
+      }
+    },
+    "gust": {
+      "bones": {
+        "anchor": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -48.0,
+              "y": 0.0
+            },
+            {
+              "time": 0.75,
+              "x": 48.0,
+              "y": 14.0
+            },
+            {
+              "time": 1.5,
+              "x": -48.0,
+              "y": 0.0
+            }
+          ]
+        },
+        "inner_swirl": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -34.0,
+              "y": -28.0
+            },
+            {
+              "time": 0.75,
+              "x": 36.0,
+              "y": 32.0
+            },
+            {
+              "time": 1.5,
+              "x": -34.0,
+              "y": -28.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 1.5,
+              "value": 360.0
+            }
+          ]
+        }
+      },
+      "physics": {
+        "tail_1_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": -3.5
+            },
+            {
+              "time": 0.75,
+              "value": 5.5
+            },
+            {
+              "time": 1.5,
+              "value": -3.5
+            }
+          ]
+        },
+        "tail_2_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": -4.5
+            },
+            {
+              "time": 0.75,
+              "value": 6.5
+            },
+            {
+              "time": 1.5,
+              "value": -4.5
+            }
+          ]
+        },
+        "tail_3_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": -5.5
+            },
+            {
+              "time": 0.75,
+              "value": 8.0
+            },
+            {
+              "time": 1.5,
+              "value": -5.5
+            }
+          ]
+        }
+      }
+    },
+    "calm": {
+      "bones": {
+        "anchor": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": 0.0,
+              "y": -4.0
+            },
+            {
+              "time": 1.5,
+              "x": 0.0,
+              "y": 6.0
+            },
+            {
+              "time": 3.0,
+              "x": 0.0,
+              "y": -4.0
+            }
+          ]
+        },
+        "inner_swirl": {
+          "translate": [
+            {
+              "time": 0.0,
+              "x": -14.0,
+              "y": -10.0
+            },
+            {
+              "time": 1.5,
+              "x": 14.0,
+              "y": 12.0
+            },
+            {
+              "time": 3.0,
+              "x": -14.0,
+              "y": -10.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 3.0,
+              "value": 360.0
+            }
+          ]
+        }
+      }
+    }
+  }
+}

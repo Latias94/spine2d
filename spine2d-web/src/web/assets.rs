@@ -12,9 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{File, ReadableStreamDefaultReader, Window};
 
 use super::gpu::Graphics;
-use crate::viewer::{
-    DEMO_ATLAS, DEMO_NAME, DEMO_SKELETON_JSON, LocalSelection, Manifest, SkeletonFormat,
-};
+use crate::viewer::{BundledExample, LocalSelection, Manifest, SkeletonFormat};
 
 const MANIFEST_URL: &str = "assets/spine-runtimes/web_manifest.json";
 
@@ -27,20 +25,18 @@ pub(super) struct Bundle {
 }
 
 impl Bundle {
-    pub(super) fn demo() -> Result<Self, String> {
+    pub(super) fn bundled(example: BundledExample) -> Result<Self, String> {
         let limits = LoadLimits::default();
-        let mut atlas = Atlas::parse_with_limits(DEMO_ATLAS, &limits).map_err(|e| e.to_string())?;
-        let data = SkeletonData::from_json_str_with_limits(DEMO_SKELETON_JSON, 1.0, limits)
+        let mut atlas =
+            Atlas::parse_with_limits(example.atlas_text(), &limits).map_err(|e| e.to_string())?;
+        let data = SkeletonData::from_json_str_with_limits(example.skeleton_json(), 1.0, limits)
             .map_err(|e| e.to_string())?;
-        let image = decode_png(
-            include_bytes!("../../assets/page.png"),
-            limits.max_decoded_bytes,
-        )?;
+        let image = decode_png(example.png_bytes(), limits.max_decoded_bytes)?;
         atlas
             .set_page_size(0, image.width(), image.height())
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            name: DEMO_NAME.into(),
+            name: example.name().into(),
             is_local: false,
             atlas,
             data,
@@ -319,6 +315,8 @@ fn default_animation<'a>(data: &'a SkeletonData, requested: Option<&str>) -> Opt
         .and_then(|name| data.find_animation(name))
         .or_else(|| {
             [
+                "hover",
+                "breeze",
                 "dance",
                 "flying",
                 "animation",
@@ -344,6 +342,8 @@ fn default_skin<'a>(bundle: &'a Bundle, requested: Option<&str>) -> Option<&'a s
         }
     }
     let recommended = match bundle.name.as_str() {
+        "mech-bot" => "cyan",
+        "crystal-lantern" => "aurora",
         "goblins" => "goblin",
         "mix-and-match" => "full-skins/girl-blue-cape",
         "chibi-stickers" => "spineboy",
