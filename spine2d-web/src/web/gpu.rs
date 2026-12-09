@@ -14,6 +14,48 @@ pub(super) fn backend_name(backend: Backend) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum Background {
+    #[default]
+    Dark,
+    Light,
+    Checker,
+}
+
+impl Background {
+    fn clear_color(self, config: &wgpu::SurfaceConfiguration) -> wgpu::Color {
+        let [r, g, b] = match self {
+            Self::Dark => [0x11, 0x13, 0x18],
+            Self::Light => [0xe8, 0xed, 0xf2],
+            Self::Checker if transparent(config.alpha_mode) => return wgpu::Color::TRANSPARENT,
+            Self::Checker => [0x64, 0x68, 0x70],
+        };
+        let channel = |byte: u8| {
+            let value = f64::from(byte) / 255.0;
+            if config.format.has_srgb_suffix() {
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            } else {
+                value
+            }
+        };
+        wgpu::Color {
+            r: channel(r),
+            g: channel(g),
+            b: channel(b),
+            a: 1.0,
+        }
+    }
+}
+
+fn transparent(mode: wgpu::CompositeAlphaMode) -> bool {
+    use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
+    matches!(mode, PreMultiplied | PostMultiplied)
+}
+
 #[derive(Debug)]
 struct BrowserDisplayHandle;
 
@@ -41,6 +83,11 @@ pub(super) enum RenderError {
     Geometry(PrepareError),
 }
 
+pub(super) struct FrameStats {
+    pub(super) draw_calls: usize,
+    pub(super) vertices: usize,
+}
+
 impl From<Fault> for RenderError {
     fn from(fault: Fault) -> Self {
         Self::Graphics(fault)
@@ -56,6 +103,7 @@ pub(super) struct Graphics {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     backing_size: Option<(u32, u32)>,
+    camera_matrix: Option<[[f32; 4]; 4]>,
     context: Option<WebGl2RenderingContext>,
     fault: Arc<Mutex<Option<Fault>>>,
 }
@@ -102,9 +150,17 @@ impl Graphics {
             })
             .await
             .map_err(|e| format!("Request device: {e}"))?;
-        let config = surface
+        let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or("The device has no supported canvas configuration")?;
+        use wgpu::CompositeAlphaMode::{PostMultiplied, PreMultiplied};
+        let alpha_modes = surface.get_capabilities(&adapter).alpha_modes;
+        if let Some(mode) = [PreMultiplied, PostMultiplied]
+            .into_iter()
+            .find(|mode| alpha_modes.contains(mode))
+        {
+            config.alpha_mode = mode;
+        }
         let context = if backend == Backend::WebGl2 {
             Some(
                 canvas
@@ -142,6 +198,7 @@ impl Graphics {
             surface,
             config,
             backing_size: None,
+            camera_matrix: None,
             context,
             fault,
         };
@@ -170,7 +227,7 @@ impl Graphics {
         self.fault.lock().ok()?.take()
     }
 
-    fn resize(&mut self, size: Option<(u32, u32)>) -> bool {
+    fn resize(&mut self, size: Option<(u32, u32)>) {
         let changed = self.backing_size != size;
         self.backing_size = size;
         let (width, height) = size.unwrap_or((0, 0));
@@ -183,29 +240,36 @@ impl Graphics {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
-        changed
     }
 
-    pub(super) fn resize_to_canvas(&mut self) -> Option<(u32, u32, bool)> {
+    pub(super) fn resize_to_canvas(&mut self) -> Option<(u32, u32)> {
         let size = physical_size(&self.canvas, &self.device);
-        let changed = self.resize(size);
-        size.map(|(width, height)| (width, height, changed))
+        self.resize(size);
+        size
+    }
+
+    pub(super) fn update_camera(&mut self, matrix: [[f32; 4]; 4]) {
+        if self.camera_matrix != Some(matrix) {
+            self.renderer.update_globals_matrix(&self.queue, matrix);
+            self.camera_matrix = Some(matrix);
+        }
     }
 
     pub(super) fn render(
         &mut self,
         draw_list: &DrawList,
         textures: &AtlasTextureMap,
-    ) -> Result<bool, RenderError> {
+        background: Background,
+    ) -> Result<Option<FrameStats>, RenderError> {
         let (frame, reconfigure) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(false);
+                return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.device, &self.config);
-                return Ok(false);
+                return Ok(None);
             }
             wgpu::CurrentSurfaceTexture::Lost => {
                 return Err(Fault::Lost("Canvas surface lost".into()).into());
@@ -221,7 +285,7 @@ impl Graphics {
             .map_err(RenderError::Geometry)?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        {
+        let draw_calls = {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Spine web viewer"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -229,14 +293,14 @@ impl Graphics {
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        load: wgpu::LoadOp::Clear(background.clear_color(&self.config)),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
-            self.renderer.render(&mut pass, &prepared, textures);
-        }
+            self.renderer.render(&mut pass, &prepared, textures)
+        };
         let submission = self.queue.submit([encoder.finish()]);
         if self.backend == Backend::WebGl2 && submission.is_none() {
             return Err(self
@@ -248,7 +312,10 @@ impl Graphics {
         if reconfigure {
             self.surface.configure(&self.device, &self.config);
         }
-        Ok(true)
+        Ok(Some(FrameStats {
+            draw_calls,
+            vertices: draw_list.vertices.len(),
+        }))
     }
 }
 
