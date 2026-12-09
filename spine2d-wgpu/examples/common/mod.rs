@@ -1,3 +1,5 @@
+//! Shared Spine playback, atlas uploads, and winit rendering for the examples.
+
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,6 +15,8 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
+
+const CONTROLS: &str = "Controls | Space pause/resume | R restart | Left/Right animation | S skin | Up/Down speed | P physics | F refit | Esc quit";
 
 pub struct Playback<'a> {
     pub animation: Option<&'a str>,
@@ -107,6 +111,7 @@ impl Scene {
     }
 
     fn step(&mut self, dt: f32, physics: Physics) {
+        // Apply the animation before updating world transforms and physics.
         self.state.update(dt);
         self.state.apply(&mut self.skeleton);
         self.skeleton.update(dt);
@@ -119,6 +124,13 @@ impl Scene {
 
     pub fn animation(&self) -> &str {
         self.animation.as_deref().unwrap_or("(setup pose)")
+    }
+
+    fn skin_name(&self) -> Option<&str> {
+        self.skeleton
+            .skin()
+            .or_else(|| self.skeleton.data().default_skin())
+            .map(|skin| skin.name())
     }
 
     fn cycle_animation(&mut self, forward: bool) -> Result<(), String> {
@@ -139,11 +151,8 @@ impl Scene {
     fn cycle_skin(&mut self) -> Result<(), String> {
         let skins = self.skeleton.data().skins();
         if !skins.is_empty() {
-            let index = skins.iter().position(|skin| {
-                self.skeleton
-                    .skin()
-                    .is_some_and(|active| active.name() == skin.name())
-            });
+            let current = self.skin_name();
+            let index = skins.iter().position(|skin| Some(skin.name()) == current);
             let next = index.map_or(0, |index| (index + 1) % skins.len());
             let name = Arc::<str>::from(skins[next].name());
             self.skeleton.set_skin(&name).map_err(|e| e.to_string())?;
@@ -246,6 +255,7 @@ pub fn draw_frame(
 
 pub fn run_window(scene: Scene, width: u32, height: u32) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    eprintln!("{CONTROLS}");
     let mut app = App {
         scene,
         size: PhysicalSize::new(width, height),
@@ -253,6 +263,7 @@ pub fn run_window(scene: Scene, width: u32, height: u32) -> Result<(), String> {
         fit: None,
         last_frame: None,
         paused: false,
+        speed: 1.0,
         error: None,
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
@@ -266,29 +277,41 @@ struct App {
     fit: Option<(f32, f32, f32, f32)>,
     last_frame: Option<Instant>,
     paused: bool,
+    speed: f32,
     error: Option<String>,
 }
 
 impl App {
-    fn key(&mut self, key: Key) -> Result<(), String> {
+    fn key(&mut self, event_loop: &ActiveEventLoop, key: Key) -> Result<(), String> {
         match key.as_ref() {
-            Key::Named(NamedKey::Space) => self.paused = !self.paused,
-            Key::Named(NamedKey::ArrowLeft) => self.scene.cycle_animation(false)?,
-            Key::Named(NamedKey::ArrowRight) => self.scene.cycle_animation(true)?,
-            Key::Character("s" | "S") => self.scene.cycle_skin()?,
-            Key::Character("r" | "R") => self.scene.restart()?,
-            Key::Character("p" | "P") => {
-                self.scene.physics = match self.scene.physics {
-                    Physics::None => Physics::Reset,
-                    Physics::Reset => Physics::Update,
-                    Physics::Update => Physics::Pose,
-                    Physics::Pose => Physics::None,
-                };
-                self.scene.advance(0.0);
+            Key::Named(NamedKey::Escape) => {
+                event_loop.exit();
+                return Ok(());
             }
-            _ => return Ok(()),
+            Key::Named(NamedKey::Space) => self.paused = !self.paused,
+            Key::Named(NamedKey::ArrowUp) => self.speed = (self.speed + 0.25).min(4.0),
+            Key::Named(NamedKey::ArrowDown) => self.speed = (self.speed - 0.25).max(0.25),
+            key => {
+                match key {
+                    Key::Named(NamedKey::ArrowLeft) => self.scene.cycle_animation(false)?,
+                    Key::Named(NamedKey::ArrowRight) => self.scene.cycle_animation(true)?,
+                    Key::Character("s" | "S") => self.scene.cycle_skin()?,
+                    Key::Character("r" | "R") => self.scene.restart()?,
+                    Key::Character("p" | "P") => {
+                        self.scene.physics = match self.scene.physics {
+                            Physics::None => Physics::Reset,
+                            Physics::Reset => Physics::Update,
+                            Physics::Update => Physics::Pose,
+                            Physics::Pose => Physics::None,
+                        };
+                        self.scene.advance(0.0);
+                    }
+                    Key::Character("f" | "F") => {}
+                    _ => return Ok(()),
+                }
+                self.fit = None;
+            }
         }
-        self.fit = None;
         self.last_frame = None;
         self.update_title();
         Ok(())
@@ -296,16 +319,17 @@ impl App {
 
     fn update_title(&self) {
         if let Some(graphics) = &self.graphics {
-            let skin = self
-                .scene
-                .skeleton
-                .skin()
-                .map_or("default", |skin| skin.name());
+            let skin = self.scene.skin_name().unwrap_or("(none)");
+            let animation = self.scene.animation();
+            let animation = match &self.scene.animation2 {
+                Some(layer) => format!("{animation} + {layer}"),
+                None => animation.to_owned(),
+            };
+            let playback = if self.paused { "paused" } else { "playing" };
             graphics.window.set_title(&format!(
-                "Spine 4.3 | {} | {skin} | physics {}{} | Space pause · ←/→ animation · S skin · R reset · P physics",
-                self.scene.animation(),
+                "Spine 4.3 | {animation} | skin {skin} | {:.2}× {playback} | physics {}",
+                self.speed,
                 physics_name(self.scene.physics),
-                if self.paused { " | paused" } else { "" },
             ));
         }
     }
@@ -360,7 +384,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed() && !event.repeat =>
             {
-                self.key(event.logical_key)
+                self.key(event_loop, event.logical_key)
             }
             WindowEvent::RedrawRequested
                 if !graphics.window_occluded
@@ -373,7 +397,7 @@ impl ApplicationHandler for App {
                     .replace(now)
                     .map_or(0.0, |previous| (now - previous).as_secs_f32().min(0.1));
                 if !self.paused {
-                    self.scene.advance(dt);
+                    self.scene.advance(dt * self.speed);
                 }
                 self.scene.build_draw_list();
                 if self.fit.is_none() {
@@ -504,13 +528,13 @@ impl WindowGpu {
                 return Err("Window surface validation failed".into());
             }
         };
+        self.renderer.begin_frame();
         if let Some(bounds) = fit {
             self.renderer.update_globals_matrix(
                 &self.queue,
                 fit_matrix(bounds, self.config.width, self.config.height),
             );
         }
-        self.renderer.begin_frame();
         let prepared = self
             .renderer
             .prepare(&self.device, &self.queue, &scene.draw_list)

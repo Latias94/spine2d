@@ -5,11 +5,17 @@ use wgpu::util::DeviceExt;
 
 use crate::SpineRenderer;
 
+/// Supplies atlas page bindings when [`SpineRenderer::render`] records a draw.
 pub trait SpineTextureProvider {
+    /// Returns the binding for this draw, or `None` to skip the draw.
+    ///
+    /// The binding must match [`SpineRenderer::texture_bind_group_layout`].
     fn bind_group_for(&self, draw: &Draw) -> Option<&wgpu::BindGroup>;
 }
 
-/// Texture bindings indexed by atlas identity and page. Unindexed draws can use named bindings.
+/// Texture bindings keyed by atlas ID and page index.
+///
+/// Draws without a complete atlas and page key use their texture path.
 #[derive(Default)]
 pub struct AtlasTextureMap {
     pages: HashMap<(AtlasId, usize), wgpu::BindGroup>,
@@ -17,6 +23,7 @@ pub struct AtlasTextureMap {
 }
 
 impl AtlasTextureMap {
+    /// Registers a binding for a zero-based atlas page index and returns any previous binding.
     pub fn insert(
         &mut self,
         atlas: AtlasId,
@@ -26,6 +33,8 @@ impl AtlasTextureMap {
         self.pages.insert((atlas, page), binding)
     }
 
+    /// Registers a path binding for draws without an atlas and page key.
+    /// Returns any previous binding for the path.
     pub fn insert_path(
         &mut self,
         path: impl Into<String>,
@@ -106,6 +115,7 @@ impl SpineRenderer {
     }
 }
 
+/// Binds a filterable 2D texture view and sampler using the renderer's texture layout.
 pub fn create_texture_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -128,6 +138,7 @@ pub fn create_texture_bind_group(
     })
 }
 
+/// Creates a sampler from the atlas page's filtering, mipmap, and wrapping settings.
 pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) -> wgpu::Sampler {
     use wgpu::{FilterMode as Filter, MipmapFilterMode as Mipmap};
 

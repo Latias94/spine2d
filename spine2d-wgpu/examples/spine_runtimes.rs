@@ -1,4 +1,7 @@
 //! Runs a Spine export in a window or renders a deterministic offscreen screenshot.
+//!
+//! With no asset flags, the viewer searches for `spineboy/export` and falls back to the
+//! bundled web demo. Pass `--help` for playback and screenshot options.
 
 mod common;
 #[path = "common/readback.rs"]
@@ -18,8 +21,10 @@ const HELP: &str = "Usage: spine_runtimes [--skeleton <file.json|file.skel> --at
     [--physics <none|reset|update|pose>] [--width <pixels>] [--height <pixels>]
     [--screenshot <out.png>]
 
-Defaults: spineboy from SPINE2D_UPSTREAM_EXAMPLES_DIR, time 0, physics update,
-          width and height 1024. Without --screenshot, opens a viewer window.";
+Asset search order: SPINE2D_UPSTREAM_EXAMPLES_DIR, repo-ref/spine-runtimes/examples,
+                    assets/spine-runtimes/examples, then the bundled demo.
+Defaults: time 0, physics update, width and height 1024.
+Without --screenshot, opens a viewer window.";
 
 struct Options {
     skeleton: Option<PathBuf>,
@@ -106,33 +111,46 @@ impl Options {
         Ok(Some(options))
     }
 
-    fn asset_paths(&self) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    fn asset_paths(&self) -> Result<(PathBuf, PathBuf), String> {
         match (&self.skeleton, &self.atlas) {
-            (Some(skeleton), Some(atlas)) => Ok(Some((skeleton.clone(), atlas.clone()))),
-            (None, None) => {
-                if let Some(root) = std::env::var_os("SPINE2D_UPSTREAM_EXAMPLES_DIR")
-                    .filter(|root| !root.is_empty())
-                {
-                    let dir = PathBuf::from(root).join("spineboy/export");
-                    return Ok(Some((
-                        dir.join("spineboy-pro.json"),
-                        dir.join("spineboy.atlas"),
-                    )));
-                }
-                let message = "Set SPINE2D_UPSTREAM_EXAMPLES_DIR or supply --skeleton and --atlas.";
-                if self.screenshot.is_some()
-                    || self.animation.is_some()
-                    || self.animation2.is_some()
-                    || self.skin.is_some()
-                {
-                    return Err(message.into());
-                }
-                eprintln!("Skipping upstream viewer. {message}");
-                Ok(None)
-            }
+            (Some(skeleton), Some(atlas)) => Ok((skeleton.clone(), atlas.clone())),
+            (None, None) => Ok(default_asset_paths()),
             _ => Err("Pass --skeleton and --atlas together".into()),
         }
     }
+}
+
+fn default_asset_paths() -> (PathBuf, PathBuf) {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest.join("..");
+    let roots = std::env::var_os("SPINE2D_UPSTREAM_EXAMPLES_DIR")
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([
+            workspace.join("repo-ref/spine-runtimes/examples"),
+            manifest.join("repo-ref/spine-runtimes/examples"),
+            workspace.join("assets/spine-runtimes/examples"),
+        ]);
+    let limits = LoadLimits::default();
+    for root in roots {
+        let export = root.join("spineboy/export");
+        let skeleton = export.join("spineboy-pro.json");
+        let atlas = export.join("spineboy.atlas");
+        if skeleton.is_file()
+            && read_atlas(&atlas, &limits).is_ok_and(|atlas| {
+                !atlas.pages().is_empty()
+                    && atlas
+                        .pages()
+                        .iter()
+                        .all(|page| export.join(&page.texture_path).is_file())
+            })
+        {
+            return (skeleton, atlas);
+        }
+    }
+    let demo = workspace.join("spine2d-web/assets");
+    (demo.join("demo.json"), demo.join("demo.atlas"))
 }
 
 fn parse_size(flag: &str, value: &str) -> Result<u32, String> {
@@ -162,6 +180,12 @@ fn read_asset(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
         return Err(too_large());
     }
     Ok(bytes)
+}
+
+fn read_atlas(path: &Path, limits: &LoadLimits) -> Result<Atlas, String> {
+    let text = String::from_utf8(read_asset(path, limits.max_input_bytes)?)
+        .map_err(|e| format!("Decode atlas {path:?}: {e}"))?;
+    Atlas::parse_with_limits(&text, limits).map_err(|e| format!("Parse atlas {path:?}: {e}"))
 }
 
 fn decode_page(bytes: &[u8], remaining: usize) -> Result<RgbaImage, String> {
@@ -237,10 +261,7 @@ fn load_scene(skeleton: &Path, atlas: &Path, options: &Options) -> Result<common
         }
     }
     .map_err(|e| format!("Parse skeleton {skeleton:?}: {e}"))?;
-    let atlas_text = String::from_utf8(read_asset(atlas, limits.max_input_bytes)?)
-        .map_err(|e| format!("Decode atlas {atlas:?}: {e}"))?;
-    let parsed = Atlas::parse_with_limits(&atlas_text, &limits)
-        .map_err(|e| format!("Parse atlas {atlas:?}: {e}"))?;
+    let parsed = read_atlas(atlas, &limits)?;
     let dir = atlas.parent().unwrap_or_else(|| Path::new(""));
     let page_paths: Vec<_> = parsed
         .pages()
@@ -411,9 +432,7 @@ fn run() -> Result<(), String> {
     let Some(options) = Options::parse()? else {
         return Ok(());
     };
-    let Some((skeleton, atlas)) = options.asset_paths()? else {
-        return Ok(());
-    };
+    let (skeleton, atlas) = options.asset_paths()?;
     let mut scene = load_scene(&skeleton, &atlas, &options)?;
     if let Some(path) = &options.screenshot {
         return pollster::block_on(screenshot(&mut scene, &options, &skeleton, &atlas, path));

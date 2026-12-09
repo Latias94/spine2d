@@ -1,3 +1,10 @@
+//! Platform-independent backend, example selection, and canvas sizing rules.
+//!
+//! The browser viewer starts in `Connecting` and moves to `Ready` or `Failed`. In `Ready`,
+//! animation frames are scheduled once atlas textures are available. A WebGPU fault restarts
+//! the connection with WebGL2. Scene loads use generation tickets so only the current
+//! selection can replace the scene and its textures.
+
 use std::collections::HashSet;
 
 use serde::Deserialize;
