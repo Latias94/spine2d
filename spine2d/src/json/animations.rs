@@ -1196,6 +1196,7 @@ pub(crate) fn parse_animation(
                                 let deform_len = mesh_verts.deform_len();
                                 let setup_vertices: Option<Arc<[f32]>> = match mesh_verts {
                                     MeshVertices::Unweighted(pts) => {
+                                        budget.charge_elements::<f32>(deform_len, &ctx)?;
                                         let mut flat = Vec::with_capacity(deform_len);
                                         for &[x, y] in pts {
                                             flat.push(x);
@@ -1263,7 +1264,7 @@ pub(crate) fn parse_animation(
                                     skin: Arc::clone(&skin_arc),
                                     slot_index: slot_idx,
                                     attachment: Arc::clone(&att_arc),
-                                    timeline_attachment_id: attachment.timeline_attachment_id(),
+                                    timeline_attachment_id: attachment.attachment_id(),
                                     vertex_count: deform_len,
                                     property_id: deform_property_id(slot_idx, vertex_id),
                                     setup_vertices,
@@ -1307,7 +1308,7 @@ pub(crate) fn parse_animation(
                                     skin: Arc::clone(&skin_arc),
                                     slot_index: slot_idx,
                                     attachment: Arc::clone(&att_arc),
-                                    timeline_attachment_id: attachment.timeline_attachment_id(),
+                                    timeline_attachment_id: attachment.attachment_id(),
                                     property_id: sequence_property_id(slot_idx, seq_id),
                                     frames,
                                 }));
@@ -1359,6 +1360,7 @@ pub(crate) fn parse_animation(
         for (folder_name, def_val) in folder_map {
             let ctx = format!("animation '{anim_name}'.drawOrderFolder.{folder_name}");
             let def: DrawOrderFolderDef = from_json_value(def_val, &ctx)?;
+            budget.charge_elements::<usize>(def.slots.len(), &ctx)?;
             let mut folder_slots = Vec::with_capacity(def.slots.len());
             for s in def.slots {
                 let idx = *slot_index.get(&s).ok_or_else(|| Error::JsonParse {
@@ -1416,7 +1418,13 @@ pub(crate) fn parse_animation(
                 let mut ev = Event::new(k.time, Arc::clone(&data));
                 ev.set_int(k.int_value.unwrap_or_else(|| setup.int_value()));
                 ev.set_float(k.float_value.unwrap_or_else(|| setup.float_value()));
-                ev.set_string(k.string.unwrap_or_else(|| setup.string().to_string()));
+                match k.string {
+                    Some(s) => {
+                        budget.charge_bytes(s.len(), &ctx)?;
+                        ev.set_string(s);
+                    }
+                    None => ev.set_string(Arc::clone(setup.string_arc())),
+                }
                 if !data.audio_path().is_empty() {
                     ev.set_volume(k.volume.unwrap_or_else(|| setup.volume()));
                     ev.set_balance(k.balance.unwrap_or_else(|| setup.balance()));

@@ -211,3 +211,59 @@ fn upstream_tank_is_allocation_free() {
 fn upstream_snowglobe_is_allocation_free() {
     assert_upstream_loop("snowglobe", "idle");
 }
+
+#[test]
+fn alternating_atlases_and_string_events_are_allocation_free() {
+    let rig = r#"{
+        "skeleton": {"spine": "4.3.00"},
+        "bones": [{"name": "root"}],
+        "slots": [{"name": "s", "bone": "root", "attachment": "p"}],
+        "skins": [{"name": "default", "attachments": {"s": {"p": {"width": 16, "height": 16}}}}],
+        "events": {"step": {"string": "footstep_payload_string_that_must_not_reallocate"}},
+        "animations": {"loop_ev": {
+            "bones": {"root": {"rotate": [{"time": 0, "value": 0}, {"time": 0.5, "value": 45}]}},
+            "events": [{"time": 0.1, "name": "step"}, {"time": 0.3, "name": "step", "string": "custom_override_payload"}]
+        }}
+    }"#;
+    let data = SkeletonData::from_json_str(rig).unwrap();
+    let atlas_a = Atlas::parse("page_a.png\nsize: 64,64\np\n  bounds: 0,0,16,16\n").unwrap();
+    let atlas_b = Atlas::parse("page_b.png\nsize: 64,64\np\n  bounds: 0,0,16,16\n").unwrap();
+
+    let mut skeleton = Skeleton::new(Arc::clone(&data));
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+    state.set_animation(0, "loop_ev", true).unwrap();
+    let mut renderer = SkeletonRenderer::new();
+    let mut draws = DrawList::new();
+    let mut events = Vec::with_capacity(16);
+
+    for i in 0..20 {
+        events.clear();
+        state.update(1.0 / 60.0);
+        state
+            .try_apply_with_events(&mut skeleton, &mut events)
+            .unwrap();
+        skeleton.update_world_transform(Physics::None);
+        let atlas = if i % 2 == 0 { &atlas_a } else { &atlas_b };
+        renderer.render(&skeleton, Some(atlas), &mut draws);
+    }
+
+    ALLOCATIONS.replace(Some(0));
+    let mut total_events = 0usize;
+    for i in 0..MEASURED_FRAMES {
+        events.clear();
+        state.update(1.0 / 60.0);
+        state
+            .try_apply_with_events(&mut skeleton, &mut events)
+            .unwrap();
+        total_events += events.len();
+        skeleton.update_world_transform(Physics::None);
+        let atlas = if i % 2 == 0 { &atlas_a } else { &atlas_b };
+        renderer.render(&skeleton, Some(atlas), &mut draws);
+    }
+    let allocations = ALLOCATIONS.replace(None).unwrap();
+    assert!(total_events > 0, "expected looping string events to fire");
+    assert_eq!(
+        allocations, 0,
+        "alternating atlases and string events allocated {allocations} times across {MEASURED_FRAMES} frames"
+    );
+}

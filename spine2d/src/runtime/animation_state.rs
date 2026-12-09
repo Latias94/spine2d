@@ -111,6 +111,63 @@ impl AnimationStateData {
     }
 }
 
+/// Scoped mutable view of an [`AnimationState`]'s mix configuration.
+///
+/// Prevents swapping the underlying [`SkeletonData`] identity out from under active tracks while
+/// keeping full ergonomic access to mix duration mutations. To switch an [`AnimationState`] to a
+/// different [`SkeletonData`], use [`AnimationState::rebind_data`].
+pub struct AnimationStateDataMut<'a> {
+    data: &'a mut AnimationStateData,
+}
+
+impl AnimationStateDataMut<'_> {
+    pub fn skeleton_data(&self) -> &Arc<SkeletonData> {
+        self.data.skeleton_data()
+    }
+
+    pub fn default_mix(&self) -> f32 {
+        self.data.default_mix()
+    }
+
+    pub fn set_default_mix(&mut self, duration: f32) -> Result<(), Error> {
+        self.data.set_default_mix(duration)
+    }
+
+    pub fn set_mix(
+        &mut self,
+        from: impl MixKeyInput,
+        to: impl MixKeyInput,
+        duration: f32,
+    ) -> Result<(), Error> {
+        self.data.set_mix(from, to, duration)
+    }
+
+    pub fn mix(&self, from: &Animation, to: &Animation) -> f32 {
+        self.data.mix(from, to)
+    }
+
+    pub fn mix_by_name(&self, from: &str, to: &str) -> f32 {
+        self.data.mix_by_name(from, to)
+    }
+
+    pub fn clear(&mut self) {
+        self.data.clear();
+    }
+}
+
+const MAX_TRACK_INDEX: usize = 65_536;
+
+fn validate_track_index(track_index: usize) -> Result<(), Error> {
+    if track_index > MAX_TRACK_INDEX {
+        return Err(Error::InvalidValue {
+            message: format!(
+                "track index {track_index} exceeds maximum supported track index {MAX_TRACK_INDEX}"
+            ),
+        });
+    }
+    Ok(())
+}
+
 mod sealed {
     pub trait Sealed {}
 }
@@ -265,6 +322,8 @@ pub struct TrackEntry {
     event_threshold: f32,
 
     listener: Option<Box<dyn TrackEntryListener>>,
+    listener_gen: u64,
+    disposable: bool,
 
     timeline_mode: Vec<TimelineApplyMode>,
     timeline_hold_mix: Vec<Option<EntryId>>,
@@ -329,6 +388,8 @@ impl TrackEntry {
             mix_draw_order_threshold: 0.0,
             event_threshold: 0.0,
             listener: None,
+            listener_gen: 0,
+            disposable: false,
             timeline_mode: Vec::new(),
             timeline_hold_mix: Vec::new(),
             rotation_state: Vec::new(),
@@ -551,12 +612,14 @@ impl TrackEntryHandle {
     ) {
         self.with_entry_mut(state, |entry| {
             entry.listener = Some(Box::new(listener));
+            entry.listener_gen = entry.listener_gen.wrapping_add(1);
         });
     }
 
     pub fn clear_listener(&self, state: &mut AnimationState) {
         self.with_entry_mut(state, |entry| {
             entry.listener = None;
+            entry.listener_gen = entry.listener_gen.wrapping_add(1);
         });
     }
 
@@ -580,7 +643,7 @@ impl TrackEntryHandle {
     }
 
     pub fn set_delay(&self, state: &mut AnimationState, delay: f32) {
-        if delay < 0.0 {
+        if delay.is_nan() || delay < 0.0 {
             return;
         }
         self.with_entry_mut(state, |entry| {
@@ -836,8 +899,10 @@ pub struct AnimationState {
     chain_scratch: Vec<EntryId>,
     time_scale: f32,
     listener: Option<Box<dyn AnimationStateListener>>,
+    listener_gen: u64,
     pub(crate) drain_disabled: bool,
     manual_track_entry_disposal: bool,
+    pending_manual_disposals: Vec<EntryId>,
     animations_changed: bool,
     property_ids: HashMap<u64, EntryId>,
     unkeyed_state: i32,
@@ -857,8 +922,10 @@ impl AnimationState {
             chain_scratch: Vec::new(),
             time_scale: 1.0,
             listener: None,
+            listener_gen: 0,
             drain_disabled: false,
             manual_track_entry_disposal: false,
+            pending_manual_disposals: Vec::new(),
             animations_changed: false,
             property_ids: HashMap::new(),
             unkeyed_state: 0,
@@ -867,10 +934,12 @@ impl AnimationState {
 
     pub fn set_listener<L: AnimationStateListener + 'static>(&mut self, listener: L) {
         self.listener = Some(Box::new(listener));
+        self.listener_gen = self.listener_gen.wrapping_add(1);
     }
 
     pub fn clear_listener(&mut self) {
         self.listener = None;
+        self.listener_gen = self.listener_gen.wrapping_add(1);
     }
 
     pub fn disable_queue(&mut self) {
@@ -889,8 +958,21 @@ impl AnimationState {
         self.manual_track_entry_disposal
     }
 
+    /// Reclaims a track entry that has entered the `Dispose` lifecycle under manual disposal.
+    ///
+    /// Ignores entries that are still active or queued on a track so callers cannot corrupt track
+    /// queues by prematurely disposing live handles.
     pub fn dispose_track_entry(&mut self, handle: TrackEntryHandle) {
-        if handle.state_id == self.state_id {
+        if handle.state_id != self.state_id {
+            return;
+        }
+        let is_disposable = self.entry(handle.id).is_some_and(|e| e.disposable);
+        if !is_disposable {
+            return;
+        }
+        if self.drain_disabled {
+            self.pending_manual_disposals.push(handle.id);
+        } else {
             self.free_entry(handle.id);
         }
     }
@@ -907,8 +989,17 @@ impl AnimationState {
         &self.data
     }
 
-    pub fn data_mut(&mut self) -> &mut AnimationStateData {
-        &mut self.data
+    pub fn data_mut(&mut self) -> AnimationStateDataMut<'_> {
+        AnimationStateDataMut {
+            data: &mut self.data,
+        }
+    }
+
+    /// Clears all tracks and rebinds this state to a new [`AnimationStateData`] (for example on
+    /// skeleton hot-reload).
+    pub fn rebind_data(&mut self, data: AnimationStateData) {
+        self.clear_tracks();
+        self.data = data;
     }
 
     pub fn track_count(&self) -> usize {
@@ -1095,6 +1186,7 @@ impl AnimationState {
         animation: impl AnimationInput,
         looped: bool,
     ) -> Result<TrackEntryHandle, Error> {
+        validate_track_index(track_index)?;
         let animation = animation.resolve_animation(self)?;
         Ok(self.set_animation_internal(track_index, animation, looped))
     }
@@ -1104,6 +1196,7 @@ impl AnimationState {
         track_index: usize,
         mix_duration: f32,
     ) -> Result<TrackEntryHandle, Error> {
+        validate_track_index(track_index)?;
         validate_mix_duration(mix_duration)?;
         let handle = self.set_animation_internal(track_index, empty_animation(), false);
         if let Some(entry) = self.entry_mut(handle.id) {
@@ -1179,6 +1272,7 @@ impl AnimationState {
         looped: bool,
         delay: f32,
     ) -> Result<TrackEntryHandle, Error> {
+        validate_track_index(track_index)?;
         let animation = animation.resolve_animation(self)?;
         Ok(self.add_animation_internal(track_index, animation, looped, delay))
     }
@@ -1189,10 +1283,13 @@ impl AnimationState {
         mix_duration: f32,
         delay: f32,
     ) -> Result<TrackEntryHandle, Error> {
+        validate_track_index(track_index)?;
         validate_mix_duration(mix_duration)?;
-        let handle = self.add_animation_internal(track_index, empty_animation(), false, delay);
+        let clean_delay = if delay.is_nan() { 0.0 } else { delay };
+        let handle =
+            self.add_animation_internal(track_index, empty_animation(), false, clean_delay);
         if let Some(entry) = self.entry_mut(handle.id) {
-            if delay <= 0.0 {
+            if clean_delay <= 0.0 {
                 entry.delay = (entry.delay + entry.mix_duration - mix_duration).max(0.0);
             }
             entry.mix_duration = mix_duration;
@@ -1208,6 +1305,9 @@ impl AnimationState {
         looped: bool,
         mut delay: f32,
     ) -> TrackEntryHandle {
+        if delay.is_nan() {
+            delay = 0.0;
+        }
         self.ensure_track(track_index);
         let last = {
             let track = &self.tracks[track_index];
@@ -1364,6 +1464,13 @@ impl AnimationState {
                 }
                 snapshot
             };
+
+            while let Some(front_id) = self.tracks[track_index].queue.front().copied() {
+                if self.entry(front_id).is_some() {
+                    break;
+                }
+                self.tracks[track_index].queue.pop_front();
+            }
 
             if let Some(next_id) = self.tracks[track_index].queue.front().copied() {
                 let next_delay = self.entry(next_id).map(|n| n.delay).unwrap_or(0.0);
@@ -1699,17 +1806,34 @@ impl AnimationState {
         Ok(applied)
     }
 
-    fn apply_mixing_from(&mut self, to_id: EntryId, skeleton: &mut Skeleton) -> f32 {
-        let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
-            return 1.0;
-        };
+    fn apply_mixing_from(&mut self, root_to_id: EntryId, skeleton: &mut Skeleton) -> f32 {
+        let mut chain = std::mem::take(&mut self.chain_scratch);
+        chain.clear();
+        let mut cur_to = root_to_id;
+        while let Some(from_id) = self.entry(cur_to).and_then(|e| e.mixing_from) {
+            chain.push(cur_to);
+            cur_to = from_id;
+        }
 
-        let from_mix = if self.entry(from_id).and_then(|e| e.mixing_from).is_some() {
-            self.apply_mixing_from(from_id, skeleton)
-        } else {
-            1.0
-        };
+        let mut from_mix = 1.0f32;
+        for &to_id in chain.iter().rev() {
+            let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
+                from_mix = 1.0;
+                continue;
+            };
+            from_mix = self.apply_single_mixing_link(to_id, from_id, from_mix, skeleton);
+        }
+        self.chain_scratch = chain;
+        from_mix
+    }
 
+    fn apply_single_mixing_link(
+        &mut self,
+        to_id: EntryId,
+        from_id: EntryId,
+        from_mix: f32,
+        skeleton: &mut Skeleton,
+    ) -> f32 {
         let (mix_duration, mix, to_alpha) = self
             .entry(to_id)
             .map(|e| (e.mix_duration, e.mix_percent(), e.alpha))
@@ -1965,56 +2089,67 @@ impl AnimationState {
         }
     }
 
-    fn update_mixing_from(&mut self, to_id: EntryId, delta: f32) -> bool {
-        let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
-            return true;
-        };
-
-        let finished = self.update_mixing_from(from_id, delta);
-
-        if let Some(from) = self.entry_mut(from_id) {
-            from.animation_last_time = from.next_animation_last_time;
-            from.track_last_time = from.next_track_last_time;
+    fn update_mixing_from(&mut self, root_to_id: EntryId, delta: f32) -> bool {
+        let mut chain = std::mem::take(&mut self.chain_scratch);
+        chain.clear();
+        let mut cur_to = root_to_id;
+        while let Some(from_id) = self.entry(cur_to).and_then(|e| e.mixing_from) {
+            chain.push(cur_to);
+            cur_to = from_id;
         }
 
-        let (to_mix_time, to_mix_duration) = self
-            .entry(to_id)
-            .map(|e| (e.mix_time, e.mix_duration))
-            .unwrap_or((0.0, 0.0));
-        let (from_mixed_out, from_total_alpha) = self
-            .entry(from_id)
-            .map(|e| (e.mixed_out, e.total_alpha))
-            .unwrap_or((false, 0.0));
+        let mut finished = true;
+        for &to_id in chain.iter().rev() {
+            let Some(from_id) = self.entry(to_id).and_then(|e| e.mixing_from) else {
+                continue;
+            };
 
-        // Upstream #3184 (1ad4e94bc): check `from.mixed_out && to.mix_time >= to.mix_duration`.
-        if from_mixed_out && to_mix_time >= to_mix_duration {
-            if from_total_alpha == 0.0 || to_mix_duration == 0.0 {
-                let next_from = self.entry(from_id).and_then(|e| e.mixing_from);
-                if let Some(to) = self.entry_mut(to_id) {
-                    to.mixing_from = next_from;
-                }
-                if let Some(nf) = next_from
-                    && let Some(e) = self.entry_mut(nf)
-                {
-                    e.mixing_to = Some(to_id);
-                }
-                if let Some(from) = self.entry_mut(from_id) {
-                    from.mixing_from = None;
-                    from.mixing_to = None;
-                }
-                push_event(&mut self.pending_events, from_id, AnimationStateEvent::End);
-                self.animations_changed = true;
+            if let Some(from) = self.entry_mut(from_id) {
+                from.animation_last_time = from.next_animation_last_time;
+                from.track_last_time = from.next_track_last_time;
             }
-            return finished;
-        }
 
-        if let Some(from) = self.entry_mut(from_id) {
-            from.track_time += delta * from.time_scale;
+            let (to_mix_time, to_mix_duration) = self
+                .entry(to_id)
+                .map(|e| (e.mix_time, e.mix_duration))
+                .unwrap_or((0.0, 0.0));
+            let (from_mixed_out, from_total_alpha) = self
+                .entry(from_id)
+                .map(|e| (e.mixed_out, e.total_alpha))
+                .unwrap_or((false, 0.0));
+
+            // Upstream #3184 (1ad4e94bc): check `from.mixed_out && to.mix_time >= to.mix_duration`.
+            if from_mixed_out && to_mix_time >= to_mix_duration {
+                if from_total_alpha == 0.0 || to_mix_duration == 0.0 {
+                    let next_from = self.entry(from_id).and_then(|e| e.mixing_from);
+                    if let Some(to) = self.entry_mut(to_id) {
+                        to.mixing_from = next_from;
+                    }
+                    if let Some(nf) = next_from
+                        && let Some(e) = self.entry_mut(nf)
+                    {
+                        e.mixing_to = Some(to_id);
+                    }
+                    if let Some(from) = self.entry_mut(from_id) {
+                        from.mixing_from = None;
+                        from.mixing_to = None;
+                    }
+                    push_event(&mut self.pending_events, from_id, AnimationStateEvent::End);
+                    self.animations_changed = true;
+                }
+                continue;
+            }
+
+            if let Some(from) = self.entry_mut(from_id) {
+                from.track_time += delta * from.time_scale;
+            }
+            if let Some(to) = self.entry_mut(to_id) {
+                to.mix_time += delta;
+            }
+            finished = false;
         }
-        if let Some(to) = self.entry_mut(to_id) {
-            to.mix_time += delta;
-        }
-        false
+        self.chain_scratch = chain;
+        finished
     }
 
     pub fn clear_track(&mut self, track_index: usize) {
@@ -2148,72 +2283,114 @@ impl AnimationState {
         }
         self.drain_disabled = true;
 
-        while let Some(queued) = self.event_queue.pop_front() {
+        struct DrainGuard<'a>(&'a mut AnimationState);
+        impl Drop for DrainGuard<'_> {
+            fn drop(&mut self) {
+                self.0.drain_disabled = false;
+                let deferred = std::mem::take(&mut self.0.pending_manual_disposals);
+                for id in deferred {
+                    self.0.free_entry(id);
+                }
+            }
+        }
+
+        let guard = DrainGuard(self);
+
+        while let Some(queued) = guard.0.event_queue.pop_front() {
             let entry_id = queued.entry;
             let event = queued.event;
-            let handle = self.handle(entry_id);
+            let handle = guard.0.handle(entry_id);
 
             match event {
                 AnimationStateEvent::End => {
                     if let Some(log) = out_events.as_deref_mut()
                         && let Some(rec) =
-                            self.snapshot_record(entry_id, handle, AnimationStateEvent::End)
+                            guard
+                                .0
+                                .snapshot_record(entry_id, handle, AnimationStateEvent::End)
                     {
                         log.push(rec);
                     }
-                    let entry_listener =
-                        self.notify_event_listeners(entry_id, handle, &AnimationStateEvent::End);
-                    self.restore_entry_listener_after_event(entry_id, entry_listener);
+                    let (entry_listener, entry_gen) =
+                        guard
+                            .0
+                            .notify_event_listeners(entry_id, handle, &AnimationStateEvent::End);
+                    guard
+                        .0
+                        .restore_entry_listener_after_event(entry_id, entry_listener, entry_gen);
 
+                    if let Some(entry) = guard.0.entry_mut(entry_id) {
+                        entry.disposable = true;
+                    }
                     if let Some(log) = out_events.as_deref_mut()
                         && let Some(rec) =
-                            self.snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
+                            guard
+                                .0
+                                .snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
                     {
                         log.push(rec);
                     }
-                    let entry_listener = self.notify_event_listeners(
+                    let (entry_listener, entry_gen) = guard.0.notify_event_listeners(
                         entry_id,
                         handle,
                         &AnimationStateEvent::Dispose,
                     );
-                    self.finish_dispose_event(entry_id, entry_listener);
+                    guard
+                        .0
+                        .finish_dispose_event(entry_id, entry_listener, entry_gen);
                 }
                 AnimationStateEvent::Dispose => {
+                    if let Some(entry) = guard.0.entry_mut(entry_id) {
+                        entry.disposable = true;
+                    }
                     if let Some(log) = out_events.as_deref_mut()
                         && let Some(rec) =
-                            self.snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
+                            guard
+                                .0
+                                .snapshot_record(entry_id, handle, AnimationStateEvent::Dispose)
                     {
                         log.push(rec);
                     }
-                    let entry_listener = self.notify_event_listeners(
+                    let (entry_listener, entry_gen) = guard.0.notify_event_listeners(
                         entry_id,
                         handle,
                         &AnimationStateEvent::Dispose,
                     );
-                    self.finish_dispose_event(entry_id, entry_listener);
+                    guard
+                        .0
+                        .finish_dispose_event(entry_id, entry_listener, entry_gen);
                 }
                 event => {
                     if let Some(log) = out_events.as_deref_mut()
-                        && let Some(rec) = self.snapshot_record(entry_id, handle, event.clone())
+                        && let Some(rec) = guard.0.snapshot_record(entry_id, handle, event.clone())
                     {
                         log.push(rec);
                     }
-                    let entry_listener = self.notify_event_listeners(entry_id, handle, &event);
-                    self.restore_entry_listener_after_event(entry_id, entry_listener);
+                    let (entry_listener, entry_gen) =
+                        guard.0.notify_event_listeners(entry_id, handle, &event);
+                    guard
+                        .0
+                        .restore_entry_listener_after_event(entry_id, entry_listener, entry_gen);
                 }
             }
         }
-
-        self.drain_disabled = false;
     }
 
-    fn take_entry_listener(&mut self, id: EntryId) -> Option<Box<dyn TrackEntryListener>> {
-        self.entry_mut(id).and_then(|entry| entry.listener.take())
+    fn take_entry_listener(&mut self, id: EntryId) -> (Option<Box<dyn TrackEntryListener>>, u64) {
+        self.entry_mut(id)
+            .map(|entry| (entry.listener.take(), entry.listener_gen))
+            .unwrap_or((None, 0))
     }
 
-    fn restore_entry_listener(&mut self, id: EntryId, listener: Box<dyn TrackEntryListener>) {
+    fn restore_entry_listener(
+        &mut self,
+        id: EntryId,
+        listener: Box<dyn TrackEntryListener>,
+        gen_before: u64,
+    ) {
         if let Some(entry) = self.entry_mut(id)
             && entry.listener.is_none()
+            && entry.listener_gen == gen_before
         {
             entry.listener = Some(listener);
         }
@@ -2224,30 +2401,32 @@ impl AnimationState {
         entry_id: EntryId,
         entry: TrackEntryHandle,
         event: &AnimationStateEvent,
-    ) -> Option<Box<dyn TrackEntryListener>> {
-        let mut entry_listener = self.take_entry_listener(entry_id);
+    ) -> (Option<Box<dyn TrackEntryListener>>, u64) {
+        let (mut entry_listener, entry_gen) = self.take_entry_listener(entry_id);
         if let Some(listener) = entry_listener.as_mut() {
             listener.on_event(self, entry, event);
         }
 
+        let state_gen = self.listener_gen;
         let mut state_listener = self.listener.take();
         if let Some(listener) = state_listener.as_mut() {
             listener.on_event(self, entry, event);
         }
-        if self.listener.is_none() {
+        if self.listener.is_none() && self.listener_gen == state_gen {
             self.listener = state_listener;
         }
 
-        entry_listener
+        (entry_listener, entry_gen)
     }
 
     fn restore_entry_listener_after_event(
         &mut self,
         entry_id: EntryId,
         entry_listener: Option<Box<dyn TrackEntryListener>>,
+        entry_gen: u64,
     ) {
         if let Some(listener) = entry_listener {
-            self.restore_entry_listener(entry_id, listener);
+            self.restore_entry_listener(entry_id, listener, entry_gen);
         }
     }
 
@@ -2255,9 +2434,10 @@ impl AnimationState {
         &mut self,
         entry_id: EntryId,
         entry_listener: Option<Box<dyn TrackEntryListener>>,
+        entry_gen: u64,
     ) {
         if self.manual_track_entry_disposal {
-            self.restore_entry_listener_after_event(entry_id, entry_listener);
+            self.restore_entry_listener_after_event(entry_id, entry_listener, entry_gen);
         } else {
             self.free_entry(entry_id);
         }

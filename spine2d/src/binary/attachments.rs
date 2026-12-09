@@ -89,9 +89,19 @@ pub(crate) fn read_vertices(
     }
 
     let bones_array_len = input.read_count(1, context)?;
+    input
+        .budget
+        .charge_elements::<Vec<VertexWeight>>(vertex_count, context)?;
     let mut rows: Vec<Vec<VertexWeight>> = Vec::with_capacity(vertex_count);
     let mut consumed = 0usize;
     while consumed < bones_array_len {
+        if rows.len() >= vertex_count {
+            return Err(Error::BinaryParse {
+                message: format!(
+                    "{context}: weighted vertex rows exceed declared vertexCount {vertex_count}"
+                ),
+            });
+        }
         let bone_count = input.read_count(13, context)?;
         consumed = consumed
             .checked_add(1)
@@ -138,7 +148,7 @@ pub(crate) fn read_vertices(
 )]
 pub(crate) fn read_attachment(
     input: &mut BinaryInput<'_>,
-    strings: &[String],
+    strings: &[Arc<str>],
     skin_index: usize,
     skin_name: &Arc<str>,
     slot_index: usize,

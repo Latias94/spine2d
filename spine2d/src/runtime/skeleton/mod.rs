@@ -297,6 +297,8 @@ pub struct Skeleton {
     path_constraint_scratch: Vec<PathConstraintScratch>,
     /// Reusable scratch mask for `DrawOrderFolderTimeline` (zero per-frame heap allocation).
     pub(crate) draw_order_folder_mask: Vec<bool>,
+    /// Reusable iterative stack for U1 `reset_world_children_if_updated` (zero alloc & stack-safe).
+    pub(crate) world_reset_stack: Vec<usize>,
 }
 
 impl Skeleton {
@@ -393,6 +395,7 @@ impl Skeleton {
             update_cache: Vec::new(),
             path_constraint_scratch,
             draw_order_folder_mask: vec![false; slot_count],
+            world_reset_stack: Vec::new(),
         };
         out.setup_pose();
         out.update_cache();
@@ -1377,14 +1380,18 @@ impl Skeleton {
                                 &mut has_vertices,
                             );
                         } else {
-                            include_flat_vertices_in_bounds(
-                                &scratch[..len],
-                                &mut min_x,
-                                &mut min_y,
-                                &mut max_x,
-                                &mut max_y,
-                                &mut has_vertices,
-                            );
+                            for &tri_idx in &mesh.geometry.triangles {
+                                let off = (tri_idx as usize) * 2;
+                                if let (Some(&x), Some(&y)) =
+                                    (scratch.get(off), scratch.get(off + 1))
+                                {
+                                    has_vertices = true;
+                                    min_x = min_x.min(x);
+                                    min_y = min_y.min(y);
+                                    max_x = max_x.max(x);
+                                    max_y = max_y.max(y);
+                                }
+                            }
                         }
                     }
                     AttachmentData::Clipping(clip) => {

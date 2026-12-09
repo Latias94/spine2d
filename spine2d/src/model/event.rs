@@ -4,13 +4,25 @@ use std::sync::Arc;
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct EventDataId(pub u32);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct EventSetupPose {
     int_value: i32,
     float_value: f32,
-    string: String,
+    string: Arc<str>,
     volume: f32,
     balance: f32,
+}
+
+impl Default for EventSetupPose {
+    fn default() -> Self {
+        Self {
+            int_value: 0,
+            float_value: 0.0,
+            string: Arc::from(""),
+            volume: 0.0,
+            balance: 0.0,
+        }
+    }
 }
 
 impl EventSetupPose {
@@ -31,10 +43,15 @@ impl EventSetupPose {
     }
 
     pub fn string(&self) -> &str {
-        self.string.as_str()
+        self.string.as_ref()
     }
 
-    pub fn set_string(&mut self, string: impl Into<String>) {
+    #[cfg(any(feature = "json", feature = "binary"))]
+    pub(crate) fn string_arc(&self) -> &Arc<str> {
+        &self.string
+    }
+
+    pub fn set_string(&mut self, string: impl Into<Arc<str>>) {
         self.string = string.into();
     }
 
@@ -59,7 +76,7 @@ impl EventSetupPose {
 pub struct EventData {
     id: EventDataId,
     name: String,
-    audio_path: String,
+    audio_path: Arc<str>,
     setup_pose: EventSetupPose,
 }
 
@@ -68,7 +85,7 @@ impl EventData {
         Self {
             id: EventDataId(0),
             name: name.into(),
-            audio_path: String::new(),
+            audio_path: Arc::from(""),
             setup_pose: EventSetupPose::default(),
         }
     }
@@ -80,8 +97,8 @@ impl EventData {
         name: impl Into<String>,
         int_value: i32,
         float_value: f32,
-        string: impl Into<String>,
-        audio_path: impl Into<String>,
+        string: impl Into<Arc<str>>,
+        audio_path: impl Into<Arc<str>>,
         volume: f32,
         balance: f32,
     ) -> Self {
@@ -116,10 +133,10 @@ impl EventData {
     }
 
     pub fn audio_path(&self) -> &str {
-        self.audio_path.as_str()
+        self.audio_path.as_ref()
     }
 
-    pub fn set_audio_path(&mut self, audio_path: impl Into<String>) {
+    pub fn set_audio_path(&mut self, audio_path: impl Into<Arc<str>>) {
         self.audio_path = audio_path.into();
     }
 }
@@ -130,7 +147,7 @@ pub struct Event {
     time: f32,
     int_value: i32,
     float_value: f32,
-    string: String,
+    string: Arc<str>,
     volume: f32,
     balance: f32,
 }
@@ -142,7 +159,7 @@ impl Event {
             time,
             int_value: 0,
             float_value: 0.0,
-            string: String::new(),
+            string: Arc::from(""),
             volume: 0.0,
             balance: 0.0,
         }
@@ -177,10 +194,10 @@ impl Event {
     }
 
     pub fn string(&self) -> &str {
-        self.string.as_str()
+        self.string.as_ref()
     }
 
-    pub fn set_string(&mut self, string: impl Into<String>) {
+    pub fn set_string(&mut self, string: impl Into<Arc<str>>) {
         self.string = string.into();
     }
 

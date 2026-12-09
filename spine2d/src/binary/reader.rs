@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::{Curve, Error, FloatFrame, LoadBudget, LoadLimits, RotateFrame, Vec2Frame};
 
 pub(crate) const CURVE_LINEAR: u8 = 0;
@@ -201,7 +203,7 @@ impl<'a> BinaryInput<'a> {
     /// Reads a 1-based reference into the skeleton string table (`0` = `None`).
     pub(crate) fn read_string_ref<'s>(
         &mut self,
-        strings: &'s [String],
+        strings: &'s [Arc<str>],
         context: &str,
     ) -> Result<Option<&'s str>, Error> {
         let raw = self.read_varint_u32(context)?;
@@ -216,7 +218,35 @@ impl<'a> BinaryInput<'a> {
         let idx = (raw - 1) as usize;
         strings
             .get(idx)
-            .map(String::as_str)
+            .map(Arc::as_ref)
+            .ok_or_else(|| Error::BinaryParse {
+                message: format!(
+                    "{context}: string ref {idx} out of bounds (strings: {})",
+                    strings.len()
+                ),
+            })
+            .map(Some)
+    }
+
+    /// Reads a 1-based reference into the skeleton string table, returning a shared `Arc<str>`.
+    pub(crate) fn read_string_ref_arc(
+        &mut self,
+        strings: &[Arc<str>],
+        context: &str,
+    ) -> Result<Option<Arc<str>>, Error> {
+        let raw = self.read_varint_u32(context)?;
+        if raw == 0 {
+            return Ok(None);
+        }
+        if raw > i32::MAX as u32 {
+            return Err(Error::BinaryParse {
+                message: format!("{context}: negative string ref ({})", raw as i32),
+            });
+        }
+        let idx = (raw - 1) as usize;
+        strings
+            .get(idx)
+            .cloned()
             .ok_or_else(|| Error::BinaryParse {
                 message: format!(
                     "{context}: string ref {idx} out of bounds (strings: {})",

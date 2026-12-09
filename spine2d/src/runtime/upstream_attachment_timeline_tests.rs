@@ -4,7 +4,6 @@ use crate::{
     Animation, AttachmentData, AttachmentFrame, AttachmentTimeline, BlendMode, BoneData,
     RegionAttachmentData, SequenceDef, Skeleton, SkeletonData, SkinData, SlotData, Timeline,
 };
-use indexmap::IndexMap;
 use std::sync::Arc;
 
 fn build_data() -> Arc<SkeletonData> {
@@ -59,12 +58,13 @@ fn build_data() -> Arc<SkeletonData> {
         Some(skeleton_id),
     ));
 
-    let mut attachments = vec![IndexMap::new()];
+    let mut default_skin = SkinData::for_skeleton("default", skeleton_id);
     for name in ["attachment1", "attachment2"] {
         let aid = ids.next_attachment_id();
-        attachments[0].insert(
-            name.to_string(),
-            Arc::new(AttachmentData::Region(RegionAttachmentData {
+        default_skin.set_attachment(
+            0,
+            name,
+            AttachmentData::Region(RegionAttachmentData {
                 attachment_id: aid,
                 timeline_attachment_id: aid,
                 name: name.to_string(),
@@ -79,11 +79,9 @@ fn build_data() -> Arc<SkeletonData> {
                 scale_y: 1.0,
                 width: 1.0,
                 height: 1.0,
-            })),
+            }),
         );
     }
-    let mut default_skin = SkinData::for_skeleton("default", skeleton_id);
-    default_skin.attachments = attachments;
 
     let mut data = SkeletonData::new_with_id(skeleton_id);
     data.bones = bones;

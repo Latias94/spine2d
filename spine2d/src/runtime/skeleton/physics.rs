@@ -254,6 +254,21 @@ impl PhysicsConstraint {
     }
 }
 
+const MAX_PHYSICS_SUBSTEPS: usize = 4096;
+
+#[inline]
+fn clamp_physics_remaining(remaining: f32, step: f32) -> (f32, bool) {
+    if !remaining.is_finite() || remaining < 0.0 {
+        return (0.0, true);
+    }
+    let max_remaining = step * MAX_PHYSICS_SUBSTEPS as f32;
+    if remaining > max_remaining {
+        (max_remaining, true)
+    } else {
+        (remaining, false)
+    }
+}
+
 pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: Physics) -> bool {
     const PI_2: f32 = std::f32::consts::PI * 2.0;
     const INV_PI_2: f32 = 1.0 / PI_2;
@@ -346,9 +361,29 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
     match physics_mode {
         Physics::None | Physics::Reset => return false,
         Physics::Update => {
-            let delta = (skel_time - constraint.last_time).max(0.0);
-            let aa = constraint.remaining;
-            constraint.remaining += delta;
+            if !skel_time.is_finite() || !data_step.is_finite() || data_step <= 0.0 {
+                constraint.reset_with_time(if skel_time.is_finite() {
+                    skel_time
+                } else {
+                    0.0
+                });
+                return false;
+            }
+            let raw_delta = skel_time - constraint.last_time;
+            let delta = if raw_delta.is_finite() {
+                raw_delta.max(0.0)
+            } else {
+                constraint.reset_with_time(skel_time);
+                return false;
+            };
+            let aa = if constraint.remaining.is_finite() && constraint.remaining >= 0.0 {
+                constraint.remaining
+            } else {
+                0.0
+            };
+            let (clamped_remaining, remaining_clamped) =
+                clamp_physics_remaining(aa + delta, data_step);
+            constraint.remaining = clamped_remaining;
             constraint.last_time = skel_time;
 
             let mut bx = bone.world_x;
@@ -397,6 +432,7 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                         let ax = (w * skel_wind_x + g * skel_gravity_x) * skel_scale_x;
                         let ay = (w * skel_wind_y + g * skel_gravity_y) * skel_scale_y;
 
+                        let mut steps = 0usize;
                         while a >= step {
                             if x {
                                 constraint.x_velocity += (ax - constraint.x_offset * e) * m;
@@ -408,7 +444,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                                 constraint.y_offset += constraint.y_velocity * step;
                                 constraint.y_velocity *= d;
                             }
-                            a -= step;
+                            let next_a = a - step;
+                            steps += 1;
+                            if !next_a.is_finite() || next_a >= a || steps >= MAX_PHYSICS_SUBSTEPS {
+                                a = 0.0;
+                                break;
+                            }
+                            a = next_a;
                         }
 
                         constraint.x_lag = constraint.x_offset - xs;
@@ -484,8 +526,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                         };
                         let rs = constraint.rotate_offset;
                         let ss = constraint.scale_offset;
+                        let mut steps = 0usize;
                         loop {
-                            a -= step;
+                            let next_a = a - step;
+                            steps += 1;
+                            let stalled =
+                                !next_a.is_finite() || next_a >= a || steps >= MAX_PHYSICS_SUBSTEPS;
+                            a = if stalled { 0.0 } else { next_a };
                             if scale_x {
                                 constraint.scale_velocity +=
                                     (ax * ccos - ay * ssin - constraint.scale_offset * e) * m;
@@ -498,13 +545,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                                     * m;
                                 constraint.rotate_offset += constraint.rotate_velocity * step;
                                 constraint.rotate_velocity *= d;
-                                if a < step {
+                                if stalled || a < step {
                                     break;
                                 }
                                 let r = constraint.rotate_offset * mr + ca;
                                 ccos = r.cos();
                                 ssin = r.sin();
-                            } else if a < step {
+                            } else if stalled || a < step {
                                 break;
                             }
                         }
@@ -514,9 +561,9 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize, physics: P
                     }
 
                     z = (1.0 - a / step).max(0.0);
-                    constraint.remaining = a;
+                    constraint.remaining = if remaining_clamped { 0.0 } else { a };
                 } else {
-                    constraint.remaining = a;
+                    constraint.remaining = if remaining_clamped { 0.0 } else { a };
                 }
 
                 bone.world_x = bx;

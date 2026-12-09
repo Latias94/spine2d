@@ -594,6 +594,14 @@ pub(crate) fn parse_constraints(
                 ),
             });
         }
+        if fps > 1_000_000 {
+            return Err(Error::Validation {
+                message: format!(
+                    "physics constraint '{}' has out-of-range fps {} (max 1_000_000)",
+                    c.name, fps
+                ),
+            });
+        }
         let step = 1.0 / fps as f32;
         let mass = c.mass.unwrap_or(1.0);
         if !mass.is_finite() || mass == 0.0 {

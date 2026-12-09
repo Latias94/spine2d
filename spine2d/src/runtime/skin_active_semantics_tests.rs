@@ -220,7 +220,7 @@ fn mix_and_match_add_skin_composition_matches_upstream_demo_semantics() {
             );
         }
 
-        custom.add_skin(skin);
+        custom.add_skin(skin).unwrap();
     }
 
     assert_eq!(custom.bones, expected_bones);
@@ -332,7 +332,6 @@ fn set_skin_from_skin_to_skin_replaces_shared_attachments_and_preserves_missing_
 #[test]
 fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
     let mut base = SkinData::new("base");
-    base.attachments.resize_with(2, Default::default);
     base.bones = vec![1, 2];
     base.constraints = vec![
         SkinConstraintEntry::new(SkinConstraintKind::Ik, 3),
@@ -341,9 +340,10 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
         SkinConstraintEntry::new(SkinConstraintKind::Physics, 6),
         SkinConstraintEntry::new(SkinConstraintKind::Slider, 7),
     ];
-    base.attachments[0].insert(
-        "key".to_string(),
-        Arc::new(AttachmentData::Region(RegionAttachmentData {
+    base.set_attachment(
+        0,
+        "key",
+        AttachmentData::Region(RegionAttachmentData {
             attachment_id: 1,
             timeline_attachment_id: 1,
             name: "base".to_string(),
@@ -358,11 +358,10 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 1.0,
             width: 0.0,
             height: 0.0,
-        })),
+        }),
     );
 
     let mut overlay = SkinData::new("overlay");
-    overlay.attachments.resize_with(2, Default::default);
     overlay.bones = vec![2, 3];
     overlay.constraints = vec![
         SkinConstraintEntry::new(SkinConstraintKind::Ik, 3),
@@ -376,9 +375,10 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
         SkinConstraintEntry::new(SkinConstraintKind::Slider, 7),
         SkinConstraintEntry::new(SkinConstraintKind::Slider, 12),
     ];
-    overlay.attachments[0].insert(
-        "key".to_string(),
-        Arc::new(AttachmentData::Region(RegionAttachmentData {
+    overlay.set_attachment(
+        0,
+        "key",
+        AttachmentData::Region(RegionAttachmentData {
             attachment_id: 2,
             timeline_attachment_id: 2,
             name: "overlay".to_string(),
@@ -393,11 +393,12 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 0.75,
             width: 4.0,
             height: 5.0,
-        })),
+        }),
     );
-    overlay.attachments[1].insert(
-        "other".to_string(),
-        Arc::new(AttachmentData::Region(RegionAttachmentData {
+    overlay.set_attachment(
+        1,
+        "other",
+        AttachmentData::Region(RegionAttachmentData {
             attachment_id: 3,
             timeline_attachment_id: 3,
             name: "other".to_string(),
@@ -412,11 +413,11 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
             scale_y: 2.0,
             width: 9.0,
             height: 10.0,
-        })),
+        }),
     );
 
-    base.add_skin(&overlay);
-    base.add_skin(&overlay);
+    base.add_skin(&overlay).unwrap();
+    base.add_skin(&overlay).unwrap();
 
     assert_eq!(base.bones, vec![1, 2, 3]);
     assert_eq!(
@@ -463,7 +464,6 @@ fn add_skin_is_idempotent_for_lists_and_last_write_wins_for_attachments() {
 #[test]
 fn copy_skin_matches_cpp_deep_copy_surface() {
     let mut source = SkinData::new("source");
-    source.attachments.resize_with(1, Default::default);
     source.bones = vec![1];
     source.constraints = vec![
         SkinConstraintEntry::new(SkinConstraintKind::Ik, 2),
@@ -475,8 +475,7 @@ fn copy_skin_matches_cpp_deep_copy_surface() {
     source.set_attachment(0, "key", region_attachment(10, "copied"));
 
     let mut target = SkinData::new("target");
-    target.attachments.resize_with(1, Default::default);
-    target.copy_skin(&source);
+    target.copy_skin(&source).unwrap();
 
     assert_eq!(target.bones, vec![1]);
     assert_eq!(target.constraints(), source.constraints());
@@ -551,24 +550,24 @@ fn skin_find_slot_queries_append_like_cpp() {
 fn skin_set_attachment_grows_slot_storage_and_remove_is_noop_on_missing_entries() {
     let mut skin = SkinData::new("growing");
     skin.set_attachment(2, "grown", region_attachment(1, "grown"));
-    assert_eq!(skin.attachments.len(), 3);
+    assert_eq!(skin.attachments.len(), 1);
     assert_eq!(
-        skin.attachments[2]
+        skin.attachments[&2]
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
         vec!["grown"]
     );
-    assert_eq!(skin.attachments[2].len(), 1);
+    assert_eq!(skin.attachments[&2].len(), 1);
 
     skin.remove_attachment(2, "missing");
     assert_eq!(
-        skin.attachments[2]
+        skin.attachments[&2]
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>(),
         vec!["grown"]
     );
     skin.remove_attachment(2, "grown");
-    assert!(skin.attachments[2].is_empty());
+    assert!(!skin.attachments.contains_key(&2));
 }

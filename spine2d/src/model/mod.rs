@@ -42,6 +42,7 @@ impl SkeletonDataId {
 ///
 /// Replaces the process-global monotonic `u32` counter so long-running editors/servers that
 /// repeatedly load/reload skeletons never overflow 16-bit or 32-bit property ID spaces.
+#[cfg(any(test, feature = "json", feature = "binary"))]
 #[derive(Clone, Debug)]
 pub(crate) struct IdAllocator {
     next_attachment_id: u32,
@@ -51,12 +52,14 @@ pub(crate) struct IdAllocator {
     next_sequence_id: u32,
 }
 
+#[cfg(any(test, feature = "json", feature = "binary"))]
 impl Default for IdAllocator {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "json", feature = "binary"))]
 impl IdAllocator {
     pub(crate) fn new() -> Self {
         Self {

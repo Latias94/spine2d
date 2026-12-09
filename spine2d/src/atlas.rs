@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, LoadBudget, LoadLimits};
@@ -28,6 +29,8 @@ impl AtlasId {
 pub struct Atlas {
     id: AtlasId,
     pages: Vec<AtlasPage>,
+    page_path_arcs: Vec<Arc<str>>,
+    page_regions: Vec<Vec<usize>>,
     regions: Vec<AtlasRegion>,
     /// First-match-wins region lookup table preserving upstream `Atlas::findRegion` order.
     region_index: HashMap<String, usize>,
@@ -52,6 +55,10 @@ impl Atlas {
 
     pub fn pages(&self) -> &[AtlasPage] {
         &self.pages
+    }
+
+    pub(crate) fn page_path_arc(&self, page_index: usize) -> Option<&Arc<str>> {
+        self.page_path_arcs.get(page_index)
     }
 
     pub fn regions(&self) -> &[AtlasRegion] {
@@ -95,16 +102,20 @@ impl Atlas {
                 ),
             });
         };
+        if page.width == width && page.height == height {
+            return Ok(());
+        }
         page.width = width;
         page.height = height;
 
         let page_width = width.max(1) as f32;
         let page_height = height.max(1) as f32;
-        for region in &mut self.regions {
-            if region.page != page_index {
-                continue;
+        if let Some(indices) = self.page_regions.get(page_index) {
+            for &region_idx in indices {
+                if let Some(region) = self.regions.get_mut(region_idx) {
+                    region.recompute_uvs(page_width, page_height, self.v_flipped);
+                }
             }
-            region.recompute_uvs(page_width, page_height, self.v_flipped);
         }
         Ok(())
     }
@@ -195,12 +206,14 @@ pub struct AtlasRegion {
 
 impl AtlasRegion {
     fn recompute_uvs(&mut self, page_width: f32, page_height: f32, v_flipped: bool) {
+        let x2 = u64::from(self.x) + u64::from(self.packed_width);
+        let y2 = u64::from(self.y) + u64::from(self.packed_height);
         self.u = self.x as f32 / page_width;
         self.v = self.y as f32 / page_height;
-        self.u2 = (self.x + self.packed_width) as f32 / page_width;
-        self.v2 = (self.y + self.packed_height) as f32 / page_height;
-        self.region_width = ((self.u2 - self.u) * page_width).abs() as u32;
-        self.region_height = ((self.v2 - self.v) * page_height).abs() as u32;
+        self.u2 = x2 as f32 / page_width;
+        self.v2 = y2 as f32 / page_height;
+        self.region_width = self.packed_width;
+        self.region_height = self.packed_height;
         if v_flipped {
             self.v = 1.0 - self.v;
             self.v2 = 1.0 - self.v2;
@@ -307,10 +320,12 @@ impl AtlasRegion {
 fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
     let mut budget = LoadBudget::new(*limits);
     let mut pages = Vec::new();
+    let mut page_path_arcs = Vec::new();
+    let mut page_regions: Vec<Vec<usize>> = Vec::new();
     let mut regions = Vec::new();
     let mut region_index = HashMap::new();
 
-    fn finalize_region(mut region: AtlasRegion, page: &AtlasPage) -> AtlasRegion {
+    fn finalize_region(mut region: AtlasRegion, page: &AtlasPage) -> Result<AtlasRegion, Error> {
         if region.original_width == 0 && region.original_height == 0 {
             region.original_width = region.packed_width;
             region.original_height = region.packed_height;
@@ -318,31 +333,38 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
         if region.degrees == 90 {
             std::mem::swap(&mut region.packed_width, &mut region.packed_height);
         }
+        if region.x.checked_add(region.packed_width).is_none()
+            || region.y.checked_add(region.packed_height).is_none()
+        {
+            return Err(Error::AtlasParse {
+                message: format!(
+                    "atlas region '{}' bounds overflow u32 (x={}, y={}, packed={}x{})",
+                    region.name, region.x, region.y, region.packed_width, region.packed_height
+                ),
+            });
+        }
         let page_width = page.width.max(1) as f32;
         let page_height = page.height.max(1) as f32;
         region.recompute_uvs(page_width, page_height, false);
-        region
+        Ok(region)
     }
 
-    let lines = input.lines().map(str::trim).collect::<Vec<_>>();
-    let mut cursor = 0;
+    let mut lines = input.lines().map(str::trim).peekable();
 
-    while cursor < lines.len() && lines[cursor].is_empty() {
-        cursor += 1;
+    while matches!(lines.peek(), Some(l) if l.is_empty()) {
+        lines.next();
     }
 
     // Skip optional file-level key: value headers before the first page.
-    while cursor < lines.len() && parse_entry(lines[cursor]).is_some() {
-        cursor += 1;
+    while matches!(lines.peek(), Some(l) if parse_entry(l).is_some()) {
+        lines.next();
     }
 
     let mut current_page: Option<usize> = None;
 
-    while cursor < lines.len() {
-        let line = lines[cursor];
+    while let Some(line) = lines.next() {
         if line.is_empty() {
             current_page = None;
-            cursor += 1;
             continue;
         }
 
@@ -381,12 +403,12 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
                 region_width: 0,
                 region_height: 0,
             };
-            cursor += 1;
 
-            while cursor < lines.len() {
-                let Some((key, value)) = parse_entry(lines[cursor]) else {
+            while let Some(&entry_line) = lines.peek() {
+                let Some((key, value)) = parse_entry(entry_line) else {
                     break;
                 };
+                lines.next();
 
                 match key {
                     "rotate" => {
@@ -446,18 +468,24 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
                         region.index = value.parse().unwrap_or(-1);
                     }
                     _ => {
+                        let parsed_values = parse_region_values(value);
+                        budget.charge_bytes(
+                            std::mem::size_of::<String>()
+                                + key.len()
+                                + parsed_values.len() * std::mem::size_of::<f32>(),
+                            "atlas region custom field",
+                        )?;
                         region.custom_names.push(key.to_string());
-                        region.custom_values.extend(parse_region_values(value));
+                        region.custom_values.extend(parsed_values);
                     }
                 }
-
-                cursor += 1;
             }
 
             let idx = regions.len();
             region_index.entry(region.name.clone()).or_insert(idx);
             let page = &pages[page_index];
-            regions.push(finalize_region(region, page));
+            regions.push(finalize_region(region, page)?);
+            page_regions[page_index].push(idx);
         } else {
             budget.check_count(
                 "max_atlas_pages",
@@ -471,6 +499,8 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
             )?;
 
             let page_index = pages.len();
+            page_path_arcs.push(Arc::<str>::from(line));
+            page_regions.push(Vec::new());
             pages.push(AtlasPage {
                 name: line.to_string(),
                 texture_path: line.to_string(),
@@ -486,12 +516,12 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
                 custom_fields: Vec::new(),
             });
             current_page = Some(page_index);
-            cursor += 1;
 
-            while cursor < lines.len() {
-                let Some((key, value)) = parse_entry(lines[cursor]) else {
+            while let Some(&entry_line) = lines.peek() {
+                let Some((key, value)) = parse_entry(entry_line) else {
                     break;
                 };
+                lines.next();
 
                 match key {
                     "format" => {
@@ -523,13 +553,15 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
                         pages[page_index].pma = matches!(value, "true");
                     }
                     _ => {
+                        budget.charge_bytes(
+                            std::mem::size_of::<(String, String)>() + key.len() + value.len(),
+                            "atlas page custom field",
+                        )?;
                         pages[page_index]
                             .custom_fields
                             .push((key.to_string(), value.to_string()));
                     }
                 }
-
-                cursor += 1;
             }
         }
     }
@@ -543,6 +575,8 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
     Ok(Atlas {
         id: AtlasId::next(),
         pages,
+        page_path_arcs,
+        page_regions,
         regions,
         region_index,
         v_flipped: false,

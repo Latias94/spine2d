@@ -1,8 +1,21 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use indexmap::IndexMap;
 
-use super::{AttachmentData, IdAllocator, SkeletonDataId};
+use crate::Error;
+
+use super::{AttachmentData, SkeletonDataId};
+
+/// Process-wide monotonic high-bit attachment ID generator for runtime `SkinData::copy_skin`
+/// clones so independently copied skins never collide on attachment identity.
+static NEXT_COPY_ATTACHMENT_ID: AtomicU32 = AtomicU32::new(1);
+
+fn next_copy_attachment_id() -> u32 {
+    let raw = NEXT_COPY_ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed);
+    0x8000_0000u32 | (raw & 0x7fff_ffffu32)
+}
 
 #[derive(Clone, Debug)]
 pub struct SkinAttachmentEntry<'a> {
@@ -59,14 +72,14 @@ impl SkinConstraintEntry {
 }
 
 pub struct SkinAttachmentEntries<'a> {
-    slots: std::iter::Enumerate<std::slice::Iter<'a, IndexMap<String, Arc<AttachmentData>>>>,
+    slots: std::collections::btree_map::Iter<'a, usize, IndexMap<String, Arc<AttachmentData>>>,
     current: Option<(usize, indexmap::map::Iter<'a, String, Arc<AttachmentData>>)>,
 }
 
 impl<'a> SkinAttachmentEntries<'a> {
-    fn new(attachments: &'a [IndexMap<String, Arc<AttachmentData>>]) -> Self {
+    fn new(attachments: &'a BTreeMap<usize, IndexMap<String, Arc<AttachmentData>>>) -> Self {
         Self {
-            slots: attachments.iter().enumerate(),
+            slots: attachments.iter(),
             current: None,
         }
     }
@@ -90,7 +103,7 @@ impl<'a> Iterator for SkinAttachmentEntries<'a> {
             self.current = self
                 .slots
                 .next()
-                .map(|(slot_index, slot_map)| (slot_index, slot_map.iter()));
+                .map(|(&slot_index, slot_map)| (slot_index, slot_map.iter()));
             self.current.as_ref()?;
         }
     }
@@ -98,19 +111,19 @@ impl<'a> Iterator for SkinAttachmentEntries<'a> {
 
 /// Skin attachment, bone, and constraint table.
 ///
-/// Preserves the exact insertion order of constraints across all 5 constraint kinds and stores
-/// attachments as `Arc<AttachmentData>` so [`Self::add_skin`] shares attachments cheaply (matching
-/// upstream `Skin::addSkin`) while [`Self::copy_skin`] produces independent copies / linked meshes
-/// (matching upstream `Skin::copySkin`).
+/// Uses sparse per-slot buckets so skeletons with many slots and sparse skins consume memory
+/// proportional only to populated slots. Preserves the exact insertion order of constraints across
+/// all 5 constraint kinds and stores attachments as `Arc<AttachmentData>` so [`Self::add_skin`]
+/// shares attachments cheaply (matching upstream `Skin::addSkin`) while [`Self::copy_skin`]
+/// produces independent copies / linked meshes (matching upstream `Skin::copySkin`).
 #[derive(Clone, Debug)]
 pub struct SkinData {
     pub(crate) skeleton_data_id: Option<SkeletonDataId>,
     pub(crate) name: Arc<str>,
     pub(crate) color: [f32; 4],
-    pub(crate) attachments: Vec<IndexMap<String, Arc<AttachmentData>>>,
+    pub(crate) attachments: BTreeMap<usize, IndexMap<String, Arc<AttachmentData>>>,
     pub(crate) bones: Vec<usize>,
     pub(crate) constraints: Vec<SkinConstraintEntry>,
-    pub(crate) copy_id_alloc: IdAllocator,
 }
 
 impl SkinData {
@@ -121,10 +134,9 @@ impl SkinData {
             skeleton_data_id: None,
             name: name.into(),
             color: Self::DEFAULT_COLOR,
-            attachments: Vec::new(),
+            attachments: BTreeMap::new(),
             bones: Vec::new(),
             constraints: Vec::new(),
-            copy_id_alloc: IdAllocator::new(),
         }
     }
 
@@ -176,9 +188,22 @@ impl SkinData {
         &mut self.bones
     }
 
+    fn check_compatible_owner(&self, other: &SkinData, context: &'static str) -> Result<(), Error> {
+        if let (Some(expected), Some(actual)) = (self.skeleton_data_id, other.skeleton_data_id)
+            && expected != actual
+        {
+            return Err(Error::SkeletonDataMismatch { context });
+        }
+        Ok(())
+    }
+
     /// Merges `other` into `self` by sharing attachment `Arc`s (O(1) per attachment, matching
     /// upstream `Skin::addSkin`).
-    pub fn add_skin(&mut self, other: &SkinData) {
+    ///
+    /// Fails atomically with [`Error::SkeletonDataMismatch`] if both skins are bound to different
+    /// [`crate::SkeletonData`] instances.
+    pub fn add_skin(&mut self, other: &SkinData) -> Result<(), Error> {
+        self.check_compatible_owner(other, "SkinData::add_skin")?;
         if self.skeleton_data_id.is_none() {
             self.skeleton_data_id = other.skeleton_data_id;
         }
@@ -192,21 +217,23 @@ impl SkinData {
                 self.constraints.push(entry);
             }
         }
-        if self.attachments.len() < other.attachments.len() {
-            self.attachments
-                .resize_with(other.attachments.len(), IndexMap::new);
-        }
-        for (slot_index, slot_map) in other.attachments.iter().enumerate() {
+        for (&slot_index, slot_map) in &other.attachments {
+            let dst = self.attachments.entry(slot_index).or_default();
             for (key, attachment) in slot_map {
-                self.attachments[slot_index].insert(key.clone(), Arc::clone(attachment));
+                dst.insert(key.clone(), Arc::clone(attachment));
             }
         }
+        Ok(())
     }
 
     /// Copies all bones, constraints, and attachments from `other` into `self` (creating linked
     /// mesh copies for `MeshAttachmentData` and fresh copies for all other attachment types,
     /// matching upstream `Skin::copySkin`).
-    pub fn copy_skin(&mut self, other: &SkinData) {
+    ///
+    /// Fails atomically with [`Error::SkeletonDataMismatch`] if both skins are bound to different
+    /// [`crate::SkeletonData`] instances.
+    pub fn copy_skin(&mut self, other: &SkinData) -> Result<(), Error> {
+        self.check_compatible_owner(other, "SkinData::copy_skin")?;
         if self.skeleton_data_id.is_none() {
             self.skeleton_data_id = other.skeleton_data_id;
         }
@@ -220,18 +247,15 @@ impl SkinData {
                 self.constraints.push(entry);
             }
         }
-        if self.attachments.len() < other.attachments.len() {
-            self.attachments
-                .resize_with(other.attachments.len(), IndexMap::new);
-        }
-        // Start local copy IDs above the high bit range to guarantee no collision with loaded IDs.
-        for (slot_index, slot_map) in other.attachments.iter().enumerate() {
+        for (&slot_index, slot_map) in &other.attachments {
+            let dst = self.attachments.entry(slot_index).or_default();
             for (key, attachment) in slot_map {
-                let copy_id = 0x8000_0000u32 | self.copy_id_alloc.next_attachment_id();
+                let copy_id = next_copy_attachment_id();
                 let copied = Arc::new(attachment.copy_for_skin(copy_id));
-                self.attachments[slot_index].insert(key.clone(), copied);
+                dst.insert(key.clone(), copied);
             }
         }
+        Ok(())
     }
 
     pub fn set_attachment(
@@ -240,10 +264,10 @@ impl SkinData {
         attachment_name: impl Into<String>,
         attachment: impl Into<Arc<AttachmentData>>,
     ) {
-        if self.attachments.len() <= slot_index {
-            self.attachments.resize_with(slot_index + 1, IndexMap::new);
-        }
-        self.attachments[slot_index].insert(attachment_name.into(), attachment.into());
+        self.attachments
+            .entry(slot_index)
+            .or_default()
+            .insert(attachment_name.into(), attachment.into());
     }
 
     pub fn attachment(&self, slot_index: usize, attachment_name: &str) -> Option<&AttachmentData> {
@@ -257,12 +281,12 @@ impl SkinData {
         attachment_name: &str,
     ) -> Option<&Arc<AttachmentData>> {
         self.attachments
-            .get(slot_index)
+            .get(&slot_index)
             .and_then(|slot_map| slot_map.get(attachment_name))
     }
 
     pub fn find_names_for_slot(&self, slot_index: usize, names: &mut Vec<String>) {
-        if let Some(slot_map) = self.attachments.get(slot_index) {
+        if let Some(slot_map) = self.attachments.get(&slot_index) {
             names.extend(slot_map.keys().cloned());
         }
     }
@@ -272,14 +296,20 @@ impl SkinData {
         slot_index: usize,
         attachments: &mut Vec<&'a AttachmentData>,
     ) {
-        if let Some(slot_map) = self.attachments.get(slot_index) {
+        if let Some(slot_map) = self.attachments.get(&slot_index) {
             attachments.extend(slot_map.values().map(Arc::as_ref));
         }
     }
 
     pub fn remove_attachment(&mut self, slot_index: usize, attachment_name: &str) {
-        if let Some(slot_map) = self.attachments.get_mut(slot_index) {
+        let should_remove_bucket = if let Some(slot_map) = self.attachments.get_mut(&slot_index) {
             slot_map.shift_remove(attachment_name);
+            slot_map.is_empty()
+        } else {
+            false
+        };
+        if should_remove_bucket {
+            self.attachments.remove(&slot_index);
         }
     }
 }

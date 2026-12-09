@@ -196,10 +196,18 @@ fn parse_vertices(
         return Ok(MeshVertices::Unweighted(out));
     }
 
+    budget.charge_elements::<Vec<VertexWeight>>(vertex_count, context)?;
     let mut rows: Vec<Vec<VertexWeight>> = Vec::with_capacity(vertex_count);
     let mut i = 0usize;
     let mut total_weights = 0usize;
     while i < raw.len() {
+        if rows.len() >= vertex_count {
+            return Err(Error::JsonParse {
+                message: format!(
+                    "{context}: weighted vertex rows exceed declared vertexCount {vertex_count}"
+                ),
+            });
+        }
         let count_f = raw[i];
         i += 1;
         if !count_f.is_finite() || count_f < 0.0 || count_f.fract() != 0.0 {
@@ -259,7 +267,7 @@ fn parse_vertices(
 pub(crate) fn parse_skins_and_attachments(
     skins_def: Option<SkinsDef>,
     data_id: SkeletonDataId,
-    slot_count: usize,
+    _slot_count: usize,
     bone_index: &HashMap<String, usize>,
     slot_index: &HashMap<String, usize>,
     constraints: &ParsedConstraints,
@@ -387,15 +395,17 @@ pub(crate) fn parse_skins_and_attachments(
                 .push(SkinConstraintEntry::new(SkinConstraintKind::Slider, idx));
         }
 
-        if !skin_def.attachments.is_empty() && slot_count > 0 {
-            skin.attachments.resize_with(slot_count, IndexMap::new);
-        }
-
         let mut attachment_count = 0usize;
         for (slot_name, slot_attachments) in skin_def.attachments {
             let slot_idx = *slot_index.get(&slot_name).ok_or_else(|| Error::JsonParse {
                 message: format!("unknown slot '{slot_name}' in skin '{}'", skin_def.name),
             })?;
+            if !slot_attachments.is_empty() && !skin.attachments.contains_key(&slot_idx) {
+                budget.charge_bytes(
+                    std::mem::size_of::<IndexMap<String, Arc<AttachmentData>>>(),
+                    &format!("skin '{}' slot bucket", skin_def.name),
+                )?;
+            }
 
             for (placeholder, def) in slot_attachments {
                 attachment_count += 1;
@@ -669,7 +679,7 @@ fn find_attachment_key_in_skin<'a>(
     slot_index: usize,
     source: &str,
 ) -> Option<&'a str> {
-    let slot_map = skin.attachments.get(slot_index)?;
+    let slot_map = skin.attachments.get(&slot_index)?;
     if let Some((key, _)) = slot_map.get_key_value(source) {
         return Some(key.as_str());
     }
@@ -759,15 +769,16 @@ fn resolve_linked_meshes(
         pending_lookup.insert((p.skin_index, p.slot_index, p.placeholder.as_str()), i);
     }
 
-    let mut resolved = vec![false; pending.len()];
+    let mut resolved_depth = vec![0usize; pending.len()];
     let mut chain = Vec::new();
 
     for start in 0..pending.len() {
-        if resolved[start] {
+        if resolved_depth[start] > 0 {
             continue;
         }
         chain.clear();
         let mut cur = start;
+        let mut base_depth = 0usize;
         loop {
             if chain.contains(&cur) {
                 return Err(Error::Validation {
@@ -797,16 +808,28 @@ fn resolve_linked_meshes(
             )?;
             if let Some(&next) =
                 pending_lookup.get(&(src_skin_idx, p.source_slot_index, src_key.as_str()))
-                && !resolved[next]
             {
-                cur = next;
-                continue;
+                if resolved_depth[next] == 0 {
+                    cur = next;
+                    continue;
+                }
+                base_depth = resolved_depth[next];
+                let total_depth = chain.len() + base_depth;
+                if total_depth > max_depth {
+                    return Err(Error::LimitExceeded {
+                        limit: "max_linked_mesh_depth",
+                        actual: total_depth,
+                        max: max_depth,
+                        context: format!("linked mesh '{}'", pending[start].placeholder),
+                    });
+                }
             }
             break;
         }
 
-        // Unwind from root-most linked mesh toward leaf so each link inherits resolved geometry.
-        for &p_idx in chain.iter().rev() {
+        // Unwind from root-most linked mesh toward leaf so each link inherits resolved geometry
+        // while keeping direct source object ID as timeline_attachment_id (SkeletonJson.cpp:569).
+        for (step, &p_idx) in chain.iter().rev().enumerate() {
             let p = &pending[p_idx];
             let (src_skin_idx, src_key) = resolve_source_target(
                 skins,
@@ -817,7 +840,7 @@ fn resolve_linked_meshes(
                 p.source_name.as_str(),
             )?;
 
-            let (geometry, width, height, src_timeline_id) = {
+            let (geometry, width, height, src_object_id) = {
                 let src_att = skins[src_skin_idx]
                     .attachment(p.source_slot_index, &src_key)
                     .ok_or_else(|| Error::JsonParse {
@@ -841,7 +864,7 @@ fn resolve_linked_meshes(
                     Arc::clone(&src_mesh.geometry),
                     src_mesh.width,
                     src_mesh.height,
-                    src_mesh.timeline_attachment_id,
+                    src_mesh.attachment_id,
                 )
             };
 
@@ -849,7 +872,9 @@ fn resolve_linked_meshes(
             // record cross-slot linked mesh slots on the timeline source mesh.
             if p.inherit_timelines
                 && p.slot_index != p.source_slot_index
-                && let Some(slot_map) = skins[src_skin_idx].attachments.get_mut(p.source_slot_index)
+                && let Some(slot_map) = skins[src_skin_idx]
+                    .attachments
+                    .get_mut(&p.source_slot_index)
                 && let Some(src_arc) = slot_map.get_mut(&src_key)
                 && let AttachmentData::Mesh(src_mesh) = Arc::make_mut(src_arc)
                 && !src_mesh.timeline_slots.contains(&p.slot_index)
@@ -857,7 +882,7 @@ fn resolve_linked_meshes(
                 src_mesh.timeline_slots.push(p.slot_index);
             }
 
-            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(p.slot_index)
+            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(&p.slot_index)
                 && let Some(dst_arc) = slot_map.get_mut(&p.placeholder)
                 && let AttachmentData::Mesh(dst_mesh) = Arc::make_mut(dst_arc)
             {
@@ -865,13 +890,13 @@ fn resolve_linked_meshes(
                 dst_mesh.width = width;
                 dst_mesh.height = height;
                 if p.inherit_timelines {
-                    dst_mesh.timeline_attachment_id = src_timeline_id;
+                    dst_mesh.timeline_attachment_id = src_object_id;
                 } else {
                     dst_mesh.timeline_attachment_id = dst_mesh.attachment_id;
                 }
             }
 
-            resolved[p_idx] = true;
+            resolved_depth[p_idx] = base_depth + step + 1;
         }
     }
 

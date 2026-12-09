@@ -8,6 +8,7 @@ use crate::{AttachmentData, BoundingBoxAttachmentData, Skeleton};
 #[derive(Clone, Debug, Default)]
 pub struct SkeletonBounds {
     slot_indices: Vec<usize>,
+    attachment_ids: Vec<u32>,
     polygons: Vec<Vec<f32>>,
     active_count: usize,
     min_x: f32,
@@ -27,6 +28,7 @@ impl SkeletonBounds {
     /// and [`Self::max_y`] for fast AABB rejection before exact polygon tests.
     pub fn update(&mut self, skeleton: &Skeleton, update_aabb: bool) {
         self.slot_indices.clear();
+        self.attachment_ids.clear();
         self.active_count = 0;
 
         for (slot_index, slot) in skeleton.slots().iter().enumerate() {
@@ -57,6 +59,7 @@ impl SkeletonBounds {
                 2,
             );
             self.slot_indices.push(slot_index);
+            self.attachment_ids.push(bb.attachment_id);
             self.active_count += 1;
         }
 
@@ -138,28 +141,43 @@ impl SkeletonBounds {
 
     /// Returns `true` if the segment `(x1, y1) -> (x2, y2)` intersects the cached AABB.
     pub fn aabb_intersects_segment(&self, x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-        if (x1 <= self.min_x && x2 <= self.min_x)
-            || (y1 <= self.min_y && y2 <= self.min_y)
-            || (x1 >= self.max_x && x2 >= self.max_x)
-            || (y1 >= self.max_y && y2 >= self.max_y)
-        {
+        if self.min_x > self.max_x || self.min_y > self.max_y {
             return false;
         }
-        let m = (y2 - y1) / (x2 - x1);
-        let y = m * (self.min_x - x1) + y1;
-        if y > self.min_y && y < self.max_y {
-            return true;
+        let mut t0 = 0.0f32;
+        let mut t1 = 1.0f32;
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        for (p, q) in [
+            (-dx, x1 - self.min_x),
+            (dx, self.max_x - x1),
+            (-dy, y1 - self.min_y),
+            (dy, self.max_y - y1),
+        ] {
+            if p == 0.0 {
+                if q < 0.0 {
+                    return false;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    if r > t1 {
+                        return false;
+                    }
+                    if r > t0 {
+                        t0 = r;
+                    }
+                } else {
+                    if r < t0 {
+                        return false;
+                    }
+                    if r < t1 {
+                        t1 = r;
+                    }
+                }
+            }
         }
-        let y = m * (self.max_x - x1) + y1;
-        if y > self.min_y && y < self.max_y {
-            return true;
-        }
-        let x = (self.min_y - y1) / m + x1;
-        if x > self.min_x && x < self.max_x {
-            return true;
-        }
-        let x = (self.max_y - y1) / m + x1;
-        x > self.min_x && x < self.max_x
+        t0 <= t1
     }
 
     /// Returns `true` if this AABB overlaps `other`'s AABB.
@@ -187,11 +205,17 @@ impl SkeletonBounds {
         x: f32,
         y: f32,
     ) -> Option<&'a BoundingBoxAttachmentData> {
-        let slot_idx = self.contains_point_slot(x, y)?;
-        match skeleton.slots().get(slot_idx)?.applied_attachment()? {
-            AttachmentData::BoundingBox(bb) => Some(bb),
-            _ => None,
+        for (i, poly) in self.polygons[..self.active_count].iter().enumerate() {
+            if polygon_contains_point(poly, x, y) {
+                let slot_idx = self.slot_indices[i];
+                let cached_id = self.attachment_ids[i];
+                return match skeleton.slots().get(slot_idx)?.applied_attachment()? {
+                    AttachmentData::BoundingBox(bb) if bb.attachment_id == cached_id => Some(bb),
+                    _ => None,
+                };
+            }
         }
+        None
     }
 
     /// Returns the first bounding-box slot index intersected by segment `(x1, y1) -> (x2, y2)`.
@@ -213,16 +237,22 @@ impl SkeletonBounds {
         x2: f32,
         y2: f32,
     ) -> Option<&'a BoundingBoxAttachmentData> {
-        let slot_idx = self.intersects_segment_slot(x1, y1, x2, y2)?;
-        match skeleton.slots().get(slot_idx)?.applied_attachment()? {
-            AttachmentData::BoundingBox(bb) => Some(bb),
-            _ => None,
+        for (i, poly) in self.polygons[..self.active_count].iter().enumerate() {
+            if polygon_intersects_segment(poly, x1, y1, x2, y2) {
+                let slot_idx = self.slot_indices[i];
+                let cached_id = self.attachment_ids[i];
+                return match skeleton.slots().get(slot_idx)?.applied_attachment()? {
+                    AttachmentData::BoundingBox(bb) if bb.attachment_id == cached_id => Some(bb),
+                    _ => None,
+                };
+            }
         }
+        None
     }
 }
 
 pub fn polygon_contains_point(polygon: &[f32], x: f32, y: f32) -> bool {
-    let nn = polygon.len();
+    let nn = polygon.len() & !1;
     if nn < 6 {
         return false;
     }
@@ -247,7 +277,7 @@ pub fn polygon_contains_point(polygon: &[f32], x: f32, y: f32) -> bool {
 }
 
 pub fn polygon_intersects_segment(polygon: &[f32], x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
-    let nn = polygon.len();
+    let nn = polygon.len() & !1;
     if nn < 6 {
         return false;
     }

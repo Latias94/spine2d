@@ -164,7 +164,7 @@ pub(super) fn estimate_path_attachment_scratch_capacities(
     let mut max_curves = 0usize;
 
     for skin in &data.skins {
-        let Some(slot_map) = skin.attachments.get(target_slot_index) else {
+        let Some(slot_map) = skin.attachments.get(&target_slot_index) else {
             continue;
         };
         for attachment in slot_map.values() {

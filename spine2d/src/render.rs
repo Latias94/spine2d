@@ -87,10 +87,6 @@ pub struct SkeletonRenderer {
     world_positions: Vec<f32>,
     uvs_scratch: Vec<f32>,
     path_buf: String,
-    /// Cached `Arc<str>` slices for the most recently rendered `Atlas` so drawing never allocates
-    /// per-batch texture path strings in steady state.
-    cached_atlas_id: Option<AtlasId>,
-    cached_page_paths: Vec<Arc<str>>,
 }
 
 impl Default for SkeletonRenderer {
@@ -111,8 +107,6 @@ impl SkeletonRenderer {
             world_positions: Vec::new(),
             uvs_scratch: Vec::new(),
             path_buf: String::new(),
-            cached_atlas_id: None,
-            cached_page_paths: Vec::new(),
         }
     }
 
@@ -132,7 +126,7 @@ impl SkeletonRenderer {
 
     /// Appends draw calls for `skeleton` into `out` without clearing existing vertices/draws.
     pub fn append(&mut self, skeleton: &Skeleton, atlas: Option<&Atlas>, out: &mut DrawList) {
-        self.sync_atlas_cache(atlas);
+        let v_flipped = atlas.is_some_and(Atlas::is_v_flipped);
         self.clipper.clip_end();
         let mut clip_end_slot: Option<usize> = None;
 
@@ -193,12 +187,7 @@ impl SkeletonRenderer {
                             texture_path,
                             uvs,
                             premultiplied_alpha,
-                        } = resolve_region_material(
-                            atlas,
-                            atlas_region_opt,
-                            attachment_path,
-                            &self.cached_page_paths,
-                        );
+                        } = resolve_region_material(atlas, atlas_region_opt, attachment_path);
 
                         let light_unpma = multiply_rgba(
                             multiply_rgba(skeleton.color(), slot_color),
@@ -346,7 +335,7 @@ impl SkeletonRenderer {
                             texture_path,
                             region_and_page: atlas_region_and_page,
                             premultiplied_alpha: pma,
-                        } = resolve_mesh_material(atlas, attachment_path, &self.cached_page_paths);
+                        } = resolve_mesh_material(atlas, attachment_path);
 
                         let light_unpma =
                             multiply_rgba(multiply_rgba(skeleton.color(), slot_color), mesh.color);
@@ -378,7 +367,7 @@ impl SkeletonRenderer {
                                 let raw_uv =
                                     mesh.geometry.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                                 let uv = atlas_region_and_page
-                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p))
+                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p, v_flipped))
                                     .unwrap_or(raw_uv);
                                 out.vertices.push(Vertex {
                                     position: [
@@ -408,7 +397,7 @@ impl SkeletonRenderer {
                                 let raw_uv =
                                     mesh.geometry.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                                 let uv = atlas_region_and_page
-                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p))
+                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p, v_flipped))
                                     .unwrap_or(raw_uv);
                                 self.uvs_scratch.push(uv[0]);
                                 self.uvs_scratch.push(uv[1]);
@@ -449,25 +438,6 @@ impl SkeletonRenderer {
         }
 
         self.clipper.clip_end();
-    }
-
-    fn sync_atlas_cache(&mut self, atlas: Option<&Atlas>) {
-        let Some(atlas) = atlas else {
-            return;
-        };
-        if self.cached_atlas_id == Some(atlas.id())
-            && self.cached_page_paths.len() == atlas.pages().len()
-        {
-            return;
-        }
-        self.cached_atlas_id = Some(atlas.id());
-        self.cached_page_paths.clear();
-        self.cached_page_paths.extend(
-            atlas
-                .pages()
-                .iter()
-                .map(|p| Arc::<str>::from(p.texture_path.as_str())),
-        );
     }
 }
 
@@ -514,7 +484,6 @@ fn resolve_region_material(
     atlas: Option<&Atlas>,
     atlas_region_opt: Option<&AtlasRegion>,
     fallback_path: &str,
-    cached_page_paths: &[Arc<str>],
 ) -> RegionMaterial {
     const FALLBACK_UVS: [[f32; 2]; 4] = [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
     if let (Some(atlas), Some(atlas_region)) = (atlas, atlas_region_opt) {
@@ -523,8 +492,8 @@ fn resolve_region_material(
             && page.width > 0
             && page.height > 0
         {
-            let path = cached_page_paths
-                .get(page_idx)
+            let path = atlas
+                .page_path_arc(page_idx)
                 .cloned()
                 .unwrap_or_else(|| Arc::<str>::from(page.texture_path.as_str()));
             return RegionMaterial {
@@ -546,11 +515,7 @@ fn resolve_region_material(
 }
 
 #[inline]
-fn resolve_mesh_material<'a>(
-    atlas: Option<&'a Atlas>,
-    attachment_path: &str,
-    cached_page_paths: &[Arc<str>],
-) -> MeshMaterial<'a> {
+fn resolve_mesh_material<'a>(atlas: Option<&'a Atlas>, attachment_path: &str) -> MeshMaterial<'a> {
     if let Some(atlas) = atlas
         && let Some(atlas_region) = atlas.find_region(attachment_path)
     {
@@ -559,8 +524,8 @@ fn resolve_mesh_material<'a>(
             && page.width > 0
             && page.height > 0
         {
-            let path = cached_page_paths
-                .get(page_idx)
+            let path = atlas
+                .page_path_arc(page_idx)
                 .cloned()
                 .unwrap_or_else(|| Arc::<str>::from(page.texture_path.as_str()));
             return MeshMaterial {
@@ -655,6 +620,15 @@ fn append_batch(
     );
 }
 
+#[inline]
+fn pack_rgba8(color: [f32; 4]) -> u32 {
+    let r = (color[0].clamp(0.0, 1.0) * 255.0) as u32;
+    let g = (color[1].clamp(0.0, 1.0) * 255.0) as u32;
+    let b = (color[2].clamp(0.0, 1.0) * 255.0) as u32;
+    let a = (color[3].clamp(0.0, 1.0) * 255.0) as u32;
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_indices_and_draw(
     out: &mut DrawList,
@@ -670,54 +644,74 @@ fn append_indices_and_draw(
     if indices.is_empty() {
         return;
     }
-    let first_index = out.indices.len();
-    out.indices.reserve(indices.len());
-    for &idx in indices {
-        out.indices.push(base + idx);
-    }
 
-    if let Some(last) = out.draws.last_mut() {
-        let expected = last.first_index + last.index_count;
-        let within_index_limit = options
-            .max_indices_per_draw
-            .is_none_or(|max| last.index_count + indices.len() < max);
-        let colors_match = if options.batch_by_color {
-            let last_first = out.indices[last.first_index] as usize;
-            let first_new = base as usize;
-            out.vertices
-                .get(last_first)
-                .zip(out.vertices.get(first_new))
-                .is_some_and(|(a, b)| a.color == b.color && a.dark_color == b.dark_color)
-        } else {
-            true
+    let chunk_limit = options
+        .max_indices_per_draw
+        .map(|max| if max >= 3 { (max / 3) * 3 } else { max.max(1) });
+    let mut offset = 0usize;
+    while offset < indices.len() {
+        let take = match chunk_limit {
+            Some(max) => (indices.len() - offset).min(max),
+            None => indices.len() - offset,
         };
-        let same_texture = match (last.atlas_id, atlas_id, last.page_index, page_index) {
-            (Some(a0), Some(a1), Some(p0), Some(p1)) => a0 == a1 && p0 == p1,
-            (None, None, _, _) => last.texture_path == texture_path,
-            _ => false,
-        };
+        let slice = &indices[offset..offset + take];
+        offset += take;
 
-        if same_texture
-            && last.blend == blend
-            && last.premultiplied_alpha == premultiplied_alpha
-            && expected == first_index
-            && colors_match
-            && within_index_limit
-        {
-            last.index_count += indices.len();
-            return;
+        let first_index = out.indices.len();
+        out.indices.reserve(slice.len());
+        for &idx in slice {
+            out.indices.push(base + idx);
+        }
+
+        let mut merged = false;
+        if let Some(last) = out.draws.last_mut() {
+            let expected = last.first_index + last.index_count;
+            let within_index_limit = options
+                .max_indices_per_draw
+                .is_none_or(|max| last.index_count + slice.len() <= max);
+            let colors_match = if options.batch_by_color {
+                let last_first = out.indices[last.first_index] as usize;
+                let first_new = out.indices[first_index] as usize;
+                out.vertices
+                    .get(last_first)
+                    .zip(out.vertices.get(first_new))
+                    .is_some_and(|(a, b)| {
+                        pack_rgba8(a.color) == pack_rgba8(b.color)
+                            && pack_rgba8(a.dark_color) == pack_rgba8(b.dark_color)
+                    })
+            } else {
+                true
+            };
+            let same_texture = match (last.atlas_id, atlas_id, last.page_index, page_index) {
+                (Some(a0), Some(a1), Some(p0), Some(p1)) => a0 == a1 && p0 == p1,
+                (None, None, _, _) => last.texture_path == texture_path,
+                _ => false,
+            };
+
+            if same_texture
+                && last.blend == blend
+                && last.premultiplied_alpha == premultiplied_alpha
+                && expected == first_index
+                && colors_match
+                && within_index_limit
+            {
+                last.index_count += slice.len();
+                merged = true;
+            }
+        }
+
+        if !merged {
+            out.draws.push(Draw {
+                atlas_id,
+                page_index,
+                texture_path: texture_path.clone(),
+                blend,
+                premultiplied_alpha,
+                first_index,
+                index_count: slice.len(),
+            });
         }
     }
-
-    out.draws.push(Draw {
-        atlas_id,
-        page_index,
-        texture_path,
-        blend,
-        premultiplied_alpha,
-        first_index,
-        index_count: indices.len(),
-    });
 }
 
 fn atlas_region_uvs_for_region_attachment(region: &AtlasRegion) -> [[f32; 2]; 4] {
@@ -732,12 +726,17 @@ fn atlas_region_uvs_for_region_attachment(region: &AtlasRegion) -> [[f32; 2]; 4]
     }
 }
 
-fn map_mesh_uv_to_page(region_uv: [f32; 2], region: &AtlasRegion, page: &AtlasPage) -> [f32; 2] {
+fn map_mesh_uv_to_page(
+    region_uv: [f32; 2],
+    region: &AtlasRegion,
+    page: &AtlasPage,
+    v_flipped: bool,
+) -> [f32; 2] {
     let tex_w = page.width.max(1) as f32;
     let tex_h = page.height.max(1) as f32;
 
-    let mut u = region.u();
-    let mut v = region.v();
+    let mut u = region.x() as f32 / tex_w;
+    let mut v = region.y() as f32 / tex_h;
 
     let ow = region.original_width().max(1) as f32;
     let oh = region.original_height().max(1) as f32;
@@ -746,7 +745,7 @@ fn map_mesh_uv_to_page(region_uv: [f32; 2], region: &AtlasRegion, page: &AtlasPa
     let pw = region.packed_width() as f32;
     let ph = region.packed_height() as f32;
 
-    match region.degrees() {
+    let [out_u, mut out_v] = match region.degrees() {
         90 => {
             u -= (oh - oy - pw) / tex_w;
             v -= (ow - ox - ph) / tex_h;
@@ -778,7 +777,11 @@ fn map_mesh_uv_to_page(region_uv: [f32; 2], region: &AtlasRegion, page: &AtlasPa
             let height = oh / tex_h;
             [u + region_uv[0] * width, v + region_uv[1] * height]
         }
+    };
+    if v_flipped {
+        out_v = 1.0 - out_v;
     }
+    [out_u, out_v]
 }
 
 #[inline]

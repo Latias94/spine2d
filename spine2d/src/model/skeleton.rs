@@ -500,8 +500,33 @@ impl SkeletonData {
         self.default_skin.and_then(|index| self.skins.get(index))
     }
 
+    /// Sets the default skin to a skin belonging to this [`SkeletonData`].
+    ///
+    /// Ignores skins bound to a different [`SkeletonData`]; use [`Self::try_set_default_skin`] for
+    /// explicit error reporting.
     pub fn set_default_skin(&mut self, default_skin: Option<&SkinData>) {
-        self.default_skin = default_skin.and_then(|skin| self.find_skin_index(skin.name()));
+        let _ = self.try_set_default_skin(default_skin);
+    }
+
+    /// Sets the default skin to a skin belonging to this [`SkeletonData`], returning
+    /// [`crate::Error::SkeletonDataMismatch`] if `default_skin` belongs to a different skeleton.
+    pub fn try_set_default_skin(
+        &mut self,
+        default_skin: Option<&SkinData>,
+    ) -> Result<(), crate::Error> {
+        let Some(skin) = default_skin else {
+            self.default_skin = None;
+            return Ok(());
+        };
+        if let Some(skin_owner) = skin.skeleton_data_id()
+            && skin_owner != self.id
+        {
+            return Err(crate::Error::SkeletonDataMismatch {
+                context: "SkeletonData::try_set_default_skin",
+            });
+        }
+        self.default_skin = self.find_skin_index(skin.name());
+        Ok(())
     }
 
     pub fn events(&self) -> &[Arc<EventData>] {

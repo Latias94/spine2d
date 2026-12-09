@@ -150,11 +150,16 @@ pub(crate) fn load_binary_skeleton(
         data.audio_path = input.read_string("header.audioPath")?.unwrap_or_default();
     }
 
-    // 2. String table.
+    // 2. String table (shared Arc<str> entries prevent repeated-reference memory amplification).
     let string_count = input.read_count(1, "strings")?;
-    let mut strings = Vec::with_capacity(string_count);
+    input
+        .budget
+        .charge_elements::<Arc<str>>(string_count, "binary strings")?;
+    let mut strings: Vec<Arc<str>> = Vec::with_capacity(string_count);
     for _ in 0..string_count {
-        strings.push(input.read_string("strings.entry")?.unwrap_or_default());
+        strings.push(Arc::from(
+            input.read_string("strings.entry")?.unwrap_or_default(),
+        ));
     }
 
     // 3. Bones.
@@ -863,7 +868,7 @@ pub(crate) fn load_binary_skeleton(
 )]
 fn read_skin_body(
     input: &mut BinaryInput<'_>,
-    strings: &[String],
+    strings: &[Arc<str>],
     skin_index: usize,
     name: Arc<str>,
     color: [f32; 4],
@@ -881,14 +886,17 @@ fn read_skin_body(
     skin.color = color;
     skin.bones = bones;
     skin.constraints = constraints;
-    if skin_slot_count > 0 && slot_count > 0 {
-        skin.attachments.resize_with(slot_count, IndexMap::new);
-    }
 
     let mut attachment_count = 0usize;
     for _ in 0..skin_slot_count {
         let slot_idx = input.read_index(slot_count, "skin.slotIndex")?;
         let bucket_count = input.read_count(2, "skin.slotAttachments")?;
+        if bucket_count > 0 && !skin.attachments.contains_key(&slot_idx) {
+            input.budget.charge_bytes(
+                std::mem::size_of::<IndexMap<String, Arc<AttachmentData>>>(),
+                &format!("binary skin '{name}' slot bucket"),
+            )?;
+        }
         for _ in 0..bucket_count {
             attachment_count += 1;
             input.budget.check_count(
@@ -936,15 +944,16 @@ fn resolve_binary_linked_meshes(
         pending_lookup.insert((p.skin_index, p.slot_index, p.placeholder.as_str()), i);
     }
 
-    let mut resolved = vec![false; pending.len()];
+    let mut resolved_depth = vec![0usize; pending.len()];
     let mut chain = Vec::new();
 
     for start in 0..pending.len() {
-        if resolved[start] {
+        if resolved_depth[start] > 0 {
             continue;
         }
         chain.clear();
         let mut cur = start;
+        let mut base_depth = 0usize;
         loop {
             if chain.contains(&cur) {
                 return Err(Error::Validation {
@@ -978,17 +987,28 @@ fn resolve_binary_linked_meshes(
                 p.source_skin_index,
                 p.source_slot_index,
                 p.source_name.as_str(),
-            )) && !resolved[next]
-            {
-                cur = next;
-                continue;
+            )) {
+                if resolved_depth[next] == 0 {
+                    cur = next;
+                    continue;
+                }
+                base_depth = resolved_depth[next];
+                let total_depth = chain.len() + base_depth;
+                if total_depth > max_depth {
+                    return Err(Error::LimitExceeded {
+                        limit: "max_linked_mesh_depth",
+                        actual: total_depth,
+                        max: max_depth,
+                        context: format!("binary linked mesh '{}'", pending[start].placeholder),
+                    });
+                }
             }
             break;
         }
 
-        for &p_idx in chain.iter().rev() {
+        for (step, &p_idx) in chain.iter().rev().enumerate() {
             let p = &pending[p_idx];
-            let (geometry, width, height, src_timeline_id) = {
+            let (geometry, width, height, src_object_id) = {
                 let src_att = skins[p.source_skin_index]
                     .attachment(p.source_slot_index, &p.source_name)
                     .ok_or_else(|| Error::BinaryParse {
@@ -1009,7 +1029,7 @@ fn resolve_binary_linked_meshes(
                     Arc::clone(&src_mesh.geometry),
                     src_mesh.width,
                     src_mesh.height,
-                    src_mesh.timeline_attachment_id,
+                    src_mesh.attachment_id,
                 )
             };
 
@@ -1017,7 +1037,7 @@ fn resolve_binary_linked_meshes(
                 && p.slot_index != p.source_slot_index
                 && let Some(slot_map) = skins[p.source_skin_index]
                     .attachments
-                    .get_mut(p.source_slot_index)
+                    .get_mut(&p.source_slot_index)
                 && let Some(src_arc) = slot_map.get_mut(&p.source_name)
                 && let AttachmentData::Mesh(src_mesh) = Arc::make_mut(src_arc)
                 && !src_mesh.timeline_slots.contains(&p.slot_index)
@@ -1025,7 +1045,7 @@ fn resolve_binary_linked_meshes(
                 src_mesh.timeline_slots.push(p.slot_index);
             }
 
-            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(p.slot_index)
+            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(&p.slot_index)
                 && let Some(dst_arc) = slot_map.get_mut(&p.placeholder)
                 && let AttachmentData::Mesh(dst_mesh) = Arc::make_mut(dst_arc)
             {
@@ -1033,13 +1053,13 @@ fn resolve_binary_linked_meshes(
                 dst_mesh.width = width;
                 dst_mesh.height = height;
                 if p.inherit_timelines {
-                    dst_mesh.timeline_attachment_id = src_timeline_id;
+                    dst_mesh.timeline_attachment_id = src_object_id;
                 } else {
                     dst_mesh.timeline_attachment_id = dst_mesh.attachment_id;
                 }
             }
 
-            resolved[p_idx] = true;
+            resolved_depth[p_idx] = base_depth + step + 1;
         }
     }
 

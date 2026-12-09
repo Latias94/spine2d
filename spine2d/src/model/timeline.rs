@@ -798,6 +798,8 @@ impl Animation {
         let mut ids = Vec::with_capacity(self.timelines.len() * 2);
         let mut event_indices = Vec::new();
         let mut has_draw_order = false;
+        let mut seen_bones: std::collections::HashSet<usize> =
+            self.affected_bones.iter().copied().collect();
 
         for (idx, tl) in self.timelines.iter().enumerate() {
             ids.extend_from_slice(tl.property_ids().as_slice());
@@ -806,7 +808,7 @@ impl Animation {
                 Timeline::DrawOrder(_) | Timeline::DrawOrderFolder(_) => has_draw_order = true,
                 Timeline::Bone(b) => {
                     let bone_idx = b.bone_index();
-                    if !self.affected_bones.contains(&bone_idx) {
+                    if seen_bones.insert(bone_idx) {
                         self.affected_bones.push(bone_idx);
                     }
                 }
@@ -881,6 +883,9 @@ impl Animation {
     }
 
     /// Directly applies this animation to `skeleton` (mirroring upstream `Animation::apply`).
+    ///
+    /// If this animation was loaded from a different [`crate::SkeletonData`], returns without
+    /// mutating `skeleton`. Use [`Self::try_apply`] for explicit mismatch error reporting.
     #[expect(
         clippy::too_many_arguments,
         reason = "public API mirrors upstream spine-cpp Animation::apply semantics"
@@ -898,6 +903,47 @@ impl Animation {
         out: bool,
         applied_pose: bool,
     ) {
+        let _ = self.try_apply(
+            skeleton,
+            last_time,
+            time,
+            looped,
+            events,
+            alpha,
+            from,
+            add,
+            out,
+            applied_pose,
+        );
+    }
+
+    /// Directly applies this animation to `skeleton`, returning
+    /// [`crate::Error::SkeletonDataMismatch`] if this animation belongs to a different
+    /// [`crate::SkeletonData`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public API mirrors upstream spine-cpp Animation::apply semantics"
+    )]
+    pub fn try_apply(
+        &self,
+        skeleton: &mut Skeleton,
+        last_time: f32,
+        time: f32,
+        looped: bool,
+        events: Option<&mut Vec<Event>>,
+        alpha: f32,
+        from: MixFrom,
+        add: bool,
+        out: bool,
+        applied_pose: bool,
+    ) -> Result<(), crate::Error> {
+        if let Some(owner) = self.skeleton_data_id
+            && owner != skeleton.data().id()
+        {
+            return Err(crate::Error::SkeletonDataMismatch {
+                context: "Animation::try_apply",
+            });
+        }
         apply_animation_public(
             self,
             skeleton,
@@ -913,6 +959,7 @@ impl Animation {
                 applied_pose,
             },
         );
+        Ok(())
     }
 
     /// Linear frame search matching upstream `Animation::search(frames, target)`.

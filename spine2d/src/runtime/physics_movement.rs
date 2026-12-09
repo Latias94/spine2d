@@ -103,6 +103,14 @@ impl SkeletonPhysicsMovement {
     pub fn reset_position(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let read_rotation = !self.has_last_transform && self.rotation_inheritance != 0.0;
         let t = adapter.read_transform(read_rotation);
+        if !t.x.is_finite() || !t.y.is_finite() || !t.z.is_finite() {
+            self.invalidate_baseline();
+            return;
+        }
+        if read_rotation && !t.rotation.is_finite() {
+            self.invalidate_baseline();
+            return;
+        }
         self.last_x = t.x;
         self.last_y = t.y;
         self.last_z = t.z;
@@ -114,8 +122,16 @@ impl SkeletonPhysicsMovement {
 
     pub fn reset_rotation(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let t = adapter.read_transform(true);
+        if !t.rotation.is_finite() {
+            self.invalidate_baseline();
+            return;
+        }
         self.last_rotation = t.rotation;
         if !self.has_last_transform {
+            if !t.x.is_finite() || !t.y.is_finite() || !t.z.is_finite() {
+                self.invalidate_baseline();
+                return;
+            }
             self.last_x = t.x;
             self.last_y = t.y;
             self.last_z = t.z;
@@ -125,6 +141,10 @@ impl SkeletonPhysicsMovement {
 
     pub fn reset_transform(&mut self, adapter: &impl PhysicsMovementAdapter) {
         let t = adapter.read_transform(true);
+        if !t.x.is_finite() || !t.y.is_finite() || !t.z.is_finite() || !t.rotation.is_finite() {
+            self.invalidate_baseline();
+            return;
+        }
         self.set_last_transform(t.x, t.y, t.z, t.rotation);
     }
 
@@ -147,6 +167,14 @@ impl SkeletonPhysicsMovement {
         }
 
         let t = adapter.read_transform(inherit_rot);
+        if !t.x.is_finite()
+            || !t.y.is_finite()
+            || !t.z.is_finite()
+            || (inherit_rot && !t.rotation.is_finite())
+        {
+            self.invalidate_baseline();
+            return;
+        }
         let current_rot = if inherit_rot {
             t.rotation
         } else {
@@ -161,14 +189,18 @@ impl SkeletonPhysicsMovement {
             if inherit_pos && pos_changed {
                 let cur_skel = adapter.world_to_skeleton(t.x, t.y, t.z);
                 let last_skel = adapter.world_to_skeleton(self.last_x, self.last_y, self.last_z);
-                skeleton.physics_translate(
-                    (cur_skel[0] - last_skel[0]) * self.position_inheritance_x,
-                    (cur_skel[1] - last_skel[1]) * self.position_inheritance_y,
-                );
+                let dx = (cur_skel[0] - last_skel[0]) * self.position_inheritance_x;
+                let dy = (cur_skel[1] - last_skel[1]) * self.position_inheritance_y;
+                if dx.is_finite() && dy.is_finite() {
+                    skeleton.physics_translate(dx, dy);
+                }
             }
             if inherit_rot && current_rot != self.last_rotation {
                 let delta = rotation_delta(current_rot, self.last_rotation);
-                skeleton.physics_rotate(0.0, 0.0, delta * self.rotation_inheritance);
+                let rot = delta * self.rotation_inheritance;
+                if rot.is_finite() {
+                    skeleton.physics_rotate(0.0, 0.0, rot);
+                }
             }
         }
 

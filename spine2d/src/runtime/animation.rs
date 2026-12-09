@@ -370,31 +370,23 @@ pub(crate) fn apply_rotate_mixed(
     pose.rotation = r1 + total * alpha;
 }
 
-pub(crate) fn collect_animation_events(
-    timeline: &EventTimeline,
-    mut last_time: f32,
+fn collect_animation_events_single_range(
+    events: &[Event],
+    last_time: f32,
     time: f32,
     out: &mut Vec<Event>,
 ) {
-    let events = timeline.events();
-    if events.is_empty() {
+    if events.is_empty() || last_time >= events[events.len() - 1].time() || time < events[0].time()
+    {
         return;
     }
-
-    if last_time > time {
-        collect_animation_events(timeline, last_time, f32::MAX, out);
-        last_time = -1.0;
-    } else if last_time >= events[events.len() - 1].time() {
-        return;
-    }
-    if time < events[0].time() {
-        return;
-    }
-
     let mut frame_index = if last_time < events[0].time() {
         0
     } else {
         let mut index = search_next_frame(events, last_time, Event::time);
+        if index >= events.len() {
+            return;
+        }
         let frame_time = events[index].time();
         while index > 0 && events[index - 1].time() == frame_time {
             index -= 1;
@@ -408,6 +400,25 @@ pub(crate) fn collect_animation_events(
     }
 }
 
+pub(crate) fn collect_animation_events(
+    timeline: &EventTimeline,
+    last_time: f32,
+    time: f32,
+    out: &mut Vec<Event>,
+) {
+    let events = timeline.events();
+    if events.is_empty() || !last_time.is_finite() || !time.is_finite() {
+        return;
+    }
+
+    if last_time > time {
+        collect_animation_events_single_range(events, last_time, f32::MAX, out);
+        collect_animation_events_single_range(events, -1.0, time, out);
+    } else {
+        collect_animation_events_single_range(events, last_time, time, out);
+    }
+}
+
 pub(crate) fn collect_animation_events_reverse(
     timeline: &EventTimeline,
     duration: f32,
@@ -416,7 +427,11 @@ pub(crate) fn collect_animation_events_reverse(
     out: &mut Vec<Event>,
 ) {
     let events = timeline.events();
-    if events.is_empty() {
+    if events.is_empty()
+        || !duration.is_finite()
+        || !animation_last.is_finite()
+        || !animation_time.is_finite()
+    {
         return;
     }
 
@@ -1933,6 +1948,10 @@ fn apply_deform(
         return;
     }
 
+    if !time.is_finite() {
+        return;
+    }
+
     if time < timeline.frames[0].time {
         apply_deform_before_first_slot(
             timeline,
@@ -1963,15 +1982,19 @@ fn apply_deform(
             (&timeline.frames[last_index].vertices, None, 0.0)
         } else {
             let frame_index = search_frame_index(&timeline.frames, time, |f| f.time);
-            let prev = &timeline.frames[frame_index];
-            let next = &timeline.frames[frame_index + 1];
-            let denom = next.time - prev.time;
-            let p = if denom.abs() <= 1.0e-12 {
-                0.0
+            if frame_index + 1 >= timeline.frames.len() {
+                (&timeline.frames[frame_index].vertices, None, 0.0)
             } else {
-                curve_value(prev.curve, time, prev.time, 0.0, next.time, 1.0)
-            };
-            (&prev.vertices, Some(&next.vertices), p)
+                let prev = &timeline.frames[frame_index];
+                let next = &timeline.frames[frame_index + 1];
+                let denom = next.time - prev.time;
+                let p = if denom.abs() <= 1.0e-12 {
+                    0.0
+                } else {
+                    curve_value(prev.curve, time, prev.time, 0.0, next.time, 1.0)
+                };
+                (&prev.vertices, Some(&next.vertices), p)
+            }
         };
 
     apply_deform_to_slot(
@@ -2290,38 +2313,55 @@ fn apply_sequence(
         return;
     }
 
+    if !time.is_finite() {
+        return;
+    }
+
     let frame_index = search_frame_index(&timeline.frames, time, |f| f.time);
     let f = &timeline.frames[frame_index];
-    let mut index = f.index;
+    let count64 = i64::from(count);
+    let mut index64 = i64::from(f.index);
     if f.mode != SequenceMode::Hold {
-        let step = if f.delay > 0.0 {
-            ((time - f.time) / f.delay + 0.0001) as i32
+        let step: i64 = if f.delay.is_finite() && f.delay > 0.0 && f.time.is_finite() {
+            let raw = (f64::from(time) - f64::from(f.time)) / f64::from(f.delay) + 0.0001;
+            if raw.is_finite() {
+                raw.clamp(i32::MIN as f64, i32::MAX as f64) as i64
+            } else if raw.is_sign_positive() {
+                i64::from(i32::MAX)
+            } else {
+                i64::from(i32::MIN)
+            }
         } else {
             0
         };
-        index = index.saturating_add(step);
+        index64 = index64.saturating_add(step);
         match f.mode {
             SequenceMode::Hold => {}
-            SequenceMode::Once => index = index.min(count - 1),
-            SequenceMode::Loop => index %= count,
+            SequenceMode::Once => index64 = index64.min(count64 - 1),
+            SequenceMode::Loop => index64 %= count64,
             SequenceMode::PingPong => {
-                let n = (count << 1) - 2;
-                index = if n <= 0 { 0 } else { index % n };
-                if index >= count {
-                    index = n - index;
+                let n = (count64 << 1) - 2;
+                index64 = if n <= 0 { 0 } else { index64 % n };
+                if index64 >= count64 {
+                    index64 = n - index64;
                 }
             }
-            SequenceMode::OnceReverse => index = (count - 1 - index).max(0),
-            SequenceMode::LoopReverse => index = count - 1 - (index % count),
+            SequenceMode::OnceReverse => index64 = (count64 - 1 - index64).max(0),
+            SequenceMode::LoopReverse => index64 = count64 - 1 - (index64 % count64),
             SequenceMode::PingPongReverse => {
-                let n = (count << 1) - 2;
-                index = if n <= 0 { 0 } else { (index + count - 1) % n };
-                if index >= count {
-                    index = n - index;
+                let n = (count64 << 1) - 2;
+                index64 = if n <= 0 {
+                    0
+                } else {
+                    (index64.saturating_add(count64 - 1)) % n
+                };
+                if index64 >= count64 {
+                    index64 = n - index64;
                 }
             }
         }
     }
+    let index = index64.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
 
     set_sequence_slot(
         slots,

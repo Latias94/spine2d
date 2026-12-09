@@ -111,7 +111,9 @@ impl SlotPose {
     ) {
         let same_attachment = match (&self.attachment, &new_attachment) {
             (None, None) => true,
-            (Some(old), Some(new)) => old.attachment_id() == new.attachment_id(),
+            (Some(old), Some(new)) => {
+                Arc::ptr_eq(old, new) && old.attachment_id() == new.attachment_id()
+            }
             _ => false,
         };
         if same_attachment {

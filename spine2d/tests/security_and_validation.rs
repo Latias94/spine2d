@@ -123,9 +123,9 @@ fn assert_skeleton_limits(
     check!(max_sequence_count, 1);
     check!(max_sequence_digits, 1);
 
-    // Each table fits individually, but the total exceeds the limit at the slot table.
+    // Each table fits individually, but the cumulative budget exceeds max_decoded_bytes.
     let limits = LoadLimits {
-        max_decoded_bytes: 2 * std::mem::size_of::<spine2d::BoneData>() + 32,
+        max_decoded_bytes: 2 * std::mem::size_of::<spine2d::BoneData>() + 64,
         ..LoadLimits::default()
     };
     assert!(matches!(load(limits), Err(Error::LimitExceeded {

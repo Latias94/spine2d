@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use crate::Error;
 
 use super::{
@@ -9,6 +12,41 @@ fn val_err(msg: impl Into<String>) -> Error {
     Error::Validation {
         message: msg.into(),
     }
+}
+
+fn validate_frame_times(times: impl IntoIterator<Item = f32>, context: &str) -> Result<(), Error> {
+    for (idx, t) in times.into_iter().enumerate() {
+        if !t.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite timestamp {t} at frame {idx}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_permutation(indices: &[usize], len: usize, context: &str) -> Result<(), Error> {
+    if indices.len() != len {
+        return Err(val_err(format!(
+            "{context}: permutation length {} != expected {len}",
+            indices.len()
+        )));
+    }
+    let mut seen = vec![false; len];
+    for &idx in indices {
+        if idx >= len {
+            return Err(val_err(format!(
+                "{context}: index {idx} out of bounds (len: {len})"
+            )));
+        }
+        if seen[idx] {
+            return Err(val_err(format!(
+                "{context}: duplicate index {idx} breaks permutation invariant"
+            )));
+        }
+        seen[idx] = true;
+    }
+    Ok(())
 }
 
 fn validate_mesh_vertices(
@@ -60,13 +98,35 @@ impl SkeletonData {
         let bone_count = self.bones.len();
         let slot_count = self.slots.len();
 
-        // 1. Bones: index consistency, parent bounds, and iterative 3-color DAG acyclicity check.
+        // 1. Bones: index consistency, finite setup pose, parent bounds, and iterative 3-color DAG acyclicity check.
         for (i, bone) in self.bones.iter().enumerate() {
             if bone.index != i {
                 return Err(val_err(format!(
                     "bone '{}' index mismatch: expected {i}, got {}",
                     bone.name, bone.index
                 )));
+            }
+            if !bone.length.is_finite() {
+                return Err(val_err(format!(
+                    "bone '{}' has non-finite length {}",
+                    bone.name, bone.length
+                )));
+            }
+            for (field, val) in [
+                ("x", bone.x),
+                ("y", bone.y),
+                ("rotation", bone.rotation),
+                ("scale_x", bone.scale_x),
+                ("scale_y", bone.scale_y),
+                ("shear_x", bone.shear_x),
+                ("shear_y", bone.shear_y),
+            ] {
+                if !val.is_finite() {
+                    return Err(val_err(format!(
+                        "bone '{}' has non-finite setup {field}: {val}",
+                        bone.name
+                    )));
+                }
             }
             if let Some(parent) = bone.parent
                 && parent >= bone_count
@@ -134,6 +194,7 @@ impl SkeletonData {
             )));
         }
 
+        let mut validated_geometries: HashSet<usize> = HashSet::new();
         for skin in &self.skins {
             for &b in &skin.bones {
                 if b >= bone_count {
@@ -158,14 +219,13 @@ impl SkeletonData {
                     )));
                 }
             }
-            if skin.attachments.len() > slot_count {
-                return Err(val_err(format!(
-                    "skin '{}' has attachment bucket for slot {} beyond slot count {slot_count}",
-                    skin.name,
-                    skin.attachments.len() - 1
-                )));
-            }
-            for (slot_idx, bucket) in skin.attachments.iter().enumerate() {
+            for (&slot_idx, bucket) in &skin.attachments {
+                if slot_idx >= slot_count {
+                    return Err(val_err(format!(
+                        "skin '{}' has attachment bucket for slot {slot_idx} beyond slot count {slot_count}",
+                        skin.name
+                    )));
+                }
                 for (placeholder, att) in bucket {
                     let ctx = format!(
                         "skin '{}', slot {slot_idx}, attachment '{placeholder}'",
@@ -176,30 +236,55 @@ impl SkeletonData {
                             if r.sequence.count == 0 {
                                 return Err(val_err(format!("{ctx}: sequence count must be >= 1")));
                             }
+                            for (field, val) in [
+                                ("x", r.x),
+                                ("y", r.y),
+                                ("rotation", r.rotation),
+                                ("scale_x", r.scale_x),
+                                ("scale_y", r.scale_y),
+                                ("width", r.width),
+                                ("height", r.height),
+                            ] {
+                                if !val.is_finite() {
+                                    return Err(val_err(format!(
+                                        "{ctx}: non-finite region {field}: {val}"
+                                    )));
+                                }
+                            }
                         }
                         AttachmentData::Mesh(m) => {
                             if m.sequence.count == 0 {
                                 return Err(val_err(format!("{ctx}: sequence count must be >= 1")));
                             }
-                            validate_mesh_vertices(&m.geometry.vertices, bone_count, &ctx)?;
-                            let vcount = m.geometry.vertices.vertex_count();
-                            if m.geometry.uvs.len() != vcount {
-                                return Err(val_err(format!(
-                                    "{ctx}: uvs length {} != vertex count {vcount}",
-                                    m.geometry.uvs.len()
-                                )));
-                            }
-                            if !m.geometry.triangles.len().is_multiple_of(3) {
-                                return Err(val_err(format!(
-                                    "{ctx}: triangles length {} is not a multiple of 3",
-                                    m.geometry.triangles.len()
-                                )));
-                            }
-                            for (ti, &idx) in m.geometry.triangles.iter().enumerate() {
-                                if (idx as usize) >= vcount {
+                            let geom_ptr = Arc::as_ptr(&m.geometry) as usize;
+                            if validated_geometries.insert(geom_ptr) {
+                                validate_mesh_vertices(&m.geometry.vertices, bone_count, &ctx)?;
+                                let vcount = m.geometry.vertices.vertex_count();
+                                if m.geometry.uvs.len() != vcount {
                                     return Err(val_err(format!(
-                                        "{ctx}: triangle index {ti} value {idx} >= vertex count {vcount}"
+                                        "{ctx}: uvs length {} != vertex count {vcount}",
+                                        m.geometry.uvs.len()
                                     )));
+                                }
+                                for (ui, &[u, v]) in m.geometry.uvs.iter().enumerate() {
+                                    if !u.is_finite() || !v.is_finite() {
+                                        return Err(val_err(format!(
+                                            "{ctx}: non-finite UV at vertex {ui} ([{u}, {v}])"
+                                        )));
+                                    }
+                                }
+                                if !m.geometry.triangles.len().is_multiple_of(3) {
+                                    return Err(val_err(format!(
+                                        "{ctx}: triangles length {} is not a multiple of 3",
+                                        m.geometry.triangles.len()
+                                    )));
+                                }
+                                for (ti, &idx) in m.geometry.triangles.iter().enumerate() {
+                                    if (idx as usize) >= vcount {
+                                        return Err(val_err(format!(
+                                            "{ctx}: triangle index {ti} value {idx} >= vertex count {vcount}"
+                                        )));
+                                    }
                                 }
                             }
                             for &tslot in &m.timeline_slots {
@@ -291,9 +376,9 @@ impl SkeletonData {
                     ph.name, ph.bone
                 )));
             }
-            if !ph.step.is_finite() || ph.step <= 0.0 {
+            if !ph.step.is_finite() || ph.step < 1e-6 || ph.step > 1e6 {
                 return Err(val_err(format!(
-                    "Physics constraint '{}' has invalid step {} (must be finite and > 0)",
+                    "Physics constraint '{}' has invalid step {} (must be finite in [1e-6, 1e6])",
                     ph.name, ph.step
                 )));
             }
@@ -343,7 +428,12 @@ impl SkeletonData {
             }
             for tl in &anim.timelines {
                 match tl {
-                    Timeline::Event(_) => {}
+                    Timeline::Event(t) => {
+                        validate_frame_times(
+                            t.events().iter().map(|e| e.time()),
+                            &format!("animation '{}' event timeline", anim.name),
+                        )?;
+                    }
                     Timeline::SlotAttachment(t) => {
                         if t.slot_index >= slot_count {
                             return Err(val_err(format!(
@@ -351,6 +441,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' attachment timeline", anim.name),
+                        )?;
                     }
                     Timeline::Deform(t) => {
                         if t.slot_index >= slot_count {
@@ -359,6 +453,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' deform timeline", anim.name),
+                        )?;
                         for (fi, f) in t.frames.iter().enumerate() {
                             if f.vertices.len() != t.vertex_count {
                                 return Err(val_err(format!(
@@ -377,6 +475,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' sequence timeline", anim.name),
+                        )?;
                     }
                     Timeline::Bone(b) => {
                         let bi = b.bone_index();
@@ -386,20 +488,42 @@ impl SkeletonData {
                                 anim.name
                             )));
                         }
-                        let empty = match b {
-                            BoneTimeline::Rotate(t) => t.frames.is_empty(),
-                            BoneTimeline::Translate(t) => t.frames.is_empty(),
-                            BoneTimeline::TranslateX(t) => t.frames.is_empty(),
-                            BoneTimeline::TranslateY(t) => t.frames.is_empty(),
-                            BoneTimeline::Scale(t) => t.frames.is_empty(),
-                            BoneTimeline::ScaleX(t) => t.frames.is_empty(),
-                            BoneTimeline::ScaleY(t) => t.frames.is_empty(),
-                            BoneTimeline::Shear(t) => t.frames.is_empty(),
-                            BoneTimeline::ShearX(t) => t.frames.is_empty(),
-                            BoneTimeline::ShearY(t) => t.frames.is_empty(),
-                            BoneTimeline::Inherit(t) => t.frames.is_empty(),
-                        };
-                        let _ = empty;
+                        let ctx = format!("animation '{}' bone {bi} timeline", anim.name);
+                        match b {
+                            BoneTimeline::Rotate(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::Translate(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::TranslateX(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::TranslateY(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::Scale(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::ScaleX(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::ScaleY(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::Shear(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::ShearX(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::ShearY(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                            BoneTimeline::Inherit(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
+                            }
+                        }
                     }
                     Timeline::SlotColor(t) => {
                         if t.slot_index >= slot_count {
@@ -408,6 +532,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' color timeline", anim.name),
+                        )?;
                     }
                     Timeline::SlotRgb(t) => {
                         if t.slot_index >= slot_count {
@@ -416,6 +544,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' rgb timeline", anim.name),
+                        )?;
                     }
                     Timeline::SlotAlpha(t) => {
                         if t.slot_index >= slot_count {
@@ -424,6 +556,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' alpha timeline", anim.name),
+                        )?;
                     }
                     Timeline::SlotRgba2(t) => {
                         if t.slot_index >= slot_count {
@@ -432,6 +568,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' rgba2 timeline", anim.name),
+                        )?;
                     }
                     Timeline::SlotRgb2(t) => {
                         if t.slot_index >= slot_count {
@@ -440,6 +580,10 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' rgb2 timeline", anim.name),
+                        )?;
                     }
                     Timeline::IkConstraint(t) => {
                         if t.constraint_index >= self.ik_constraints.len() {
@@ -448,6 +592,10 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' IK timeline", anim.name),
+                        )?;
                     }
                     Timeline::TransformConstraint(t) => {
                         if t.constraint_index >= self.transform_constraints.len() {
@@ -456,12 +604,26 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' transform timeline", anim.name),
+                        )?;
                     }
                     Timeline::PathConstraint(p) => {
+                        let ctx = format!("animation '{}' path timeline", anim.name);
                         let ci = match p {
-                            PathConstraintTimeline::Position(t) => t.constraint_index,
-                            PathConstraintTimeline::Spacing(t) => t.constraint_index,
-                            PathConstraintTimeline::Mix(t) => t.constraint_index,
+                            PathConstraintTimeline::Position(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                t.constraint_index
+                            }
+                            PathConstraintTimeline::Spacing(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                t.constraint_index
+                            }
+                            PathConstraintTimeline::Mix(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                t.constraint_index
+                            }
                         };
                         if ci >= self.path_constraints.len() {
                             return Err(val_err(format!(
@@ -471,6 +633,7 @@ impl SkeletonData {
                         }
                     }
                     Timeline::PhysicsConstraint(p) => {
+                        let ctx = format!("animation '{}' physics timeline", anim.name);
                         let ci = match p {
                             PhysicsConstraintTimeline::Inertia(t)
                             | PhysicsConstraintTimeline::Strength(t)
@@ -478,7 +641,10 @@ impl SkeletonData {
                             | PhysicsConstraintTimeline::Mass(t)
                             | PhysicsConstraintTimeline::Wind(t)
                             | PhysicsConstraintTimeline::Gravity(t)
-                            | PhysicsConstraintTimeline::Mix(t) => t.constraint_index,
+                            | PhysicsConstraintTimeline::Mix(t) => {
+                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                t.constraint_index
+                            }
                         };
                         if ci < -1 || (ci >= 0 && (ci as usize) >= self.physics_constraints.len()) {
                             return Err(val_err(format!(
@@ -495,6 +661,10 @@ impl SkeletonData {
                                 anim.name
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().copied(),
+                            &format!("animation '{}' physics reset timeline", anim.name),
+                        )?;
                     }
                     Timeline::SliderTime(t) | Timeline::SliderMix(t) => {
                         if t.constraint_index >= self.slider_constraints.len() {
@@ -503,29 +673,32 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' slider timeline", anim.name),
+                        )?;
                     }
                     Timeline::DrawOrder(t) => {
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' drawOrder timeline", anim.name),
+                        )?;
                         for (fi, f) in t.frames.iter().enumerate() {
                             if let Some(order) = &f.draw_order_to_setup_index {
-                                if order.len() != slot_count {
-                                    return Err(val_err(format!(
-                                        "animation '{}' drawOrder frame {fi} length {} != slot count {slot_count}",
-                                        anim.name,
-                                        order.len()
-                                    )));
-                                }
-                                for &s in order {
-                                    if s >= slot_count {
-                                        return Err(val_err(format!(
-                                            "animation '{}' drawOrder frame {fi} slot {s} out of bounds",
-                                            anim.name
-                                        )));
-                                    }
-                                }
+                                validate_permutation(
+                                    order,
+                                    slot_count,
+                                    &format!("animation '{}' drawOrder frame {fi}", anim.name),
+                                )?;
                             }
                         }
                     }
                     Timeline::DrawOrderFolder(t) => {
+                        validate_frame_times(
+                            t.frames.iter().map(|f| f.time),
+                            &format!("animation '{}' drawOrder folder timeline", anim.name),
+                        )?;
+                        let mut seen_slots = vec![false; slot_count];
                         for &s in &t.slots {
                             if s >= slot_count {
                                 return Err(val_err(format!(
@@ -533,26 +706,24 @@ impl SkeletonData {
                                     anim.name
                                 )));
                             }
+                            if seen_slots[s] {
+                                return Err(val_err(format!(
+                                    "animation '{}' drawOrder folder contains duplicate slot {s}",
+                                    anim.name
+                                )));
+                            }
+                            seen_slots[s] = true;
                         }
                         for (fi, f) in t.frames.iter().enumerate() {
                             if let Some(order) = &f.folder_draw_order {
-                                if order.len() != t.slots.len() {
-                                    return Err(val_err(format!(
-                                        "animation '{}' drawOrder folder frame {fi} length {} != folder slot count {}",
-                                        anim.name,
-                                        order.len(),
-                                        t.slots.len()
-                                    )));
-                                }
-                                for &s in order {
-                                    if s >= t.slots.len() {
-                                        return Err(val_err(format!(
-                                            "animation '{}' drawOrder folder frame {fi} folder slot index {s} out of bounds (folder slots: {})",
-                                            anim.name,
-                                            t.slots.len()
-                                        )));
-                                    }
-                                }
+                                validate_permutation(
+                                    order,
+                                    t.slots.len(),
+                                    &format!(
+                                        "animation '{}' drawOrder folder frame {fi}",
+                                        anim.name
+                                    ),
+                                )?;
                             }
                         }
                     }

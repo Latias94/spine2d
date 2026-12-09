@@ -145,6 +145,8 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
     ordered.sort_by_key(|c| c.order);
 
     let mut stack = Vec::<usize>::new();
+    let mut in_stack = vec![false; bone_count];
+    let mut reset_stack = Vec::<usize>::new();
 
     for item in ordered {
         match item.kind {
@@ -152,7 +154,14 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                 let Some(ik) = skeleton.ik_constraints.get(item.index) else {
                     continue;
                 };
-                sort_bone(skeleton, ik.target, &mut sorted, &mut out, &mut stack);
+                sort_bone(
+                    skeleton,
+                    ik.target,
+                    &mut sorted,
+                    &mut out,
+                    &mut stack,
+                    &mut in_stack,
+                );
                 let Some(&parent_bone_index) = ik.bones.first() else {
                     continue;
                 };
@@ -162,12 +171,13 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     &mut sorted,
                     &mut out,
                     &mut stack,
+                    &mut in_stack,
                 );
                 out.push(UpdateCacheItem::Ik(item.index));
                 if parent_bone_index < sorted.len() {
                     sorted[parent_bone_index] = false;
                 }
-                sort_reset_children(skeleton, parent_bone_index, &mut sorted);
+                sort_reset_children(skeleton, parent_bone_index, &mut sorted, &mut reset_stack);
                 for &b in &ik.bones {
                     if let Some(flag) = constrained_bones.get_mut(b) {
                         *flag = true;
@@ -182,17 +192,31 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     continue;
                 };
                 if !data.local_source {
-                    sort_bone(skeleton, c.source, &mut sorted, &mut out, &mut stack);
+                    sort_bone(
+                        skeleton,
+                        c.source,
+                        &mut sorted,
+                        &mut out,
+                        &mut stack,
+                        &mut in_stack,
+                    );
                 }
                 let world_target = !data.local_target;
                 if world_target {
                     for &bone_index in &c.bones {
-                        sort_bone(skeleton, bone_index, &mut sorted, &mut out, &mut stack);
+                        sort_bone(
+                            skeleton,
+                            bone_index,
+                            &mut sorted,
+                            &mut out,
+                            &mut stack,
+                            &mut in_stack,
+                        );
                     }
                 }
                 out.push(UpdateCacheItem::Transform(item.index));
                 for &bone_index in &c.bones {
-                    sort_reset_children(skeleton, bone_index, &mut sorted);
+                    sort_reset_children(skeleton, bone_index, &mut sorted, &mut reset_stack);
                     if let Some(flag) = constrained_bones.get_mut(bone_index) {
                         *flag = true;
                     }
@@ -221,6 +245,7 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                         &mut sorted,
                         &mut out,
                         &mut stack,
+                        &mut in_stack,
                     );
                 }
                 if let Some(default_skin) = default_skin {
@@ -232,6 +257,7 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                         &mut sorted,
                         &mut out,
                         &mut stack,
+                        &mut in_stack,
                     );
                 }
                 if let Some(att) = slot.pose().attachment() {
@@ -242,15 +268,23 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                         &mut sorted,
                         &mut out,
                         &mut stack,
+                        &mut in_stack,
                     );
                 }
 
                 for &bone_index in &c.bones {
-                    sort_bone(skeleton, bone_index, &mut sorted, &mut out, &mut stack);
+                    sort_bone(
+                        skeleton,
+                        bone_index,
+                        &mut sorted,
+                        &mut out,
+                        &mut stack,
+                        &mut in_stack,
+                    );
                 }
                 out.push(UpdateCacheItem::Path(item.index));
                 for &bone_index in &c.bones {
-                    sort_reset_children(skeleton, bone_index, &mut sorted);
+                    sort_reset_children(skeleton, bone_index, &mut sorted, &mut reset_stack);
                     if let Some(flag) = constrained_bones.get_mut(bone_index) {
                         *flag = true;
                     }
@@ -265,9 +299,16 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                 let Some(c) = skeleton.physics_constraints.get(item.index) else {
                     continue;
                 };
-                sort_bone(skeleton, c.bone, &mut sorted, &mut out, &mut stack);
+                sort_bone(
+                    skeleton,
+                    c.bone,
+                    &mut sorted,
+                    &mut out,
+                    &mut stack,
+                    &mut in_stack,
+                );
                 out.push(UpdateCacheItem::Physics(item.index));
-                sort_reset_children(skeleton, c.bone, &mut sorted);
+                sort_reset_children(skeleton, c.bone, &mut sorted, &mut reset_stack);
                 if let Some(flag) = constrained_bones.get_mut(c.bone) {
                     *flag = true;
                 }
@@ -280,14 +321,21 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     continue;
                 };
                 if let (Some(bone), false) = (c.bone, data.local) {
-                    sort_bone(skeleton, bone, &mut sorted, &mut out, &mut stack);
+                    sort_bone(
+                        skeleton,
+                        bone,
+                        &mut sorted,
+                        &mut out,
+                        &mut stack,
+                        &mut in_stack,
+                    );
                 }
                 out.push(UpdateCacheItem::Slider(item.index));
                 for &bone_index in &c.animation_bones {
                     if bone_index < sorted.len() {
                         sorted[bone_index] = false;
                     }
-                    sort_reset_children(skeleton, bone_index, &mut sorted);
+                    sort_reset_children(skeleton, bone_index, &mut sorted, &mut reset_stack);
                     if let Some(flag) = constrained_bones.get_mut(bone_index) {
                         *flag = true;
                     }
@@ -412,7 +460,14 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
     }
 
     for bone_index in 0..bone_count {
-        sort_bone(skeleton, bone_index, &mut sorted, &mut out, &mut stack);
+        sort_bone(
+            skeleton,
+            bone_index,
+            &mut sorted,
+            &mut out,
+            &mut stack,
+            &mut in_stack,
+        );
     }
 
     CacheBuildResult {
@@ -428,37 +483,36 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
     }
 }
 
-fn sort_reset(skeleton: &Skeleton, bone_index: usize, sorted: &mut [bool]) {
-    if bone_index >= sorted.len() {
-        return;
-    }
-    if !skeleton.bones[bone_index].active || !sorted[bone_index] {
-        return;
-    }
+/// Iterative child-subtree reset (immune to stack overflow on arbitrarily deep bone chains).
+fn sort_reset_children(
+    skeleton: &Skeleton,
+    bone_index: usize,
+    sorted: &mut [bool],
+    reset_stack: &mut Vec<usize>,
+) {
+    reset_stack.clear();
     if let Some(children) = skeleton.bone_children.get(bone_index) {
-        for &child in children {
-            sort_reset(skeleton, child, sorted);
+        reset_stack.extend(children.iter().rev().copied());
+    }
+    while let Some(idx) = reset_stack.pop() {
+        if idx >= sorted.len() || !skeleton.bones[idx].active || !sorted[idx] {
+            continue;
+        }
+        sorted[idx] = false;
+        if let Some(children) = skeleton.bone_children.get(idx) {
+            reset_stack.extend(children.iter().rev().copied());
         }
     }
-    sorted[bone_index] = false;
 }
 
-fn sort_reset_children(skeleton: &Skeleton, bone_index: usize, sorted: &mut [bool]) {
-    let Some(children) = skeleton.bone_children.get(bone_index) else {
-        return;
-    };
-    for &child in children {
-        sort_reset(skeleton, child, sorted);
-    }
-}
-
-/// Iterative parent-first topological sort (immune to stack overflow even on deep bone chains).
+/// Iterative parent-first topological sort (O(1) cycle guard, immune to stack overflow on deep chains).
 fn sort_bone(
     skeleton: &Skeleton,
     bone_index: usize,
     sorted: &mut [bool],
     out: &mut Vec<UpdateCacheItem>,
     stack: &mut Vec<usize>,
+    in_stack: &mut [bool],
 ) {
     if bone_index >= sorted.len() || sorted[bone_index] {
         return;
@@ -466,7 +520,7 @@ fn sort_bone(
     stack.clear();
     let mut cur = Some(bone_index);
     while let Some(idx) = cur {
-        if idx >= sorted.len() || sorted[idx] {
+        if idx >= sorted.len() || sorted[idx] || in_stack[idx] {
             break;
         }
         let bone = &skeleton.bones[idx];
@@ -474,14 +528,12 @@ fn sort_bone(
             sorted[idx] = true;
             break;
         }
-        // Guard against cycles even for unvalidated manually constructed skeletons.
-        if stack.contains(&idx) {
-            break;
-        }
+        in_stack[idx] = true;
         stack.push(idx);
         cur = bone.parent;
     }
     while let Some(idx) = stack.pop() {
+        in_stack[idx] = false;
         if !sorted[idx] {
             sorted[idx] = true;
             out.push(UpdateCacheItem::Bone(idx));
@@ -496,24 +548,29 @@ fn sort_path_attachment(
     sorted: &mut [bool],
     out: &mut Vec<UpdateCacheItem>,
     stack: &mut Vec<usize>,
+    in_stack: &mut [bool],
 ) {
     let AttachmentData::Path(path) = attachment else {
         return;
     };
     match &path.vertices {
         MeshVertices::Unweighted(_) => {
-            sort_bone(skeleton, slot_bone_index, sorted, out, stack);
+            sort_bone(skeleton, slot_bone_index, sorted, out, stack, in_stack);
         }
         MeshVertices::Weighted(vertices) => {
             for weights in vertices {
                 for w in weights {
-                    sort_bone(skeleton, w.bone, sorted, out, stack);
+                    sort_bone(skeleton, w.bone, sorted, out, stack, in_stack);
                 }
             }
         }
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal topological sort helper sharing reusable scratch buffers"
+)]
 fn sort_path_slot(
     skeleton: &Skeleton,
     skin: &SkinData,
@@ -522,11 +579,20 @@ fn sort_path_slot(
     sorted: &mut [bool],
     out: &mut Vec<UpdateCacheItem>,
     stack: &mut Vec<usize>,
+    in_stack: &mut [bool],
 ) {
-    let Some(slot_map) = skin.attachments.get(slot_index) else {
+    let Some(slot_map) = skin.attachments.get(&slot_index) else {
         return;
     };
     for attachment in slot_map.values() {
-        sort_path_attachment(skeleton, attachment, slot_bone_index, sorted, out, stack);
+        sort_path_attachment(
+            skeleton,
+            attachment,
+            slot_bone_index,
+            sorted,
+            out,
+            stack,
+            in_stack,
+        );
     }
 }

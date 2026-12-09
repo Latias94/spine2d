@@ -208,7 +208,7 @@ pub(crate) fn read_animation(
     input: &mut BinaryInput<'_>,
     name: String,
     data_id: SkeletonDataId,
-    strings: &[String],
+    strings: &[Arc<str>],
     bone_count: usize,
     slot_count: usize,
     skins: &[SkinData],
@@ -219,11 +219,8 @@ pub(crate) fn read_animation(
     scale: f32,
 ) -> Result<Arc<Animation>, Error> {
     let anim_ctx = format!("binary animation '{name}'");
-    let timeline_hint = input.read_count(0, &anim_ctx)?;
-    let capped_cap = timeline_hint
-        .min(input.budget.limits().max_timelines_per_animation)
-        .min(input.remaining());
-    let mut timelines: Vec<Timeline> = Vec::with_capacity(capped_cap);
+    let _timeline_hint = input.read_count(0, &anim_ctx)?;
+    let mut timelines: Vec<Timeline> = Vec::new();
     let mut duration: f32 = 0.0;
 
     // 1. Slot timelines.
@@ -241,9 +238,7 @@ pub(crate) fn read_animation(
                     let mut frames = Vec::with_capacity(frame_count);
                     for _ in 0..frame_count {
                         let time = input.read_f32_be(&anim_ctx)?;
-                        let att_name = input
-                            .read_string_ref(strings, &anim_ctx)?
-                            .map(Arc::<str>::from);
+                        let att_name = input.read_string_ref_arc(strings, &anim_ctx)?;
                         frames.push(AttachmentFrame {
                             time,
                             name: att_name,
@@ -872,7 +867,12 @@ pub(crate) fn read_animation(
             let frame_count = input.read_count(4, &anim_ctx)?;
             check_timeline_budget(input, &timelines, &name)?;
             if tl_type == PHYSICS_RESET {
-                check_frame_budget::<f32>(input, frame_count, &anim_ctx)?;
+                input.budget.check_count(
+                    "max_frames_per_timeline",
+                    frame_count,
+                    input.budget.limits().max_frames_per_timeline,
+                    &anim_ctx,
+                )?;
                 let frames = input.read_float_array(frame_count, 1.0, &anim_ctx)?;
                 if let Some(&last) = frames.last() {
                     duration = duration.max(last);
@@ -994,6 +994,7 @@ pub(crate) fn read_animation(
                         let deform_len = mesh_verts.deform_len();
                         let setup_vertices: Option<Arc<[f32]>> = match mesh_verts {
                             MeshVertices::Unweighted(pts) => {
+                                input.budget.charge_elements::<f32>(deform_len, &anim_ctx)?;
                                 let mut flat = Vec::with_capacity(deform_len);
                                 for &[x, y] in pts {
                                     flat.push(x);
@@ -1076,7 +1077,7 @@ pub(crate) fn read_animation(
                             skin: Arc::clone(&skin_arc),
                             slot_index,
                             attachment: att_arc,
-                            timeline_attachment_id: attachment.timeline_attachment_id(),
+                            timeline_attachment_id: attachment.attachment_id(),
                             vertex_count: deform_len,
                             property_id: deform_property_id(slot_index, vertex_id),
                             setup_vertices,
@@ -1111,7 +1112,7 @@ pub(crate) fn read_animation(
                             skin: Arc::clone(&skin_arc),
                             slot_index,
                             attachment: att_arc,
-                            timeline_attachment_id: attachment.timeline_attachment_id(),
+                            timeline_attachment_id: attachment.attachment_id(),
                             property_id: sequence_property_id(slot_index, seq_id),
                             frames,
                         }));
@@ -1152,6 +1153,9 @@ pub(crate) fn read_animation(
     let folder_count = input.read_count(2, &anim_ctx)?;
     for _ in 0..folder_count {
         let folder_slot_count = input.read_count(1, &anim_ctx)?;
+        input
+            .budget
+            .charge_elements::<usize>(folder_slot_count, &anim_ctx)?;
         let mut folder_slots = Vec::with_capacity(folder_slot_count);
         for _ in 0..folder_slot_count {
             folder_slots.push(input.read_index(slot_count, &anim_ctx)?);
@@ -1190,11 +1194,10 @@ pub(crate) fn read_animation(
             let mut ev = Event::new(time, Arc::clone(&data));
             ev.set_int(input.read_varint_i32_zigzag(&anim_ctx)?);
             ev.set_float(input.read_f32_be(&anim_ctx)?);
-            let s = match input.read_string(&anim_ctx)? {
-                None => data.setup_pose().string().to_owned(),
-                Some(v) => v,
-            };
-            ev.set_string(s);
+            match input.read_string(&anim_ctx)? {
+                None => ev.set_string(Arc::clone(data.setup_pose().string_arc())),
+                Some(v) => ev.set_string(v),
+            }
             if !data.audio_path().is_empty() {
                 ev.set_volume(input.read_f32_be(&anim_ctx)?);
                 ev.set_balance(input.read_f32_be(&anim_ctx)?);

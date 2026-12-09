@@ -471,11 +471,19 @@ fn update_world_transform_child(
             let cos = cos_f32(rotation);
             let sin = sin_f32(rotation);
 
-            let za = (pa * cos + pb * sin) / skeleton_scale_x;
-            let zc = (pc * cos + pd * sin) / skeleton_scale_y;
-            let s = 1.0 / sqrt_f32(za * za + zc * zc);
-            let za = za * s;
-            let zc = zc * s;
+            let (za, zc) = if skeleton_scale_x == 0.0 || skeleton_scale_y == 0.0 {
+                (cos, sin)
+            } else {
+                let raw_za = (pa * cos + pb * sin) / skeleton_scale_x;
+                let raw_zc = (pc * cos + pd * sin) / skeleton_scale_y;
+                let len_sq = raw_za * raw_za + raw_zc * raw_zc;
+                if len_sq.is_finite() && len_sq > 1.0e-24 {
+                    let s = 1.0 / sqrt_f32(len_sq);
+                    (raw_za * s, raw_zc * s)
+                } else {
+                    (cos, sin)
+                }
+            };
 
             let mut zb = -zc;
             let mut zd = za;
@@ -672,11 +680,19 @@ pub(super) fn update_applied_transform(skeleton: &mut Skeleton, bone_index: usiz
             let r = degrees_to_radians(rotation);
             let cos_r = cos_f32(r);
             let sin_r = sin_f32(r);
-            let mut za = (pa * cos_r + pb * sin_r) * sxi;
-            let mut zc = (pc * cos_r + pd * sin_r) * syi;
-            let s = 1.0 / sqrt_f32(za * za + zc * zc);
-            za *= s;
-            zc *= s;
+            let (za, zc) = if skeleton.scale_x == 0.0 || skeleton_scale_y == 0.0 {
+                (cos_r, sin_r)
+            } else {
+                let raw_za = (pa * cos_r + pb * sin_r) * sxi;
+                let raw_zc = (pc * cos_r + pd * sin_r) * syi;
+                let len_sq = raw_za * raw_za + raw_zc * raw_zc;
+                if len_sq.is_finite() && len_sq > 1.0e-24 {
+                    let s = 1.0 / sqrt_f32(len_sq);
+                    (raw_za * s, raw_zc * s)
+                } else {
+                    (cos_r, sin_r)
+                }
+            };
             let si = if inherit == Inherit::NoScale
                 && (pad < 0.0) != ((skeleton.scale_x < 0.0) != (skeleton_scale_y < 0.0))
             {
@@ -707,12 +723,16 @@ pub(super) fn update_applied_transform(skeleton: &mut Skeleton, bone_index: usiz
     bone.world_epoch = skeleton.update_epoch;
 }
 
-/// Aligns with upstream U1 (`b1324d8d8` `BonePose::resetWorld`) with zero heap allocation:
-/// preserves world-modified child transforms into local pose before clearing `world_epoch`.
+/// Aligns with upstream U1 (`b1324d8d8` `BonePose::resetWorld`) iteratively with zero steady-state
+/// heap allocation and zero stack-overflow risk on deep bone chains: preserves world-modified
+/// child transforms into local pose before clearing `world_epoch`.
 fn reset_world_children_if_updated(skeleton: &mut Skeleton, bone_index: usize, epoch: u32) {
-    let child_count = skeleton.bone_children.get(bone_index).map_or(0, Vec::len);
-    for i in 0..child_count {
-        let child = skeleton.bone_children[bone_index][i];
+    let mut stack = std::mem::take(&mut skeleton.world_reset_stack);
+    stack.clear();
+    if let Some(children) = skeleton.bone_children.get(bone_index) {
+        stack.extend(children.iter().rev().copied());
+    }
+    while let Some(child) = stack.pop() {
         if child >= skeleton.bones.len() {
             continue;
         }
@@ -721,9 +741,12 @@ fn reset_world_children_if_updated(skeleton: &mut Skeleton, bone_index: usize, e
                 update_applied_transform(skeleton, child);
             }
             skeleton.bones[child].world_epoch = 0;
-            reset_world_children_if_updated(skeleton, child, epoch);
+            if let Some(grandchildren) = skeleton.bone_children.get(child) {
+                stack.extend(grandchildren.iter().rev().copied());
+            }
         }
     }
+    skeleton.world_reset_stack = stack;
 }
 
 fn decompose_local(ra: f32, rb: f32, rc: f32, rd: f32) -> (f32, f32, f32, f32) {

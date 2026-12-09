@@ -5,8 +5,9 @@ mod skeleton;
 
 pub use animation::{MixFrom, MixInterpolation};
 pub use animation_state::{
-    AnimationEventRecord, AnimationInput, AnimationState, AnimationStateData, AnimationStateEvent,
-    AnimationStateListener, MixKeyInput, TrackEntry, TrackEntryHandle, TrackEntryListener,
+    AnimationEventRecord, AnimationInput, AnimationState, AnimationStateData,
+    AnimationStateDataMut, AnimationStateEvent, AnimationStateListener, MixKeyInput, TrackEntry,
+    TrackEntryHandle, TrackEntryListener,
 };
 pub use physics_movement::{
     PhysicsMovementAdapter, PhysicsMovementTransform, SkeletonPhysicsMovement,

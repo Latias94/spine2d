@@ -188,9 +188,18 @@ fn decompose_pooled(
 
     let (tri_chunks, _) = triangles.as_chunks::<3>();
     for &[i0, i1, i2] in tri_chunks {
-        let t1 = i0 as usize * 2;
-        let t2 = i1 as usize * 2;
-        let t3 = i2 as usize * 2;
+        let Some(t1) = (i0 as usize).checked_mul(2) else {
+            continue;
+        };
+        let Some(t2) = (i1 as usize).checked_mul(2) else {
+            continue;
+        };
+        let Some(t3) = (i2 as usize).checked_mul(2) else {
+            continue;
+        };
+        if t1 + 1 >= vertices.len() || t2 + 1 >= vertices.len() || t3 + 1 >= vertices.len() {
+            continue;
+        }
 
         let x1 = vertices[t1];
         let y1 = vertices[t1 + 1];
@@ -339,6 +348,7 @@ pub struct SkeletonClipper {
     /// Pool of reusable clipping polygons (we track active count to avoid freeing inner `Vec`s).
     clipping_polygons: Vec<Vec<f32>>,
     clip_base: Vec<f32>,
+    clipping: bool,
     active_polygons: usize,
     inverse: bool,
     inverse_vertices: Vec<f32>,
@@ -357,14 +367,16 @@ impl SkeletonClipper {
     /// Starts clipping against `polygon_vertices` (flat `[x0, y0, x1, y1, ...]`).
     ///
     /// Returns `true` if clipping became active. No-ops and returns `false` if already clipping
-    /// or the polygon has fewer than 3 vertices.
+    /// or the input has fewer than 3 coordinate pairs. A valid input polygon that collapses to
+    /// zero area still activates clipping with zero polygons (clipping away all geometry under
+    /// normal clipping, or keeping all geometry under inverse clipping) until [`Self::clip_end`].
     pub fn clip_start(
         &mut self,
         polygon_vertices: &[f32],
         convex_flag: bool,
         inverse: bool,
     ) -> bool {
-        if self.active_polygons > 0 {
+        if self.clipping {
             return false;
         }
         if polygon_vertices.len() < 6 || !polygon_vertices.len().is_multiple_of(2) {
@@ -382,8 +394,9 @@ impl SkeletonClipper {
                 make_convex(&mut self.clip_base, &mut self.clip_output);
             }
             if self.clip_base.len() < 6 {
+                self.clipping = true;
                 self.active_polygons = 0;
-                return false;
+                return true;
             }
             if self.clipping_polygons.is_empty() {
                 self.clipping_polygons.push(Vec::new());
@@ -395,6 +408,7 @@ impl SkeletonClipper {
             let y0 = poly0[1];
             poly0.push(x0);
             poly0.push(y0);
+            self.clipping = true;
             self.active_polygons = 1;
             return true;
         }
@@ -404,11 +418,12 @@ impl SkeletonClipper {
         self.active_polygons = self
             .triangulator
             .triangulate_and_decompose_into(&self.clip_base, &mut self.clipping_polygons);
-
-        self.active_polygons > 0
+        self.clipping = true;
+        true
     }
 
     pub fn clip_end(&mut self) {
+        self.clipping = false;
         self.active_polygons = 0;
         self.inverse = false;
         self.inverse_vertices.clear();
@@ -417,7 +432,7 @@ impl SkeletonClipper {
     }
 
     pub fn is_clipping(&self) -> bool {
-        self.active_polygons > 0
+        self.clipping
     }
 
     pub fn clipped_vertices(&self) -> &[f32] {
@@ -449,18 +464,58 @@ impl SkeletonClipper {
         self.clipped_uvs.clear();
         self.clipped_triangles.clear();
 
-        if self.active_polygons == 0 {
+        if !self.clipping || stride < 2 {
             return false;
         }
 
         let mut index: u32 = 0;
         let (tri_chunks, _) = triangles.as_chunks::<3>();
 
+        if self.active_polygons == 0 {
+            if !self.inverse {
+                // Degenerate normal clip mask has zero area: clip away all geometry.
+                return true;
+            }
+            // Degenerate inverse clip mask removes zero area: preserve all valid triangles.
+            for &[t0, t1, t2] in tri_chunks {
+                let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
+                    read_vertex_checked(vertices, uvs, t0, stride),
+                    read_vertex_checked(vertices, uvs, t1, stride),
+                    read_vertex_checked(vertices, uvs, t2, stride),
+                ) else {
+                    continue;
+                };
+                self.clipped_vertices
+                    .extend_from_slice(&[x1, y1, x2, y2, x3, y3]);
+                self.clipped_uvs
+                    .extend_from_slice(&[u1, v1, u2, v2, u3, v3]);
+                self.clipped_triangles.push(index);
+                self.clipped_triangles.push(index + 1);
+                self.clipped_triangles.push(index + 2);
+                index += 3;
+            }
+            return true;
+        }
+
         if self.inverse {
             for &[t0, t1, t2] in tri_chunks {
-                let (x1, y1, u1, v1) = read_vertex(vertices, uvs, t0, stride);
-                let (x2, y2, u2, v2) = read_vertex(vertices, uvs, t1, stride);
-                let (x3, y3, u3, v3) = read_vertex(vertices, uvs, t2, stride);
+                let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
+                    read_vertex_checked(vertices, uvs, t0, stride),
+                    read_vertex_checked(vertices, uvs, t1, stride),
+                    read_vertex_checked(vertices, uvs, t2, stride),
+                ) else {
+                    continue;
+                };
+
+                let d0 = y2 - y3;
+                let d1 = x3 - x2;
+                let d2 = x1 - x3;
+                let d4 = y3 - y1;
+                let denom = d0 * d2 - d1 * d4;
+                if !denom.is_finite() || denom.abs() <= 1e-12 {
+                    continue;
+                }
+                let d = 1.0 / denom;
 
                 clip_inverse(
                     &mut self.inverse_vertices,
@@ -477,12 +532,6 @@ impl SkeletonClipper {
                 if self.inverse_vertices.is_empty() {
                     continue;
                 }
-
-                let d0 = y2 - y3;
-                let d1 = x3 - x2;
-                let d2 = x1 - x3;
-                let d4 = y3 - y1;
-                let d = 1.0 / (d0 * d2 - d1 * d4);
 
                 let mut offset = 0usize;
                 while offset < self.inverse_vertices.len() {
@@ -527,9 +576,13 @@ impl SkeletonClipper {
         let mut any_clipped = false;
         let polygons_count = self.active_polygons;
         'outer: for &[t0, t1, t2] in tri_chunks {
-            let (x1, y1, u1, v1) = read_vertex(vertices, uvs, t0, stride);
-            let (x2, y2, u2, v2) = read_vertex(vertices, uvs, t1, stride);
-            let (x3, y3, u3, v3) = read_vertex(vertices, uvs, t2, stride);
+            let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
+                read_vertex_checked(vertices, uvs, t0, stride),
+                read_vertex_checked(vertices, uvs, t1, stride),
+                read_vertex_checked(vertices, uvs, t2, stride),
+            ) else {
+                continue;
+            };
             let (mut d0, mut d1, mut d2, mut d4, mut d) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
 
             for p in 0..polygons_count {
@@ -557,7 +610,11 @@ impl SkeletonClipper {
                         d1 = x3 - x2;
                         d2 = x1 - x3;
                         d4 = y3 - y1;
-                        d = 1.0 / (d0 * d2 - d1 * d4);
+                        let denom = d0 * d2 - d1 * d4;
+                        if !denom.is_finite() || denom.abs() <= 1e-12 {
+                            continue 'outer;
+                        }
+                        d = 1.0 / denom;
                     }
 
                     let clip_output_count = self.clip_output.len() / 2;
@@ -624,21 +681,44 @@ impl SkeletonClipper {
         self.clipped_vertices.clear();
         self.clipped_triangles.clear();
 
-        if self.active_polygons == 0 {
+        if !self.clipping {
             return false;
         }
 
         let mut index: u32 = 0;
         let (tri_chunks, _) = triangles.as_chunks::<3>();
 
+        if self.active_polygons == 0 {
+            if !self.inverse {
+                return true;
+            }
+            for &[t0, t1, t2] in tri_chunks {
+                let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
+                    read_pos_checked(vertices, t0),
+                    read_pos_checked(vertices, t1),
+                    read_pos_checked(vertices, t2),
+                ) else {
+                    continue;
+                };
+                self.clipped_vertices
+                    .extend_from_slice(&[x1, y1, x2, y2, x3, y3]);
+                self.clipped_triangles.push(index);
+                self.clipped_triangles.push(index + 1);
+                self.clipped_triangles.push(index + 2);
+                index += 3;
+            }
+            return true;
+        }
+
         if self.inverse {
             for &[t0, t1, t2] in tri_chunks {
-                let p0 = t0 as usize * 2;
-                let p1 = t1 as usize * 2;
-                let p2 = t2 as usize * 2;
-                let (x1, y1) = (vertices[p0], vertices[p0 + 1]);
-                let (x2, y2) = (vertices[p1], vertices[p1 + 1]);
-                let (x3, y3) = (vertices[p2], vertices[p2 + 1]);
+                let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
+                    read_pos_checked(vertices, t0),
+                    read_pos_checked(vertices, t1),
+                    read_pos_checked(vertices, t2),
+                ) else {
+                    continue;
+                };
 
                 clip_inverse(
                     &mut self.inverse_vertices,
@@ -674,12 +754,13 @@ impl SkeletonClipper {
         let mut any_clipped = false;
         let polygons_count = self.active_polygons;
         'outer: for &[t0, t1, t2] in tri_chunks {
-            let p0 = t0 as usize * 2;
-            let p1 = t1 as usize * 2;
-            let p2 = t2 as usize * 2;
-            let (x1, y1) = (vertices[p0], vertices[p0 + 1]);
-            let (x2, y2) = (vertices[p1], vertices[p1 + 1]);
-            let (x3, y3) = (vertices[p2], vertices[p2 + 1]);
+            let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
+                read_pos_checked(vertices, t0),
+                read_pos_checked(vertices, t1),
+                read_pos_checked(vertices, t2),
+            ) else {
+                continue;
+            };
 
             for p in 0..polygons_count {
                 let was_clipped = clip_triangle(
@@ -722,15 +803,25 @@ impl SkeletonClipper {
 }
 
 #[inline]
-fn read_vertex(vertices: &[f32], uvs: &[f32], vertex: u32, stride: usize) -> (f32, f32, f32, f32) {
-    let v_off = vertex as usize * stride;
-    let uv_off = (vertex as usize) << 1;
-    (
-        vertices[v_off],
-        vertices[v_off + 1],
-        uvs[uv_off],
-        uvs[uv_off + 1],
-    )
+fn read_vertex_checked(
+    vertices: &[f32],
+    uvs: &[f32],
+    vertex: u32,
+    stride: usize,
+) -> Option<(f32, f32, f32, f32)> {
+    let v_off = (vertex as usize).checked_mul(stride)?;
+    let uv_off = (vertex as usize).checked_mul(2)?;
+    let x = *vertices.get(v_off)?;
+    let y = *vertices.get(v_off.checked_add(1)?)?;
+    let u = *uvs.get(uv_off)?;
+    let v = *uvs.get(uv_off.checked_add(1)?)?;
+    Some((x, y, u, v))
+}
+
+#[inline]
+fn read_pos_checked(vertices: &[f32], vertex: u32) -> Option<(f32, f32)> {
+    let p = (vertex as usize).checked_mul(2)?;
+    Some((*vertices.get(p)?, *vertices.get(p.checked_add(1)?)?))
 }
 
 /// Ensures `polygon` is wound clockwise and returns whether it is convex (including `#3206`

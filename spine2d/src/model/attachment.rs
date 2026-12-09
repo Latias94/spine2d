@@ -663,31 +663,26 @@ impl AttachmentData {
             Self::Region(r) => {
                 let mut c = r.clone();
                 c.attachment_id = new_attachment_id;
-                c.timeline_attachment_id = new_attachment_id;
                 Self::Region(c)
             }
             Self::Point(p) => {
                 let mut c = p.clone();
                 c.attachment_id = new_attachment_id;
-                c.timeline_attachment_id = new_attachment_id;
                 Self::Point(c)
             }
             Self::Path(p) => {
                 let mut c = p.clone();
                 c.attachment_id = new_attachment_id;
-                c.timeline_attachment_id = new_attachment_id;
                 Self::Path(c)
             }
             Self::BoundingBox(b) => {
                 let mut c = b.clone();
                 c.attachment_id = new_attachment_id;
-                c.timeline_attachment_id = new_attachment_id;
                 Self::BoundingBox(c)
             }
             Self::Clipping(cl) => {
                 let mut c = cl.clone();
                 c.attachment_id = new_attachment_id;
-                c.timeline_attachment_id = new_attachment_id;
                 Self::Clipping(c)
             }
         }

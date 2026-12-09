@@ -183,8 +183,21 @@ fn clipping_result_distinguishes_unclipped_partial_removed_and_inverse_triangles
 #[test]
 fn clipping_handles_concave_winding_duplicate_and_degenerate_points() {
     let mut clipper = SkeletonClipper::new();
-    assert!(!clipper.clip_start(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0], true, false));
+    // A valid 3+ vertex convex mask that collapses to a line activates clipping with zero
+    // polygons: normal clipping drops all geometry, while inverse clipping preserves it.
+    const SAMPLE_TRI: [f32; 6] = [0.0, 0.0, 2.0, 0.0, 1.0, 2.0];
+    const SAMPLE_UVS: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.5, 1.0];
+    assert!(clipper.clip_start(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0], true, false));
+    assert!(clipper.is_clipping());
+    assert!(clipper.clip_triangles(&SAMPLE_TRI, &[0, 1, 2], &SAMPLE_UVS, 2));
+    assert!(clipper.clipped_triangles().is_empty());
+    clipper.clip_end();
     assert!(!clipper.is_clipping());
+
+    assert!(clipper.clip_start(&[0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0], true, true));
+    assert!(clipper.clip_triangles(&SAMPLE_TRI, &[0, 1, 2], &SAMPLE_UVS, 2));
+    assert_eq!(clipper.clipped_triangles(), &[0, 1, 2]);
+    clipper.clip_end();
 
     // The triangle is wholly inside the notch of the L and inside its convex hull.
     const NOTCH: [f32; 6] = [2.0, 2.0, 2.5, 2.0, 2.0, 2.5];
@@ -689,8 +702,8 @@ mod json {
         let source = data.find_skin("wardrobe").unwrap();
         let mut added = SkinData::for_skeleton("added", data.id());
         let mut copied = SkinData::for_skeleton("copied", data.id());
-        added.add_skin(source);
-        copied.copy_skin(source);
+        added.add_skin(source).unwrap();
+        copied.copy_skin(source).unwrap();
         for key in ["mesh", "region"] {
             let attachment = source.attachment_arc(0, key).unwrap();
             assert!(Arc::ptr_eq(
