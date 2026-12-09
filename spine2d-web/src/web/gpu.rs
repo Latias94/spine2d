@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use spine2d::DrawList;
-use spine2d_wgpu::{AtlasTextureMap, SpineRenderer, wgpu};
+use spine2d_wgpu::{AtlasTextureMap, PrepareError, SpineRenderer, wgpu};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, WebGl2RenderingContext};
 
@@ -33,6 +33,17 @@ impl Fault {
         match self {
             Self::Lost(message) | Self::Error(message) => message,
         }
+    }
+}
+
+pub(super) enum RenderError {
+    Graphics(Fault),
+    Geometry(PrepareError),
+}
+
+impl From<Fault> for RenderError {
+    fn from(fault: Fault) -> Self {
+        Self::Graphics(fault)
     }
 }
 
@@ -185,7 +196,7 @@ impl Graphics {
         &mut self,
         draw_list: &DrawList,
         textures: &AtlasTextureMap,
-    ) -> Result<bool, Fault> {
+    ) -> Result<bool, RenderError> {
         let (frame, reconfigure) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
@@ -197,14 +208,17 @@ impl Graphics {
                 return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(Fault::Lost("Canvas surface lost".into()));
+                return Err(Fault::Lost("Canvas surface lost".into()).into());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(Fault::Error("Canvas surface validation failed".into()));
+                return Err(Fault::Error("Canvas surface validation failed".into()).into());
             }
         };
         self.renderer.begin_frame();
-        let prepared = self.renderer.prepare(&self.device, &self.queue, draw_list);
+        let prepared = self
+            .renderer
+            .prepare(&self.device, &self.queue, draw_list)
+            .map_err(RenderError::Geometry)?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -227,7 +241,8 @@ impl Graphics {
         if self.backend == Backend::WebGl2 && submission.is_none() {
             return Err(self
                 .take_fault()
-                .unwrap_or_else(|| Fault::Lost("WebGL2 submission failed".into())));
+                .unwrap_or_else(|| Fault::Lost("WebGL2 submission failed".into()))
+                .into());
         }
         self.queue.present(frame);
         if reconfigure {

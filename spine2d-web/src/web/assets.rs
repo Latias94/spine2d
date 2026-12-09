@@ -1,20 +1,20 @@
+use std::future::Future;
 use std::io::Cursor;
 use std::sync::Arc;
 
-use image::RgbaImage;
+use image::{ImageDecoder, RgbaImage};
 use spine2d::{
     AnimationState, AnimationStateData, Atlas, LoadLimits, Physics, Skeleton, SkeletonData,
 };
-use spine2d_wgpu::AtlasTextureMap;
+use spine2d_wgpu::{AtlasTextureMap, wgpu};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::Window;
+use web_sys::{ReadableStreamDefaultReader, Window};
 
 use super::gpu::Graphics;
-use crate::viewer::{DEMO_ATLAS, DEMO_SKELETON_JSON, Manifest, SkeletonFormat};
+use crate::viewer::{DEMO_ATLAS, DEMO_NAME, DEMO_SKELETON_JSON, Manifest, SkeletonFormat};
 
 const MANIFEST_URL: &str = "assets/spine-runtimes/web_manifest.json";
-pub(super) const DEMO_NAME: &str = "demo";
 
 pub(super) struct Bundle {
     name: String,
@@ -49,9 +49,12 @@ impl Bundle {
         name: String,
         skeleton_url: &str,
         atlas_url: &str,
+        is_current: &impl Fn() -> bool,
     ) -> Result<Self, String> {
         let limits = LoadLimits::default();
-        let skeleton = fetch_bytes(window, skeleton_url, limits.max_input_bytes).await?;
+        let skeleton =
+            fetch_bytes(window, skeleton_url, limits.max_input_bytes, is_current).await?;
+        ensure_current(is_current)?;
         let data = match SkeletonFormat::from_url(skeleton_url) {
             Some(SkeletonFormat::Json) => {
                 let text = std::str::from_utf8(&skeleton)
@@ -64,7 +67,8 @@ impl Bundle {
             None => return Err(format!("Unsupported skeleton format for {skeleton_url}")),
         }
         .map_err(|e| format!("Parse {skeleton_url}: {e}"))?;
-        let text = fetch_text(window, atlas_url, limits.max_input_bytes).await?;
+        let text = fetch_text(window, atlas_url, limits.max_input_bytes, is_current).await?;
+        ensure_current(is_current)?;
         let mut atlas = Atlas::parse_with_limits(&text, &limits)
             .map_err(|e| format!("Parse {atlas_url}: {e}"))?;
         let path = atlas_url.split(['?', '#']).next().unwrap_or(atlas_url);
@@ -75,10 +79,9 @@ impl Bundle {
         let mut images = Vec::with_capacity(atlas.pages().len());
         for index in 0..atlas.pages().len() {
             let url = format!("{dir}{}", atlas.pages()[index].texture_path);
-            let result = fetch_bytes(window, &url, limits.max_input_bytes)
-                .await
-                .and_then(|bytes| decode_png(&bytes, remaining));
-            let image = match result {
+            let bytes = fetch_bytes(window, &url, limits.max_input_bytes, is_current).await;
+            ensure_current(is_current)?;
+            let image = match bytes.and_then(|bytes| decode_png(&bytes, remaining)) {
                 Ok(image) => {
                     remaining -= image.as_raw().len();
                     atlas
@@ -104,7 +107,30 @@ impl Bundle {
         })
     }
 
-    pub(super) fn textures(&self, graphics: &Graphics) -> Result<AtlasTextureMap, String> {
+    pub(super) fn upload_textures(
+        &self,
+        graphics: &Graphics,
+    ) -> impl Future<Output = Result<AtlasTextureMap, String>> + use<> {
+        let allocation = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let textures = self.textures(graphics);
+        let validation = validation.pop();
+        let allocation = allocation.pop();
+        async move {
+            let validation = validation.await;
+            let allocation = allocation.await;
+            if let Some(error) = validation.or(allocation) {
+                return Err(format!("Upload atlas textures: {error}"));
+            }
+            textures
+        }
+    }
+
+    fn textures(&self, graphics: &Graphics) -> Result<AtlasTextureMap, String> {
         let mut textures = AtlasTextureMap::default();
         let mut uploaded = false;
         for (page, image) in self.atlas.pages().iter().zip(&self.images) {
@@ -272,45 +298,116 @@ fn default_skin<'a>(bundle: &'a Bundle, requested: Option<&str>) -> Option<&'a s
 }
 
 pub(super) async fn fetch_manifest(window: &Window) -> Result<Manifest, String> {
-    let text = fetch_text(window, MANIFEST_URL, LoadLimits::default().max_input_bytes).await?;
+    let text = fetch_text(
+        window,
+        MANIFEST_URL,
+        LoadLimits::default().max_input_bytes,
+        &|| true,
+    )
+    .await?;
     Manifest::parse(&text)
 }
 
-async fn fetch_text(window: &Window, url: &str, limit: usize) -> Result<String, String> {
-    String::from_utf8(fetch_bytes(window, url, limit).await?)
+fn ensure_current(is_current: &impl Fn() -> bool) -> Result<(), String> {
+    if is_current() {
+        Ok(())
+    } else {
+        Err("Example load superseded".into())
+    }
+}
+
+async fn fetch_text(
+    window: &Window,
+    url: &str,
+    limit: usize,
+    is_current: &impl Fn() -> bool,
+) -> Result<String, String> {
+    String::from_utf8(fetch_bytes(window, url, limit, is_current).await?)
         .map_err(|e| format!("Read {url}: {e}"))
 }
 
-async fn fetch_bytes(window: &Window, url: &str, limit: usize) -> Result<Vec<u8>, String> {
+async fn fetch_bytes(
+    window: &Window,
+    url: &str,
+    limit: usize,
+    is_current: &impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    ensure_current(is_current)?;
     let error = |e| format!("Fetch {url}: {e:?}");
     let response: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
         .await
         .map_err(error)?
         .dyn_into()
         .map_err(error)?;
-    if !response.ok() {
-        return Err(format!("Fetch {url}: HTTP {}", response.status()));
-    }
-    let bytes = JsFuture::from(response.array_buffer().map_err(error)?)
-        .await
+    let reader = response
+        .body()
+        .map(|body| ReadableStreamDefaultReader::new(&body))
+        .transpose()
         .map_err(error)?;
-    let bytes = js_sys::Uint8Array::new(&bytes);
-    if bytes.length() as usize > limit {
-        return Err(format!("Fetch {url}: input exceeds {limit} bytes"));
+    let result = async {
+        ensure_current(is_current)?;
+        if !response.ok() {
+            return Err(format!("Fetch {url}: HTTP {}", response.status()));
+        }
+        let too_large = || format!("Fetch {url}: input exceeds {limit} bytes");
+        if let Some(length) = response.headers().get("content-length").map_err(error)? {
+            let length = length
+                .parse::<u64>()
+                .map_err(|_| format!("Fetch {url}: invalid Content-Length"))?;
+            if length > limit as u64 {
+                return Err(too_large());
+            }
+        }
+        let mut bytes = Vec::new();
+        if let Some(reader) = &reader {
+            loop {
+                let chunk: js_sys::IteratorNext = JsFuture::from(reader.read())
+                    .await
+                    .map_err(error)?
+                    .unchecked_into();
+                ensure_current(is_current)?;
+                if chunk.done() {
+                    break;
+                }
+                let chunk = chunk
+                    .value()
+                    .dyn_into::<js_sys::Uint8Array>()
+                    .map_err(error)?;
+                let length = chunk.length() as usize;
+                let start = bytes.len();
+                if length > limit - start {
+                    return Err(too_large());
+                }
+                bytes.resize(start + length, 0);
+                chunk.copy_to(&mut bytes[start..]);
+            }
+        }
+        Ok(bytes)
     }
-    Ok(bytes.to_vec())
+    .await;
+    if let Some(reader) = reader {
+        if result.is_err() {
+            let _ = JsFuture::from(reader.cancel()).await;
+        }
+        reader.release_lock();
+    }
+    result
 }
 
 fn decode_png(bytes: &[u8], limit: usize) -> Result<RgbaImage, String> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(limit as u64);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|e| format!("Decode atlas PNG: {e}"))?;
-    if u64::from(image.width()) * u64::from(image.height()) > (limit / 4) as u64 {
+    let error = |e| format!("Decode atlas PNG: {e}");
+    let mut decoder =
+        image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits.clone())
+            .map_err(error)?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > (limit / 4) as u64 {
         return Err("Atlas PNG exceeds the remaining decoded image budget".into());
     }
-    Ok(image.into_rgba8())
+    limits.reserve(decoder.total_bytes()).map_err(error)?;
+    decoder.set_limits(limits).map_err(error)?;
+    Ok(image::DynamicImage::from_decoder(decoder)
+        .map_err(error)?
+        .into_rgba8())
 }

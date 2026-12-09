@@ -1,3 +1,4 @@
+use std::fmt;
 use std::mem::{offset_of, size_of};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +27,34 @@ impl Default for SpineRendererOptions {
         }
     }
 }
+
+/// A draw list's geometry cannot fit in a single device buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrepareError {
+    VertexBufferTooLarge { bytes: u64, max_buffer_size: u64 },
+    IndexBufferTooLarge { bytes: u64, max_buffer_size: u64 },
+}
+
+impl fmt::Display for PrepareError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (kind, bytes, limit) = match *self {
+            Self::VertexBufferTooLarge {
+                bytes,
+                max_buffer_size,
+            } => ("vertex", bytes, max_buffer_size),
+            Self::IndexBufferTooLarge {
+                bytes,
+                max_buffer_size,
+            } => ("index", bytes, max_buffer_size),
+        };
+        write!(
+            formatter,
+            "Draw list {kind} data requires {bytes} bytes, exceeding the device buffer limit of {limit} bytes"
+        )
+    }
+}
+
+impl std::error::Error for PrepareError {}
 
 /// Geometry and draw ranges prepared for the current frame of a [`SpineRenderer`].
 ///
@@ -208,40 +237,57 @@ impl SpineRenderer {
     }
 
     /// Appends a draw list to the frame. The caller can reuse the CPU draw list immediately.
+    /// If either upload exceeds the device's buffer size limit, the frame is left unchanged.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         draw_list: &DrawList,
-    ) -> PreparedDraw {
-        let vertices =
-            self.vertices
-                .write(device, queue, bytemuck::cast_slice(&draw_list.vertices));
-        let indices = self
-            .indices
-            .write(device, queue, bytemuck::cast_slice(&draw_list.indices));
+    ) -> Result<PreparedDraw, PrepareError> {
+        let vertices = bytemuck::cast_slice(&draw_list.vertices);
+        let indices = bytemuck::cast_slice(&draw_list.indices);
+        let max_buffer_size = device.limits().max_buffer_size;
+        let vertex_bytes = vertices.len() as u64;
+        let index_bytes = indices.len() as u64;
+        if vertex_bytes > max_buffer_size {
+            return Err(PrepareError::VertexBufferTooLarge {
+                bytes: vertex_bytes,
+                max_buffer_size,
+            });
+        }
+        if index_bytes > max_buffer_size {
+            return Err(PrepareError::IndexBufferTooLarge {
+                bytes: index_bytes,
+                max_buffer_size,
+            });
+        }
+        let vertices = self
+            .vertices
+            .write(device, queue, vertices, max_buffer_size);
+        let indices = self.indices.write(device, queue, indices, max_buffer_size);
         let start = self.draws.len();
         self.draws.extend_from_slice(&draw_list.draws);
-        PreparedDraw {
+        Ok(PreparedDraw {
             frame: self.frame,
             vertices,
             indices,
             draws: start..self.draws.len(),
-        }
+        })
     }
 
-    /// Renders prepared geometry in draw order. Draws with unavailable textures are skipped.
+    /// Encodes prepared geometry in draw order and returns the number of draw calls recorded.
+    /// Draws with unavailable textures are skipped.
     pub fn render(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         prepared: &PreparedDraw,
         textures: &dyn SpineTextureProvider,
-    ) {
+    ) -> usize {
         if prepared.frame != self.frame
             || prepared.vertices.range.is_empty()
             || prepared.indices.range.is_empty()
         {
-            return;
+            return 0;
         }
 
         pass.set_bind_group(0, &self.globals_bind_group, &[]);
@@ -261,6 +307,7 @@ impl SpineRenderer {
         );
         let index_count =
             (prepared.indices.range.end - prepared.indices.range.start) / size_of::<u32>() as u64;
+        let mut recorded = 0;
         for draw in &self.draws[prepared.draws.clone()] {
             let Some(end) = draw
                 .first_index
@@ -283,7 +330,9 @@ impl SpineRenderer {
             pass.set_pipeline(pipelines.by_blend(draw.blend));
             pass.set_bind_group(1, bind_group, &[]);
             pass.draw_indexed(draw.first_index as u32..end, 0, 0..1);
+            recorded += 1;
         }
+        recorded
     }
 }
 
@@ -313,7 +362,12 @@ impl UploadBuffer {
     ) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
         Self {
-            buffer: Self::allocate(device, label, usage, size),
+            buffer: Self::allocate(
+                device,
+                label,
+                usage,
+                size.min(device.limits().max_buffer_size),
+            ),
             cursor: 0,
             label,
             usage,
@@ -334,14 +388,20 @@ impl UploadBuffer {
         })
     }
 
-    fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> Upload {
+    fn write(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bytes: &[u8],
+        max_buffer_size: u64,
+    ) -> Upload {
         let len = bytes.len() as u64;
-        let required = self.cursor + len;
-        if required > self.buffer.size() {
-            let size = required
-                .max(self.buffer.size() * 2)
-                .min(device.limits().max_buffer_size)
-                .max(len);
+        if len > self.buffer.size() - self.cursor {
+            let size = self
+                .cursor
+                .saturating_add(len)
+                .max(self.buffer.size().saturating_mul(2))
+                .min(max_buffer_size);
             // Prepared draws own handles to earlier allocations, so growing needs no GPU copy.
             self.buffer = Self::allocate(device, self.label, self.usage, size);
             self.cursor = 0;
@@ -481,5 +541,50 @@ fn blend_state(blend: BlendMode, pma: bool) -> wgpu::BlendState {
             dst_factor: dst_alpha,
             operation: wgpu::BlendOperation::Add,
         },
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_either_oversize_upload_without_changing_the_frame() {
+        let max_buffer_size = 16 * 1024;
+        let Some((device, queue)) = crate::test_device::request_device(wgpu::Limits {
+            max_buffer_size,
+            ..Default::default()
+        }) else {
+            return;
+        };
+        let mut renderer = SpineRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut list = DrawList::new();
+        list.vertices.push(bytemuck::Zeroable::zeroed());
+        list.indices.push(0);
+        let first = renderer.prepare(&device, &queue, &list).unwrap();
+
+        let vertex_count = max_buffer_size as usize / size_of::<Vertex>() + 1;
+        list.vertices.resize(vertex_count, list.vertices[0]);
+        assert!(matches!(
+            renderer.prepare(&device, &queue, &list),
+            Err(PrepareError::VertexBufferTooLarge { bytes, max_buffer_size: limit })
+                if limit == max_buffer_size && bytes == (vertex_count * size_of::<Vertex>()) as u64
+        ));
+        assert_eq!(renderer.vertices.cursor, first.vertices.range.end);
+        assert_eq!(renderer.indices.cursor, first.indices.range.end);
+
+        list.vertices.truncate(1);
+        let index_count = max_buffer_size as usize / size_of::<u32>() + 1;
+        list.indices.resize(index_count, 0);
+        assert!(matches!(
+            renderer.prepare(&device, &queue, &list),
+            Err(PrepareError::IndexBufferTooLarge { bytes, max_buffer_size: limit })
+                if limit == max_buffer_size && bytes == (index_count * size_of::<u32>()) as u64
+        ));
+        assert_eq!(renderer.vertices.cursor, first.vertices.range.end);
+        assert_eq!(renderer.indices.cursor, first.indices.range.end);
+        assert_eq!(renderer.vertices.buffer, first.vertices.buffer);
+        assert_eq!(renderer.indices.buffer, first.indices.buffer);
+        assert_eq!(renderer.draws.len(), first.draws.end);
     }
 }

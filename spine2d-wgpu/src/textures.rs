@@ -33,6 +33,19 @@ impl AtlasTextureMap {
     ) -> Option<wgpu::BindGroup> {
         self.paths.insert(path.into(), binding)
     }
+
+    /// Drops all page bindings belonging to this atlas and returns the number removed.
+    /// Bindings registered by path are unaffected.
+    pub fn remove_atlas(&mut self, atlas_id: AtlasId) -> usize {
+        let before = self.pages.len();
+        self.pages.retain(|&(atlas, _), _| atlas != atlas_id);
+        before - self.pages.len()
+    }
+
+    /// Removes a binding registered by path, without affecting indexed atlas pages.
+    pub fn remove_path(&mut self, path: &str) -> Option<wgpu::BindGroup> {
+        self.paths.remove(path)
+    }
 }
 
 impl SpineTextureProvider for AtlasTextureMap {
@@ -46,6 +59,8 @@ impl SpineTextureProvider for AtlasTextureMap {
 
 impl SpineRenderer {
     /// Creates an atlas binding from packed RGBA8 pixels in the export's original alpha encoding.
+    /// This upload creates only the base mip level. To use mipmaps, bind an external mip chain
+    /// with [`create_texture_bind_group`] and [`create_sampler_for_atlas_page`].
     /// Returns `None` if the page dimensions or pixel length are invalid for this device.
     pub fn create_atlas_page_bind_group(
         &self,
@@ -131,11 +146,16 @@ pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) ->
         | AtlasFilter::MipMapLinearNearest => Filter::Nearest,
         _ => Filter::Linear,
     };
+    let lod_max_clamp = match page.min_filter {
+        AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::Linear => 0.0,
+        _ => wgpu::SamplerDescriptor::default().lod_max_clamp,
+    };
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spine2d atlas sampler"),
         mag_filter,
         min_filter,
         mipmap_filter,
+        lod_max_clamp,
         address_mode_u: address_mode(page.wrap_u),
         address_mode_v: address_mode(page.wrap_v),
         ..Default::default()
@@ -147,5 +167,38 @@ fn address_mode(wrap: AtlasWrap) -> wgpu::AddressMode {
         AtlasWrap::ClampToEdge => wgpu::AddressMode::ClampToEdge,
         AtlasWrap::MirroredRepeat => wgpu::AddressMode::MirrorRepeat,
         AtlasWrap::Repeat => wgpu::AddressMode::Repeat,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use spine2d::Atlas;
+
+    use super::*;
+
+    #[test]
+    fn removing_an_atlas_preserves_other_atlases_and_path_bindings() {
+        let Some((device, queue)) = crate::test_device::request_device(wgpu::Limits::default())
+        else {
+            return;
+        };
+        let atlas = Atlas::parse("page.png\nsize: 1,1\n\nother.png\nsize: 1,1\n").unwrap();
+        let other = Atlas::parse("page.png\nsize: 1,1\n").unwrap();
+        let renderer = SpineRenderer::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let binding = renderer
+            .create_atlas_page_bind_group(&device, &queue, &atlas.pages()[0], &[255; 4])
+            .unwrap();
+        let mut textures = AtlasTextureMap::default();
+        textures.insert(atlas.id(), 0, binding.clone());
+        textures.insert(atlas.id(), 1, binding.clone());
+        textures.insert(other.id(), 0, binding.clone());
+        textures.insert_path("page.png", binding.clone());
+
+        assert_eq!(textures.remove_atlas(atlas.id()), 2);
+        assert_eq!(textures.remove_atlas(atlas.id()), 0);
+        assert_eq!(textures.pages.len(), 1);
+        assert_eq!(textures.pages.get(&(other.id(), 0)), Some(&binding));
+        assert_eq!(textures.remove_path("page.png"), Some(binding));
+        assert_eq!(textures.pages.len(), 1);
     }
 }

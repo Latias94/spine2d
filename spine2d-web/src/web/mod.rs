@@ -11,9 +11,12 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Document, Element, HtmlCanvasElement, Window};
 
-use crate::viewer::{Backend, LoadGeneration, Manifest, connect_with_fallback};
+use crate::viewer::{
+    Backend, ExampleSource, LoadGeneration, Manifest, connect_with_fallback, query_param,
+    select_example,
+};
 use assets::{Bundle, Scene, fetch_manifest};
-use gpu::{Fault, Graphics, backend_name};
+use gpu::{Fault, Graphics, RenderError, backend_name};
 
 const RENDERER_ERROR: &str = "Graphics renderer unavailable. Enable hardware acceleration or use a browser that supports WebGPU or WebGL2, then reload.";
 
@@ -52,31 +55,18 @@ async fn run(
             None
         }
     };
-    let requested_example = query_param(&window, "example");
-    let requested_anim = query_param(&window, "anim");
-    let requested_skin = query_param(&window, "skin");
-    let bundle = if let Some((manifest, entry)) = manifest.as_ref().and_then(|manifest| {
-        let entry = requested_example
-            .as_deref()
-            .and_then(|name| manifest.find(name))
-            .or_else(|| manifest.examples.first())?;
-        Some((manifest, entry))
-    }) {
-        let (skeleton, atlas) = manifest.urls(entry);
-        match Bundle::fetch(&window, entry.name.clone(), &skeleton, &atlas).await {
-            Ok(bundle) => Some(bundle),
-            Err(error) => {
-                log::warn!("Load example {:?}: {error}", entry.name);
-                None
-            }
-        }
+    let search = window.location().search()?;
+    let requested_example = query_value(&search, "example");
+    let requested_anim = query_value(&search, "anim");
+    let requested_skin = query_value(&search, "skin");
+    let selection = select_example(manifest.as_ref(), requested_example.as_deref());
+    let (demo_anim, demo_skin) = if matches!(selection, Ok(ExampleSource::Demo)) {
+        (requested_anim.as_deref(), requested_skin.as_deref())
     } else {
-        None
+        (None, None)
     };
-    let bundle = bundle
-        .map_or_else(Bundle::demo, Ok)
-        .map_err(|e| JsValue::from_str(&e))?;
-    let scene = Scene::new(bundle, requested_anim.as_deref(), requested_skin.as_deref())
+    let scene = Bundle::demo()
+        .and_then(|bundle| Scene::new(bundle, demo_anim, demo_skin))
         .map_err(|e| JsValue::from_str(&e))?;
     let state = Rc::new(RefCell::new(WebState {
         window,
@@ -87,7 +77,9 @@ async fn run(
         manifest,
         load_generation: LoadGeneration::default(),
         graphics_message: None,
-        load_message: None,
+        load_message: selection.as_ref().err().cloned(),
+        scene_message: None,
+        frames: None,
         renderer: SkeletonRenderer::new(),
         draw_list: DrawList::new(),
         bounds: None,
@@ -95,27 +87,23 @@ async fn run(
         paused: false,
         speed: 1.0,
     }));
-    ui::install(&document, &state)?;
-    ui::start_frames(&state)?;
+    let selects = ui::install(&document, &state)?;
+    ui::install_frames(&state);
+    if let Ok(source @ ExampleSource::Export { .. }) = selection {
+        ui::load_example(&state, selects, Ok(source), requested_anim, requested_skin);
+    }
     connect_graphics(&state, Backend::WebGpu, true);
     Ok(())
 }
 
-fn query_param(window: &Window, key: &str) -> Option<String> {
-    let search = window.location().search().ok()?;
-    for pair in search.trim_start_matches('?').split('&') {
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if name == key {
-            let value = value.replace('+', " ");
-            return Some(
-                js_sys::decode_uri_component(&value)
-                    .ok()
-                    .and_then(|decoded| decoded.as_string())
-                    .unwrap_or(value),
-            );
-        }
-    }
-    None
+fn query_value(search: &str, key: &str) -> Option<String> {
+    let value = query_param(search, key)?.replace('+', " ");
+    Some(
+        js_sys::decode_uri_component(&value)
+            .ok()
+            .and_then(|decoded| decoded.as_string())
+            .unwrap_or(value),
+    )
 }
 
 fn show_status(element: &Element, message: Option<&str>) {
@@ -138,7 +126,7 @@ enum GraphicsState {
 
 struct ActiveGraphics {
     gpu: Graphics,
-    textures: AtlasTextureMap,
+    textures: Option<AtlasTextureMap>,
     can_retry: bool,
 }
 
@@ -164,17 +152,65 @@ fn connect_graphics(state: &Rc<RefCell<WebState>>, first: Backend, can_retry: bo
             result
         })
         .await;
-        let mut state = state.borrow_mut();
-        match result.and_then(|gpu| state.mount(gpu, can_retry)) {
-            Ok(()) => state.graphics_message = None,
-            Err(error) => {
+        let (atlas, device, upload) = {
+            let mut state = state.borrow_mut();
+            if let Err(error) = result.and_then(|gpu| state.attach_graphics(gpu, can_retry)) {
                 log::error!("Initialize graphics: {error}");
                 state.graphics = GraphicsState::Failed;
                 state.graphics_message = Some(RENDERER_ERROR.into());
+                state.update_status();
+                ui::sync_frames(&mut state);
+                return;
+            }
+            state.graphics_message = None;
+            state.update_status();
+            let GraphicsState::Ready(graphics) = &state.graphics else {
+                return;
+            };
+            (
+                state.scene.atlas().id(),
+                graphics.gpu.device.clone(),
+                state.scene.bundle.upload_textures(&graphics.gpu),
+            )
+        };
+        let result = upload.await;
+        let mut viewer = state.borrow_mut();
+        if viewer.scene.atlas().id() != atlas {
+            return;
+        }
+        if let GraphicsState::Ready(graphics) = &mut viewer.graphics
+            && graphics.gpu.device == device
+        {
+            match result {
+                Ok(textures) => {
+                    graphics.textures = Some(textures);
+                    viewer.scene_message = None;
+                }
+                Err(error) => {
+                    log::warn!("Mount scene {:?}: {error}", viewer.scene.name());
+                    viewer.scene_message =
+                        Some(format!("{error}. Select another example to continue."));
+                }
+            }
+            let retry = graphics_fault(&mut viewer);
+            viewer.update_status();
+            ui::sync_frames(&mut viewer);
+            drop(viewer);
+            if let Some((backend, can_retry)) = retry {
+                connect_graphics(&state, backend, can_retry);
             }
         }
-        state.update_status();
     });
+}
+
+fn graphics_fault(state: &mut WebState) -> Option<(Backend, bool)> {
+    let GraphicsState::Ready(graphics) = &state.graphics else {
+        return None;
+    };
+    graphics
+        .gpu
+        .take_fault()
+        .and_then(|fault| state.handle_graphics_fault(fault))
 }
 
 struct WebState {
@@ -187,6 +223,8 @@ struct WebState {
     load_generation: LoadGeneration,
     graphics_message: Option<String>,
     load_message: Option<String>,
+    scene_message: Option<String>,
+    frames: Option<ui::Frames>,
     renderer: SkeletonRenderer,
     draw_list: DrawList,
     bounds: Option<[f32; 4]>,
@@ -201,7 +239,8 @@ impl WebState {
             &self.status,
             self.graphics_message
                 .as_deref()
-                .or(self.load_message.as_deref()),
+                .or(self.load_message.as_deref())
+                .or(self.scene_message.as_deref()),
         );
     }
 
@@ -210,8 +249,7 @@ impl WebState {
         self.last_timestamp = None;
     }
 
-    fn mount(&mut self, gpu: Graphics, can_retry: bool) -> Result<(), String> {
-        let textures = self.scene.bundle.textures(&gpu)?;
+    fn attach_graphics(&mut self, gpu: Graphics, can_retry: bool) -> Result<(), String> {
         let parent = self
             .canvas
             .parent_node()
@@ -222,20 +260,17 @@ impl WebState {
         self.canvas = gpu.canvas.clone();
         self.graphics = GraphicsState::Ready(Box::new(ActiveGraphics {
             gpu,
-            textures,
+            textures: None,
             can_retry,
         }));
         self.refit();
         Ok(())
     }
 
-    fn set_scene(&mut self, scene: Scene) -> Result<(), String> {
-        if let GraphicsState::Ready(graphics) = &mut self.graphics {
-            graphics.textures = scene.bundle.textures(&graphics.gpu)?;
-        }
+    fn set_scene(&mut self, scene: Scene) {
         self.scene = scene;
+        self.scene_message = None;
         self.refit();
-        Ok(())
     }
 
     fn frame(&mut self, timestamp: f64) -> Option<(Backend, bool)> {
@@ -245,6 +280,7 @@ impl WebState {
         let fault = if let Some(fault) = graphics.gpu.take_fault() {
             fault
         } else {
+            let textures = graphics.textures.as_ref()?;
             let Some((width, height, resized)) = graphics.gpu.resize_to_canvas() else {
                 self.last_timestamp = None;
                 return None;
@@ -269,13 +305,29 @@ impl WebState {
                     );
                 }
             }
-            match graphics.gpu.render(&self.draw_list, &graphics.textures) {
+            match graphics.gpu.render(&self.draw_list, textures) {
                 Ok(presented) => {
                     graphics.can_retry |= presented;
                     return None;
                 }
-                Err(fault) => fault,
+                Err(RenderError::Geometry(error)) => {
+                    graphics.textures = None;
+                    self.scene_message = Some(format!(
+                        "Cannot render {:?}: {error}. Select another example to continue.",
+                        self.scene.name()
+                    ));
+                    self.update_status();
+                    return None;
+                }
+                Err(RenderError::Graphics(fault)) => fault,
             }
+        };
+        self.handle_graphics_fault(fault)
+    }
+
+    fn handle_graphics_fault(&mut self, fault: Fault) -> Option<(Backend, bool)> {
+        let GraphicsState::Ready(graphics) = &self.graphics else {
+            return None;
         };
         let backend = graphics.gpu.backend;
         log::warn!(

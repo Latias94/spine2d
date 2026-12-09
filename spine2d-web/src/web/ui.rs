@@ -8,8 +8,9 @@ use web_sys::{
     HtmlSelectElement, HtmlSpanElement,
 };
 
-use super::assets::{Bundle, DEMO_NAME, Scene};
-use super::{WebState, connect_graphics, show_status};
+use super::assets::{Bundle, Scene};
+use super::{GraphicsState, WebState, connect_graphics, show_status};
+use crate::viewer::{DEMO_NAME, ExampleSource, select_example};
 
 type Viewer = Rc<RefCell<WebState>>;
 
@@ -32,7 +33,7 @@ fn on(
 }
 
 #[derive(Clone)]
-struct Selects {
+pub(super) struct Selects {
     document: Document,
     example: HtmlSelectElement,
     animation: HtmlSelectElement,
@@ -81,7 +82,7 @@ impl Selects {
     }
 }
 
-pub(super) fn install(document: &Document, state: &Viewer) -> Result<(), JsValue> {
+pub(super) fn install(document: &Document, state: &Viewer) -> Result<Selects, JsValue> {
     let play: HtmlButtonElement = element_by_id(document, "btn-play")?;
     let restart: HtmlButtonElement = element_by_id(document, "btn-restart")?;
     let fit: HtmlButtonElement = element_by_id(document, "btn-fit")?;
@@ -102,13 +103,9 @@ pub(super) fn install(document: &Document, state: &Viewer) -> Result<(), JsValue
         let entries = entries
             .iter()
             .map(|entry| (entry.name.as_str(), entry.name.as_str()));
-        let include_demo = state
-            .manifest
-            .as_ref()
-            .is_none_or(|manifest| manifest.find(DEMO_NAME).is_none());
         selects.populate(
             &selects.example,
-            entries.chain(include_demo.then_some((DEMO_NAME, DEMO_NAME))),
+            std::iter::once((DEMO_NAME, DEMO_NAME)).chain(entries),
             state.scene.name(),
         )?;
         selects.sync_scene(&state.scene)?;
@@ -148,10 +145,15 @@ pub(super) fn install(document: &Document, state: &Viewer) -> Result<(), JsValue
     })?;
     let select = selects.example.clone();
     let viewer = Rc::clone(state);
+    let controls = selects.clone();
     on(&select, "change", move |_| {
-        load_example(&viewer, selects.clone())
+        let selected = select_example(
+            viewer.borrow().manifest.as_ref(),
+            Some(&controls.example.value()),
+        );
+        load_example(&viewer, controls.clone(), selected, None, None);
     })?;
-    Ok(())
+    Ok(selects)
 }
 
 fn change_scene(state: &Viewer, change: impl FnOnce(&mut Scene) -> Result<(), String>) {
@@ -162,31 +164,62 @@ fn change_scene(state: &Viewer, change: impl FnOnce(&mut Scene) -> Result<(), St
     }
 }
 
-fn load_example(state: &Viewer, selects: Selects) {
-    let name = selects.example.value();
+pub(super) fn load_example(
+    state: &Viewer,
+    selects: Selects,
+    selected: Result<ExampleSource, String>,
+    requested_anim: Option<String>,
+    requested_skin: Option<String>,
+) {
     let mut viewer = state.borrow_mut();
-    let urls = viewer
-        .manifest
-        .as_ref()
-        .and_then(|manifest| manifest.find(&name).map(|entry| manifest.urls(entry)));
     let ticket = viewer.load_generation.begin();
+    let source = match selected {
+        Ok(source) => source,
+        Err(error) => {
+            viewer.load_message = Some(error);
+            viewer.update_status();
+            selects.example.set_value(viewer.scene.name());
+            return;
+        }
+    };
+    let name = match &source {
+        ExampleSource::Demo => DEMO_NAME.to_owned(),
+        ExampleSource::Export { name, .. } => name.clone(),
+    };
+    selects.example.set_value(&name);
     viewer.load_message = Some(format!("Loading {name}…"));
     viewer.update_status();
     let window = viewer.window.clone();
     let state = Rc::clone(state);
     spawn_local(async move {
-        let result = if let Some((skeleton, atlas)) = urls {
-            Bundle::fetch(&window, name.clone(), &skeleton, &atlas).await
-        } else {
-            Bundle::demo()
+        let is_current = || state.borrow().load_generation.is_current(ticket);
+        if !is_current() {
+            return;
         }
-        .and_then(|bundle| Scene::new(bundle, None, None));
+        let result = match source {
+            ExampleSource::Demo => Bundle::demo(),
+            ExampleSource::Export {
+                name,
+                skeleton,
+                atlas,
+            } => Bundle::fetch(&window, name, &skeleton, &atlas, &is_current).await,
+        };
+        if !is_current() {
+            return;
+        }
+        let result = result.and_then(|bundle| {
+            Scene::new(bundle, requested_anim.as_deref(), requested_skin.as_deref())
+        });
+        let result = match result {
+            Ok(scene) => mount_example(&state, ticket, scene).await,
+            Err(error) => Err(error),
+        };
 
         let mut state = state.borrow_mut();
         if !state.load_generation.is_current(ticket) {
             return;
         }
-        match result.and_then(|scene| state.set_scene(scene)) {
+        match result {
             Ok(()) => {
                 state.load_message = None;
                 if let Err(error) = selects.sync_scene(&state.scene) {
@@ -196,41 +229,99 @@ fn load_example(state: &Viewer, selects: Selects) {
             Err(error) => {
                 log::warn!("Load example {name:?}: {error}");
                 state.load_message = Some(format!(
-                    "Could not load {name}. Select an example to try again."
+                    "Could not load {name:?}: {error}. Select an example to try again."
                 ));
                 selects.example.set_value(state.scene.name());
             }
         }
         state.update_status();
+        sync_frames(&mut state);
     });
 }
 
-pub(super) fn start_frames(state: &Viewer) -> Result<(), JsValue> {
-    type AnimationFrame = Closure<dyn FnMut(f64)>;
-    let callback = Rc::new(RefCell::new(None::<AnimationFrame>));
-    let next_frame = Rc::clone(&callback);
-    let viewer = Rc::clone(state);
-    let window = state.borrow().window.clone();
-    let next_window = window.clone();
-    *callback.borrow_mut() = Some(Closure::new(move |timestamp| {
-        let retry = viewer.borrow_mut().frame(timestamp);
+async fn mount_example(state: &Viewer, ticket: u64, scene: Scene) -> Result<(), String> {
+    loop {
+        let (device, upload) = {
+            let mut state = state.borrow_mut();
+            if !state.load_generation.is_current(ticket) {
+                return Ok(());
+            }
+            let GraphicsState::Ready(graphics) = &state.graphics else {
+                state.set_scene(scene);
+                return Ok(());
+            };
+            (
+                graphics.gpu.device.clone(),
+                scene.bundle.upload_textures(&graphics.gpu),
+            )
+        };
+        let textures = upload.await;
+        let mut state = state.borrow_mut();
+        if !state.load_generation.is_current(ticket) {
+            return Ok(());
+        }
+        if let GraphicsState::Ready(graphics) = &mut state.graphics
+            && graphics.gpu.device == device
+        {
+            graphics.textures = Some(textures?);
+            state.set_scene(scene);
+            return Ok(());
+        }
+    }
+}
+
+pub(super) struct Frames {
+    callback: Closure<dyn FnMut(f64)>,
+    pending: Option<i32>,
+}
+
+pub(super) fn install_frames(state: &Viewer) {
+    let viewer = Rc::downgrade(state);
+    let callback = Closure::new(move |timestamp| {
+        let Some(viewer) = viewer.upgrade() else {
+            return;
+        };
+        let retry = {
+            let mut state = viewer.borrow_mut();
+            if let Some(frames) = &mut state.frames {
+                frames.pending = None;
+            }
+            state.frame(timestamp)
+        };
         if let Some((backend, can_retry)) = retry {
             connect_graphics(&viewer, backend, can_retry);
         }
-        if let Some(callback) = next_frame.borrow().as_ref()
-            && let Err(error) =
-                next_window.request_animation_frame(callback.as_ref().unchecked_ref())
+        sync_frames(&mut viewer.borrow_mut());
+    });
+    state.borrow_mut().frames = Some(Frames {
+        callback,
+        pending: None,
+    });
+}
+
+pub(super) fn sync_frames(state: &mut WebState) {
+    let Some(frames) = &mut state.frames else {
+        return;
+    };
+    if !matches!(&state.graphics, GraphicsState::Ready(graphics) if graphics.textures.is_some()) {
+        if let Some(id) = frames.pending.take()
+            && let Err(error) = state.window.cancel_animation_frame(id)
         {
-            log::error!("Schedule animation frame: {error:?}");
-            show_status(
-                &viewer.borrow().status,
-                Some("The browser stopped scheduling frames. Reload to resume."),
-            );
+            log::warn!("Cancel animation frame: {error:?}");
         }
-    }));
-    let callback = callback.borrow();
-    if let Some(callback) = callback.as_ref() {
-        window.request_animation_frame(callback.as_ref().unchecked_ref())?;
+    } else if frames.pending.is_none() {
+        match state
+            .window
+            .request_animation_frame(frames.callback.as_ref().unchecked_ref())
+        {
+            Ok(id) => frames.pending = Some(id),
+            Err(error) => {
+                log::error!("Schedule animation frame: {error:?}");
+                show_status(
+                    &state.status,
+                    Some("The browser stopped scheduling frames. Reload to resume."),
+                );
+            }
+        }
     }
-    Ok(())
 }

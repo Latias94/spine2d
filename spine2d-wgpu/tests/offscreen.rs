@@ -1,5 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
+#[path = "common/device.rs"]
+mod device;
 #[path = "../examples/common/readback.rs"]
 mod readback;
 
@@ -17,38 +19,8 @@ struct Gpu {
 
 impl Gpu {
     fn new() -> Option<Self> {
-        pollster::block_on(async {
-            let instance = wgpu::Instance::default();
-            let options = wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            };
-            let adapter = match instance.request_adapter(&options).await {
-                Ok(adapter) => adapter,
-                Err(hardware) => match instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        force_fallback_adapter: true,
-                        ..options
-                    })
-                    .await
-                {
-                    Ok(adapter) => adapter,
-                    Err(software) => {
-                        eprintln!(
-                            "Skipping GPU readback: no hardware or software adapter ({hardware}; {software})"
-                        );
-                        return None;
-                    }
-                },
-            };
-            let info = adapter.get_info();
-            eprintln!("GPU readback on {:?}: {}", info.backend, info.name);
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor::default())
-                .await
-                .expect("open the available GPU adapter");
-            Some(Self { device, queue })
-        })
+        let (device, queue) = device::request_device(wgpu::Limits::default())?;
+        Some(Self { device, queue })
     }
 
     fn page(&self, renderer: &SpineRenderer, atlas: &Atlas, pixels: &[u8]) -> wgpu::BindGroup {
@@ -58,7 +30,9 @@ impl Gpu {
     }
 
     fn prepare(&self, renderer: &mut SpineRenderer, list: &DrawList) -> PreparedDraw {
-        renderer.prepare(&self.device, &self.queue, list)
+        renderer
+            .prepare(&self.device, &self.queue, list)
+            .expect("upload test geometry")
     }
 
     fn render(
@@ -237,8 +211,8 @@ fn frame_ranges_and_atlas_keys_survive_buffer_growth() {
     let third = gpu.prepare(&mut renderer, &list);
 
     let pixels = gpu.render(options, wgpu::Color::TRANSPARENT, |pass| {
-        for prepared in [&first, &second, &third] {
-            renderer.render(pass, prepared, &textures);
+        for (prepared, expected) in [(&first, 1), (&second, 1), (&third, 1)] {
+            assert_eq!(renderer.render(pass, prepared, &textures), expected);
         }
     });
     assert_eq!(pixel(&pixels, 8, 4), [255, 0, 0, 255]);
@@ -328,7 +302,7 @@ fn two_color_tint_and_blends_match_linear_and_srgb_readback() {
         renderer.begin_frame();
         let prepared = gpu.prepare(&mut renderer, &list);
         let pixels = gpu.render(options, CLEAR, |pass| {
-            renderer.render(pass, &prepared, &textures)
+            renderer.render(pass, &prepared, &textures);
         });
         for (half, sample) in samples.into_iter().enumerate() {
             let tex_alpha = f32::from(sample[3]) / 255.0;
@@ -342,11 +316,7 @@ fn two_color_tint_and_blends_match_linear_and_srgb_readback() {
                         } else {
                             255.0
                         };
-                    let dark = if half == 0 {
-                        tint.dark_color[channel]
-                    } else {
-                        tint.dark_color[channel] * tint.color[3]
-                    };
+                    let dark = tint.dark_color[channel];
                     let mut tinted = tex_rgb * tint.color[channel] + (1.0 - tex_rgb) * dark;
                     if format.has_srgb_suffix() {
                         tinted = decode_srgb(tinted);
@@ -376,6 +346,63 @@ fn two_color_tint_and_blends_match_linear_and_srgb_readback() {
                     blend,
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn half_alpha_dark_tint_matches_between_straight_and_pma() {
+    let Some(gpu) = Gpu::new() else {
+        return;
+    };
+    let atlas = Atlas::parse("page.png\nsize: 1,1\n").unwrap();
+    let mut list = DrawList::new();
+    for (range, pma) in [(-1.0..0.0, false), (0.0..1.0, true)] {
+        let tint = if pma { 0.5 } else { 1.0 };
+        append_quad(
+            &mut list,
+            range,
+            Vertex {
+                color: [tint, tint, tint, 0.5],
+                dark_color: [tint, tint, tint, f32::from(pma)],
+                ..WHITE
+            },
+            draw(Some(atlas.id()), BlendMode::Normal, pma),
+        );
+    }
+
+    for format in [
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+    ] {
+        let options = SpineRendererOptions {
+            target_format: format,
+            ..Default::default()
+        };
+        let mut renderer = SpineRenderer::with_options(&gpu.device, options);
+        let mut textures = AtlasTextureMap::default();
+        textures.insert(atlas.id(), 0, gpu.page(&renderer, &atlas, &[0, 0, 0, 255]));
+        let prepared = gpu.prepare(&mut renderer, &list);
+        let pixels = gpu.render(options, wgpu::Color::TRANSPARENT, |pass| {
+            assert_eq!(renderer.render(pass, &prepared, &textures), 2);
+        });
+        let straight = pixel::<4>(&pixels, 16, 4);
+        let pma = pixel::<4>(&pixels, 48, 4);
+        assert_eq!(straight[3], pma[3], "{format:?}");
+        assert!(
+            straight[..3]
+                .iter()
+                .zip(&pma[..3])
+                .all(|(straight, pma)| straight.abs_diff(*pma) <= 1),
+            "{format:?}: straight {straight:?} and PMA {pma:?} differ beyond one RGB quantization step"
+        );
+        let rgb = if format.has_srgb_suffix() {
+            encode_srgb(0.5)
+        } else {
+            0.5
+        };
+        for (actual, expected) in straight.into_iter().zip([rgb, rgb, rgb, 0.5]) {
+            assert_channel(actual, expected, format, BlendMode::Normal);
         }
     }
 }
@@ -419,7 +446,7 @@ fn transparent_screen_texels_preserve_float_channels_and_alpha() {
     );
     let prepared = gpu.prepare(&mut renderer, &list);
     let pixels = gpu.render(options, wgpu::Color { a: 0.0, ..CLEAR }, |pass| {
-        renderer.render(pass, &prepared, &textures)
+        renderer.render(pass, &prepared, &textures);
     });
     // Exact half-float values for [0.25, 0.5, 0.125, 0.0], including finiteness.
     let expected = [0x00, 0x34, 0x00, 0x38, 0x00, 0x30, 0x00, 0x00];
@@ -463,7 +490,7 @@ fn multisample_pass_depth_tests_without_writing_depth() {
     );
     let prepared = gpu.prepare(&mut renderer, &list);
     let pixels = gpu.render(options, wgpu::Color::TRANSPARENT, |pass| {
-        renderer.render(pass, &prepared, &textures)
+        renderer.render(pass, &prepared, &textures);
     });
     assert_eq!(pixel(&pixels, 16, 4), [255, 0, 0, 255]);
     assert_eq!(pixel(&pixels, 48, 4), [0, 0, 255, 255]);

@@ -215,7 +215,7 @@ pub fn draw_frame(
     prepared: &spine2d_wgpu::PreparedDraw,
     textures: &AtlasTextureMap,
     format: wgpu::TextureFormat,
-) {
+) -> usize {
     let channel = |value: f64| {
         if format.has_srgb_suffix() {
             ((value + 0.055) / 1.055).powf(2.4)
@@ -241,7 +241,7 @@ pub fn draw_frame(
         })],
         ..Default::default()
     });
-    renderer.render(&mut pass, prepared, textures);
+    renderer.render(&mut pass, prepared, textures)
 }
 
 pub fn run_window(scene: Scene, width: u32, height: u32) -> Result<(), String> {
@@ -349,13 +349,23 @@ impl ApplicationHandler for App {
                 graphics.resize(size);
                 Ok(())
             }
+            WindowEvent::Occluded(occluded) => {
+                self.last_frame = None;
+                graphics.window_occluded = occluded;
+                if !occluded {
+                    graphics.surface_occluded = false;
+                }
+                Ok(())
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed() && !event.repeat =>
             {
                 self.key(event.logical_key)
             }
             WindowEvent::RedrawRequested
-                if graphics.config.width != 0 && graphics.config.height != 0 =>
+                if !graphics.window_occluded
+                    && graphics.config.width != 0
+                    && graphics.config.height != 0 =>
             {
                 let now = Instant::now();
                 let dt = self
@@ -369,7 +379,11 @@ impl ApplicationHandler for App {
                 if self.fit.is_none() {
                     self.fit = self.scene.bounds();
                 }
-                graphics.draw(&self.scene.draw_list, self.fit)
+                let result = graphics.draw(&self.scene, self.fit);
+                if graphics.surface_occluded {
+                    self.last_frame = None;
+                }
+                result
             }
             _ => Ok(()),
         };
@@ -381,6 +395,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
         if let Some(graphics) = &self.graphics
+            && !graphics.window_occluded
+            && !graphics.surface_occluded
             && graphics.config.width != 0
             && graphics.config.height != 0
         {
@@ -392,12 +408,15 @@ impl ApplicationHandler for App {
 struct WindowGpu {
     window: Arc<Window>,
     instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: SpineRenderer,
     textures: AtlasTextureMap,
+    window_occluded: bool,
+    surface_occluded: bool,
 }
 
 impl WindowGpu {
@@ -439,18 +458,22 @@ impl WindowGpu {
         let mut graphics = Self {
             window,
             instance,
+            adapter,
             surface,
             device,
             queue,
             config,
             renderer,
             textures,
+            window_occluded: false,
+            surface_occluded: false,
         };
         graphics.resize(size);
         Ok(graphics)
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
+        self.surface_occluded = false;
         let max_size = self.device.limits().max_texture_dimension_2d;
         self.config.width = size.width.min(max_size);
         self.config.height = size.height.min(max_size);
@@ -459,15 +482,14 @@ impl WindowGpu {
         }
     }
 
-    fn draw(
-        &mut self,
-        draw_list: &DrawList,
-        fit: Option<(f32, f32, f32, f32)>,
-    ) -> Result<(), String> {
+    fn draw(&mut self, scene: &Scene, fit: Option<(f32, f32, f32, f32)>) -> Result<(), String> {
+        self.surface_occluded = false;
         let (frame, reconfigure) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) => (frame, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => (frame, true),
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Timeout => return Ok(()),
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.surface_occluded = true;
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
@@ -475,11 +497,7 @@ impl WindowGpu {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface = self
-                    .instance
-                    .create_surface(Arc::clone(&self.window))
-                    .map_err(|e| format!("Recreate window surface: {e}"))?;
-                self.surface.configure(&self.device, &self.config);
+                self.recover_surface(scene)?;
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -493,7 +511,10 @@ impl WindowGpu {
             );
         }
         self.renderer.begin_frame();
-        let prepared = self.renderer.prepare(&self.device, &self.queue, draw_list);
+        let prepared = self
+            .renderer
+            .prepare(&self.device, &self.queue, &scene.draw_list)
+            .map_err(|e| e.to_string())?;
         let view = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         draw_frame(
@@ -509,6 +530,25 @@ impl WindowGpu {
         if reconfigure {
             self.surface.configure(&self.device, &self.config);
         }
+        Ok(())
+    }
+
+    fn recover_surface(&mut self, scene: &Scene) -> Result<(), String> {
+        let surface = self
+            .instance
+            .create_surface(Arc::clone(&self.window))
+            .map_err(|e| format!("Recreate window surface: {e}"))?;
+        let config = surface
+            .get_default_config(&self.adapter, self.config.width, self.config.height)
+            .ok_or("The GPU cannot present to the recovered window surface")?;
+        if config.format != self.config.format {
+            let renderer = SpineRenderer::new(&self.device, config.format);
+            self.textures = scene.textures(&self.device, &self.queue, &renderer)?;
+            self.renderer = renderer;
+        }
+        self.surface = surface;
+        self.config = config;
+        self.surface.configure(&self.device, &self.config);
         Ok(())
     }
 }

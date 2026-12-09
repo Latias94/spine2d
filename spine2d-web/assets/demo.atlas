@@ -1,6 +1,5 @@
 page.png
 size: 64,64
-
 mesh0
   rotate: false
   xy: 0, 0
