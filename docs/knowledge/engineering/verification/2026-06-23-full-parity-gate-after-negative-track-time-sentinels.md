@@ -33,6 +33,6 @@ Continue the C++ parity audit with the current render-oracle scenario-only tooli
 
 # Citations
 
-- [Plan](../plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
+- [Historical plan at v0.5.0](https://github.com/Latias94/spine2d/blob/v0.5.0/docs/plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
 - `spine2d/src/runtime/animation_state.rs`
 - `docs/knowledge/engineering/current-state.md`

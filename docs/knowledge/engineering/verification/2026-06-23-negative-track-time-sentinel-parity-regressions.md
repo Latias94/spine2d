@@ -35,6 +35,6 @@ Keep the sentinel checks exact for queue activation, `wasApplied`, and mix clean
 
 # Citations
 
-- [Plan](../plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
+- [Historical plan at v0.5.0](https://github.com/Latias94/spine2d/blob/v0.5.0/docs/plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
 - `spine2d/src/runtime/animation_state.rs`
 - `spine2d/src/runtime/animation_state_tests.rs`

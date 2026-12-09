@@ -5,6 +5,8 @@
 * [Current State](current-state.md) - Short durable summary of the active engineering state.
 * [Update Log](log.md) - Chronological history of meaningful memory updates.
 
+The current state links to the v0.6 architecture, parity and release documents. Earlier progress and verification entries describe the historical development line.
+
 ## Concepts
 
 * [Decisions](decisions/) - Durable engineering choices and rationale.

@@ -789,6 +789,6 @@ Bevy runtime tests are passing again; keep them in the gate for future behavior-
 
 # Citations
 
-- [Hardening plan](../../../plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
+- [Historical hardening plan at v0.5.0](https://github.com/Latias94/spine2d/blob/v0.5.0/docs/plans/2026-06-23-001-refactor-spine-cpp-parity-hardening-plan.md)
 - [Current state](../current-state.md)
 - [Update log](../log.md)

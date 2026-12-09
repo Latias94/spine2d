@@ -3,6 +3,128 @@
 This project follows a pragmatic changelog format during early development.
 Version numbers follow SemVer, but the public API is expected to change rapidly until `1.0`.
 
+## [0.6.0]
+
+Version 0.6.0 rebuilds the core around Spine 4.3@`75a8048c`, shared immutable asset data, independently mutable runtime instances, and reusable rendering buffers. Upgrade the runtime and renderer crates together. Source compatibility with v0.5 requires the following migrations.
+
+### Breaking Migration Guide (v0.5 to v0.6)
+
+#### Dependencies and features
+
+| v0.5 | v0.6 migration |
+| --- | --- |
+| Rust 1.95 minimum | Rust **1.98** minimum, using the 2024 edition. |
+| wgpu 29 (default) or wgpu 30 (opt-in) | Upgrade to **wgpu 31**. Remove the `wgpu-29` and `wgpu-30` features and dependency aliases from both native and web integrations. `spine2d_wgpu::wgpu` re-exports wgpu 31. |
+| Bevy 0.19, `bevy_egui` 0.41 | Upgrade to **Bevy 0.20** and, for the Bevy viewer/inspector examples, **`bevy_egui` 0.43**. |
+| Renderer `json`, `webgl` and a backend selector | Enable `json` and/or `binary` for the desired loaders, and `webgl` for WebGL2 support. The renderer has empty defaults and supports `--all-features`. The web viewer enables both loaders and WebGL2 itself. |
+| Core dependencies included `byteorder` and unconditional `indexmap` serialization support | `spine2d` still defaults to an empty feature set. `json` enables `serde`, `serde_json` and `indexmap/serde`. `binary` uses standard-library decoding and works independently. Minimal normal/build dependencies exclude `serde`, `serde_core` and `byteorder`. |
+| Application-specific GPU vertex conversion | Enable the new optional core `bytemuck` feature for `Vertex: Pod + Zeroable`. `spine2d-wgpu` enables it automatically. |
+| `upstream-smoke` | Retained for repository development. Provide local Spine 4.3 exports through `SPINE2D_UPSTREAM_EXAMPLES_DIR` or `repo-ref/spine-runtimes/examples`. |
+
+```toml
+[dependencies]
+spine2d = { version = "0.6", features = ["json", "binary"] }
+spine2d-wgpu = { version = "0.6", features = ["json", "binary"] }
+```
+
+#### Core runtime, model and loading
+
+The public API uses Rust-style property getters. Remove `get_` from ordinary read accessors and use the corresponding `*_mut` method when mutation is supported. Several methods also change return types or semantics, as listed below.
+
+| v0.5 API | v0.6 API and migration |
+| --- | --- |
+| `SkeletonData::get_bones()`, `get_slots()`, `get_skins()`, `get_default_skin()` | `bones()`, `slots()`, `skins()`, `default_skin()`. Header and model accessors likewise use `name()`, `version()`, `hash()`, `width()`, `height()`, etc. |
+| `SkeletonData::get_animations()`, `get_events()`, `find_animation()`, `find_event()` | `animations()` and `events()` return slices of `Arc<Animation>` and `Arc<EventData>`. The lookup methods return borrowed `Arc` references. Clone the `Arc` to retain a shared immutable asset. |
+| `Skeleton::get_data()`, `get_bones[_mut]()`, `get_slots[_mut]()`, `get_root_bone()` | `data()`, `data_arc()`, `bones[_mut]()`, `slots[_mut]()`, `root_bone()`. New `find_bone_mut()` and `find_slot_mut()` support named mutation. |
+| `Skeleton::get_draw_order()`, `get_draw_order_pose()`, `get_draw_order_mut()` | `draw_order()` reads the effective applied order, `draw_order_pose()` and `draw_order_pose_mut()` access the unconstrained order. |
+| `Skeleton::get_constraints()`, `get_constraints_mut()`, mutable `find_constraint()` | `constraints()`, `constraints_mut()`, read-only `find_constraint()` and `find_constraint_mut()`. Typed constraint slices are available directly on both data and runtime. |
+| `Skeleton::get_update_cache()` | `update_cache_items()`. `ConstraintRef::get_data()` becomes `data()`. |
+| `Skeleton::update_world_transform_with_physics(physics)` | `Skeleton::update_world_transform(physics)`. Advance `Skeleton::update(delta)` for physics time, then evaluate transforms. |
+| Static `Bone::set_y_down()` and `Bone::is_y_down()` | `skeleton.set_y_down(bool)` and `skeleton.is_y_down()` operate on each instance independently. `scale_y()` includes the Y-axis convention, and `raw_scale_y()` returns the stored scale. |
+| `Bone::get_children(&skeleton)` returning a vector | `children(&skeleton)` returns an iterator. `data_index()` and `parent_index()` expose the corresponding indices. |
+| `Bone::get_x()`, `get_rotation()`, `get_applied_rotation()`, `set_applied_rotation()` and similar accessors | `x()`, `rotation()`, `applied().rotation`, `applied_mut().rotation = value`. `pose()` / `pose_mut()` expose `BoneLocalPose` for raw local transforms. Constraints expose analogous raw and applied pose accessors. |
+| `Slot::get_attachment(&skeleton)`, `get_applied_attachment(&skeleton)` | `attachment()` and `applied_attachment()` resolve directly from the slot's stored shared attachment. Read `pose()` and `applied()` for sequence, deform and tint state, or use accessors such as `applied_deform()`. |
+| `SlotData::get_attachment_name()` returning `&str` | `attachment_name()` returns `Option<&str>`, and `set_attachment_name()` takes `Option<&str>`. |
+| `Skeleton::get_skin()`, `set_skin(Some(name))`, `set_skin(None)` | `skin()`, fallible `set_skin(name)?`, and `clear_skin()`. `active_skin()` distinguishes no skin, a named skin and a custom skin. |
+| `Skeleton::set_skin_data(Some(&skin))` | Compose a `SkinData` for the skeleton, then call `set_custom_skin(Arc::new(skin))?`. For a cleared skin use `clear_skin()`. `SkinData::for_skeleton(name, data.id())` binds custom skins to their source data. |
+| `SkinData::get_attachments()`, `get_attachment()`, `get_constraints()` | `attachments()`, `attachment()`, `constraints()`. `attachment_arc()` exposes shared ownership. `add_skin()` shares attachment references, while `copy_skin()` creates copies with linked mesh geometry. |
+| `Skeleton::set_attachment(slot, name)` | `set_attachment(slot, Some(name))?`. Pass `None` to clear an attachment. Unknown slot names return an error. An unresolved attachment name clears the slot, following upstream attachment lookup semantics. |
+| `Skeleton::get_attachment()` / `get_attachment_by_slot_name()` | `attachment()` / `attachment_by_slot_name()`. |
+| `Skeleton::get_bounds()` | `estimate_bounds()` for a fast unclipped AABB. Use `render_bounds(Some(&atlas), &mut clipper)` for atlas- and clipping-aware visible bounds, and `SkeletonBounds` for bounding-box attachment hit tests. |
+| `SliderConstraintData::get_time()` / `set_time()` and `get_mix()` / `set_mix()` | `setup_time()` / `set_setup_time()` and `setup_mix()` / `set_setup_mix()`. The runtime slider has `time()`, `mix()`, `applied_time()` and `applied_mix()`. `SliderConstraintData::get_loop()` / `set_loop()` become `looped()` / `set_looped()`. |
+| `Animation::get_timelines()` / `TimelineRef`, `get_bones()` | Iterate the ordered `Timeline` enum through `timelines()`, and use `bones()` for the cached affected-bone slice. Use `Animation::from_timelines()` or `set_timelines()` when building animations programmatically. |
+| Previously stored timeline property IDs | Recompute with `Timeline::property_ids()` and the v0.6 property helpers. IDs are local to the owning skeleton data and have a new 64-bit layout. |
+| Individual event `get_int()` / `get_float()` and `get_string()` methods | `int_value()`, `float_value()` and `string()` on `Event` and `EventSetupPose`, with `data_arc()` for the shared event definition. |
+| `Atlas::get_pages()`, `get_regions()`, `AtlasRegion::get_*()` | `pages()`, `regions()` and property getters such as `page()`, `name()`, `degrees()`, `u()`, `v()`. Region custom metadata uses `custom_names()` and `custom_values()`, including split/pad fields formerly exposed separately. `Atlas::parse()` and `FromStr` are available. |
+| `from_json_str[_with_scale]()` and `from_skel_bytes[_with_scale]()` | Existing constructors return validated `Arc<SkeletonData>` using default `LoadLimits`. Use `from_json_str_with_limits(text, scale, limits)` or `from_skel_bytes_with_limits(bytes, scale, limits)` to select a budget, and `Atlas::parse_with_limits(text, &limits)` for atlas text. |
+| Matching on individual `Error::JsonUnknown*` / `JsonInvalid*` field variants | Update error matches to the consolidated contextual `JsonParse`, `BinaryParse`, `AtlasParse`, `Validation` and `LimitExceeded` categories as appropriate. Dedicated version, color and curve errors remain. |
+
+#### Animation state and events
+
+| v0.5 API | v0.6 API and migration |
+| --- | --- |
+| Mutable `AnimationStateData::get_skeleton_data()` | `skeleton_data()` returns `&Arc<SkeletonData>`. Construct a fresh mix configuration and runtime when the underlying data is reloaded. |
+| `get_default_mix()` / `get_mix(from, to)` | `default_mix()` / `mix(from, to)` or `mix_by_name(from, to)`. |
+| Infallible `set_default_mix()`, `set_mix()` and empty-animation requests | Handle `Result`. All public mix-duration setters require finite, non-negative durations. `set_mix()` also validates names and bound animation identities. |
+| `set_animation()` / `add_animation()` returning a handle directly, including borrowed `&Animation` inputs | Handle `Result<TrackEntryHandle, Error>`. Pass a name, an `Arc<Animation>`, a borrowed `&Arc<Animation>`, or an owned `Animation`. Use a shared animation from `find_animation()` when retaining identity. |
+| `TrackEntryHandle::set_animation(&mut state, &animation)` | Pass an `Arc<Animation>` and handle `Result<()>`. |
+| `AnimationState::get_data()` | Use `data()` for inspection and `data_mut()` to configure mixes. |
+| `AnimationState::get_track(index)` and `get_tracks()` returning an allocated vector | `track(index)`, `track_count()` and `tracks()`, an exact-size iterator over sparse current entries. |
+| `TrackEntry::get_animation()`, `get_loop()`, `get_time_scale()`, `get_track_time()` | `animation()`, `animation_arc()`, `looped()`, `time_scale()`, `track_time()`. Other track properties follow the same getter naming. |
+| `TrackEntryHandle::get_next()`, `get_previous()`, `get_mixing_from()`, `get_mixing_to()` | `next(&state)`, `previous(&state)`, `mixing_from(&state)`, `mixing_to(&state)`. `entry(&state)` continues to check handle lifetime and state ownership. |
+| `TrackEntryHandle::get_animation_state()` | Keep the owning `AnimationState` explicitly and resolve the handle with `entry(&state)`. |
+| Infallible `TrackEntryHandle::set_mix_duration()` / `set_mix_duration_with_delay()` | Handle `Result<()>`, and use valid durations. |
+| `AnimationState::get_manual_track_entry_disposal()` | `manual_track_entry_disposal()`. Manual disposal and queue controls remain available. |
+| Calling `apply(&mut skeleton)` after swapping skeleton data | Recreate the state for the new `SkeletonDataId`. `apply()` reports `false` on an identity mismatch, and `try_apply()` returns `Error::SkeletonDataMismatch`. |
+| Listeners backed by `Rc`, `RefCell` or other thread-local captures | `AnimationStateListener` and `TrackEntryListener` now require `Send + Sync`. Use thread-safe shared captures or collect owned `AnimationEventRecord` values with `update_with_events()` and `apply_with_events()` / `try_apply_with_events()`. |
+
+#### Rendering and host integrations
+
+| v0.5 API | v0.6 API and migration |
+| --- | --- |
+| `build_draw_list()` / `build_draw_list_with_atlas()` | Keep a `SkeletonRenderer` and `DrawList`, then call `renderer.render(&skeleton, atlas_option, &mut draws)`. |
+| `append_draw_list()` / `append_draw_list_with_atlas()` | `renderer.append(&skeleton, atlas_option, &mut draws)`. Clear the output once per frame to aggregate several skeletons. |
+| Per-draw `String` texture paths | `Draw::texture_path` is `Arc<str>`. Bind indexed pages by `Draw::atlas_id` and `page_index`, which distinguish separate atlases with equal page filenames. |
+| Draw splitting by color and 16-bit oracle limits | Normal batching uses 32-bit indices and coalesces compatible adjacent draws. For C++ render-command diagnostics, use `SkeletonRenderer::with_options(DrawListOptions::oracle_compatible())`. |
+| `SpineRenderer::upload()` followed by `render(pass, &draw_list, textures)` | `begin_frame()`, then `prepare(device, queue, &draw_list)` to obtain `PreparedDraw`, then `render(pass, &prepared, textures)`. Prepare multiple lists in one frame and submit them before the next `begin_frame()`. |
+| wgpu `TextureProvider::bind_group_for(&str)` and `HashMapTextureProvider` | Implement `SpineTextureProvider::bind_group_for(&Draw)` or use `AtlasTextureMap::default()`. Add page bindings with `insert(atlas.id(), page_index, binding)` or unindexed fallback bindings with `insert_path(path, binding)`. |
+| `present_surface_texture(queue, texture)` compatibility helper | Use the wgpu 31 `queue.present(texture)` API. |
+| Native egui `spine_runtimes spineboy run --speed ...` example | The native viewer now uses `--skeleton <file> --atlas <file> --anim <name>` and supports `.skel`, `--anim2`, `--skin`, `--time`, `--physics` and offscreen `--screenshot`. The example requires `json,binary`. |
+| Unit `Spine2dPlugin` and automatic plain `.json` registration | `Spine2dPlugin::default()` registers `.spine.json`, `.skel` and `.atlas`. Opt in to plain `.json` with `register_plain_json_extension: true`. Set the plugin's `load_limits` to configure asset budgets. |
+| `Spine::get_skeleton_handle()`, `get_atlas_handle()`, `get_animation_name()`, `get_skin_name()`, `get_loop()` | `skeleton_handle()`, `atlas_handle()`, `animation_name()`, `skin_name()`, `looped()`. Other Bevy wrapper getters use the same Rust naming as the core. |
+| `SpineAnimationStateConfig::get_default_mix()` / `get_mixes()`, `SpineSkeletonControl::get_physics()` / `get_time_override()`, `SpineRuntimeState::get_tracks()` / `get_bounds()` | `default_mix()` / `mixes()`, `physics()` / `time_override()`, `tracks()` / `bounds()`. Track snapshots use accessors such as `animation_name()`, `track_time()` and `looped()`. |
+| `SpineFlipY(true)` / `get_flip_y()` | `SpineFlipY::flipped()` or `SpineFlipY::new(true)`, and `flip_y()`. Use `SpineSkeletonControl::with_y_down()` when configuring the solver's coordinate system. |
+| `SpineSkeletonAsset::get_data()` / `SpineAtlasAsset::get_atlas()` | `data()` / `atlas()` return shared asset references. `SpineAtlasAsset::new(atlas, page_images)` takes Bevy image handles in atlas-page order and returns `Result`. The atlas loader registers texture dependencies. |
+| `SpineAnimationEvent.animation_name: String` and `track_time` | Read `animation_name()` or the shared `animation: Arc<Animation>`. Event snapshots include `entry: TrackEntryHandle` and the track index. Use runtime track state for live playback time. `SpineAnimationEventKind` re-exports the core event enum. |
+| Centralized non-send Bevy runtime storage | Runtime instances are normal `SpineRuntime` ECS components. Use `SpineReady`, `SpineRuntimeState`, `SpineBounds`, lifecycle/animation messages and `SpineRuntime` read accessors for queries. Apply changes using the existing control components and commands, ordered through `SpineSystemSet`. |
+| Unknown animation or skin names in Bevy controls | Runtime control handling uses the fallible core API, reporting invalid requests while retaining the current valid playback or skin. |
+
+### Runtime correctness and upstream alignment
+
+- Pin the reproducibility baseline to `75a8048c23631ca7f4bc03683bdb95e0ba649b89` (Spine 4.3). Preserve world transforms across constraint updates, align mixing/track-end and rotation behavior with upstream #3184, and correct clipping and triangulation behavior from #3206/#3209.
+- Keep raw and applied poses distinct for constrained bones, slots, constraints and draw order. Reset applied poses in place at each world-transform update to avoid accumulating prior constraint output. Each skeleton selects its own Y-axis convention, including Y-down physics forces.
+- Follow the named libGDX slider fix (U5, `f83b75ea9`) for cross-slot linked mesh deformation and sequence timelines, and the TypeScript clipping lifecycle fix (U6, `966736b7a`) for ending one clip and starting the next at the same slot. Skip animation timeline updates to inactive constraints, consistent with libGDX and TypeScript.
+- Use per-skeleton attachment and sequence identities and full-width property keys to avoid timeline ID collisions on larger models (U7). Preserve file declaration order and first-match name lookup semantics.
+- Align transform self-references, IK inherit early-outs, slider time wrapping and binary setup defaults, attachment sequence preservation, reverse event sampling and runtime skin composition. Add reusable bounding-box hit testing and host-transform physics movement with opt-in translation and rotation inheritance.
+
+### Safe loading and concurrency
+
+- Enforce shared `LoadLimits` for JSON, binary and atlas input sizes, cumulative decoded payload budgets, table sizes, geometry, timelines, sequence metadata and linked-mesh resolution. JSON and binary loaders validate the decoded skeleton through `SkeletonData::validate()` before returning it.
+- Report structured loading, validation and mix-duration errors. Use `SkeletonDataId` to detect inconsistent loaded animation, skin and runtime bindings, and `AtlasId` plus page index to identify textures across independent atlases.
+- Primary data, runtime, renderer and bounds types satisfy `Send + Sync`. Share immutable assets and advance separate runtime instances concurrently with no process-global coordinate switch. The core and renderer libraries forbid unsafe code.
+
+### Rendering and steady-state performance
+
+- Eliminate per-frame core heap allocations in the regression-tested animation, physics/world-transform and draw-list loop after warm-up. Animation-state entry and event buffers, applied poses, clipper and triangulation buffers, shared attachment references, and renderer scratch storage retain capacity. The allocation gate measures 200 frames for the embedded fixture and the available spineboy, tank and snowglobe exports.
+- Use a layout-checked 48-byte GPU-ready `Vertex` and `u32` indices. The wgpu 31 backend uploads the existing vertex bytes, retains offset-allocated vertex/index storage for multiple prepared lists, and supports two-color tint, all four blend modes, straight/PMA textures, and optional MSAA and depth testing.
+- Bevy 0.20 advances per-entity runtimes in parallel and uses a single specialized `SpineMaterial` shader, atlas-page texture dependencies and generation-aware runtime recreation. `SpinePhysicsMovement` provides opt-in host-transform inheritance, and control and event components remain available for gameplay.
+- The browser viewer uses the same wgpu 31 draw contract, with WebGPU initialization followed by WebGL2 fallback and explicit renderer error states.
+
+### Parity and verification
+
+- Refresh 358 C++ oracle goldens covering JSON and binary pose and render scenarios. Add integration regressions for U1–U7, validation, concurrency, event snapshots, bounds, and steady-state allocations. Use Criterion to exercise parsing, animation, world transforms and rendering.
+- Test the core's six feature combinations, check the minimal dependency tree, compile integration crates and their examples, and validate the actual WebAssembly target on stable Rust and MSRV 1.98. See the [parity matrix](https://github.com/Latias94/spine2d/blob/main/docs/parity.md) and [upstream audit](https://github.com/Latias94/spine2d/blob/main/docs/upstream-audit-4.3-latest.md) for the coverage, results and source-boundary review.
+
 ## v0.5.0
 
 ### Migration notes
