@@ -944,14 +944,21 @@ mod tests {
             let mut state = AnimationState::new(AnimationStateData::new(data.clone()));
             let mut renderer = SkeletonRenderer::new();
             let mut draws = DrawList::new();
-            state
-                .set_animation(0, data.animations()[0].name(), true)
-                .unwrap();
-            for _ in 0..10 {
-                state.update(1.0 / 60.0);
-                assert!(state.apply(&mut skeleton));
-                skeleton.update(1.0 / 60.0);
-                skeleton.update_world_transform(Physics::Update);
+            for animation in data.animations() {
+                state.set_animation(0, animation.name(), true).unwrap();
+                for _ in 0..6 {
+                    state.update(1.0 / 30.0);
+                    assert!(state.apply(&mut skeleton));
+                    skeleton.update(1.0 / 30.0);
+                    skeleton.update_world_transform(Physics::Update);
+                }
+                renderer.render(&skeleton, Some(&atlas), &mut draws);
+                assert!(
+                    !draws.draws.is_empty() && !draws.indices.is_empty(),
+                    "{} (anim {}) produced empty draw list",
+                    example.name(),
+                    animation.name()
+                );
             }
             for skin in data.skins() {
                 skeleton.set_skin(skin.name()).unwrap_or_else(|e| {

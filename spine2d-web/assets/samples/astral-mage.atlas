@@ -45,3 +45,5 @@ sparkle_warm
   bounds: 8,583,64,64
 arm_r_fingers
   bounds: 80,583,20,26
+skirt_back
+  bounds: 588,188,183,30
