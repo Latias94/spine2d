@@ -28,7 +28,7 @@ The Bevy internal render signature cache no longer exposes mutable fields to the
 - `cargo test -p spine2d-bevy --example viewer --no-run`
 - `cargo test -p spine2d-bevy --example basic --no-run`
 - `git diff --check`
-- `python /Users/frankorz/.codex/skills/engineering-wiki-memory/scripts/wiki_memory.py validate --root docs/knowledge/engineering`
+- Engineering memory validation (`wiki_memory.py validate --root docs/knowledge/engineering`).
 
 # Next Action
 
