@@ -41,11 +41,15 @@ def load_pose(path: Path) -> dict:
     }
 
 
-def get_float(obj: dict, key: str, default: float = 0.0) -> float:
-    v = obj.get(key, default)
-    if isinstance(v, (int, float)) and math.isfinite(v):
+def get_float(obj: dict, key: str, default: float | None = None, *, path: str = "") -> float:
+    if key not in obj:
+        if default is not None:
+            return float(default)
+        raise ValueError(f"Missing required numeric field '{path or key}'")
+    v = obj[key]
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
         return float(v)
-    return float(default)
+    raise ValueError(f"Non-finite or invalid numeric value at '{path or key}': {v!r}")
 
 
 def diff_one(r: dict, c: dict) -> dict:
@@ -71,17 +75,19 @@ def diff_one(r: dict, c: dict) -> dict:
     return diffs
 
 
-def get_list4(obj, key: str):
-    v = obj.get(key, None)
-    if isinstance(v, list) and len(v) == 4:
-        out = []
-        for x in v:
-            if isinstance(x, (int, float)) and math.isfinite(x):
-                out.append(float(x))
-            else:
-                out.append(0.0)
-        return out
-    return [0.0, 0.0, 0.0, 0.0]
+def get_list4(obj, key: str, *, path: str = ""):
+    if key not in obj or obj[key] is None:
+        return [0.0, 0.0, 0.0, 0.0]
+    v = obj[key]
+    if not isinstance(v, list) or len(v) != 4:
+        raise ValueError(f"Expected 4-element numeric list at '{path or key}': {v!r}")
+    out = []
+    for idx, x in enumerate(v):
+        if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x):
+            out.append(float(x))
+        else:
+            raise ValueError(f"Non-finite or invalid numeric value at '{path or key}[{idx}]': {x!r}")
+    return out
 
 
 def get_str(obj: dict, key: str, default: str = "") -> str:

@@ -31,6 +31,7 @@ def find_examples_root() -> Path:
             return p
 
     candidates = [
+        ROOT_DIR / "repo-ref" / "spine-runtimes" / "examples",
         ROOT_DIR / "assets" / "spine-runtimes" / "examples",
         ROOT_DIR / "third_party" / "spine-runtimes" / "examples",
         ROOT_DIR / ".cache" / "spine-runtimes" / "examples",
@@ -464,6 +465,7 @@ def main() -> int:
                 )
 
     failures = 0
+    matched = 0
 
     if args.formats in ("json", "all"):
         out_json.mkdir(parents=True, exist_ok=True)
@@ -471,6 +473,7 @@ def main() -> int:
         for c in cases_json():
             if only and not only.search(c.golden_name()):
                 continue
+            matched += 1
             try:
                 record_one(
                     examples_root,
@@ -484,11 +487,13 @@ def main() -> int:
                 json_failures += 1
                 print(f"FAIL {c.name} (json): {e}", file=sys.stderr)
                 if not args.keep_going:
-                    write_source(out_json, commit=commit, fmt="json", status="FAILED")
+                    if only is None:
+                        write_source(out_json, commit=commit, fmt="json", status="FAILED")
                     return 1
         for c in scenario_cases_json():
             if only and not only.search(c.golden_name()):
                 continue
+            matched += 1
             try:
                 record_one_scenario(
                     examples_root,
@@ -502,14 +507,18 @@ def main() -> int:
                 json_failures += 1
                 print(f"FAIL {c.name} (json scenario): {e}", file=sys.stderr)
                 if not args.keep_going:
-                    write_source(out_json, commit=commit, fmt="json", status="FAILED")
+                    if only is None:
+                        write_source(out_json, commit=commit, fmt="json", status="FAILED")
                     return 1
-        write_source(
-            out_json,
-            commit=commit,
-            fmt="json",
-            status="OK" if json_failures == 0 else f"FAILED ({json_failures} failures)",
-        )
+        if only is None:
+            write_source(
+                out_json,
+                commit=commit,
+                fmt="json",
+                status="OK" if json_failures == 0 else f"FAILED ({json_failures} failures)",
+            )
+        else:
+            print("NOTE: partial --only json recording; directory-level SOURCE.md was not updated.")
 
     if args.formats in ("skel", "all"):
         out_skel.mkdir(parents=True, exist_ok=True)
@@ -517,6 +526,7 @@ def main() -> int:
         for c in cases_skel():
             if only and not only.search(c.golden_name()):
                 continue
+            matched += 1
             try:
                 record_one(
                     examples_root,
@@ -530,11 +540,13 @@ def main() -> int:
                 skel_failures += 1
                 print(f"FAIL {c.name} (skel): {e}", file=sys.stderr)
                 if not args.keep_going:
-                    write_source(out_skel, commit=commit, fmt="skel", status="FAILED")
+                    if only is None:
+                        write_source(out_skel, commit=commit, fmt="skel", status="FAILED")
                     return 1
         for c in scenario_cases_skel():
             if only and not only.search(c.golden_name()):
                 continue
+            matched += 1
             try:
                 record_one_scenario(
                     examples_root,
@@ -548,14 +560,21 @@ def main() -> int:
                 skel_failures += 1
                 print(f"FAIL {c.name} (skel scenario): {e}", file=sys.stderr)
                 if not args.keep_going:
-                    write_source(out_skel, commit=commit, fmt="skel", status="FAILED")
+                    if only is None:
+                        write_source(out_skel, commit=commit, fmt="skel", status="FAILED")
                     return 1
-        write_source(
-            out_skel,
-            commit=commit,
-            fmt="skel",
-            status="OK" if skel_failures == 0 else f"FAILED ({skel_failures} failures)",
-        )
+        if only is None:
+            write_source(
+                out_skel,
+                commit=commit,
+                fmt="skel",
+                status="OK" if skel_failures == 0 else f"FAILED ({skel_failures} failures)",
+            )
+        else:
+            print("NOTE: partial --only skel recording; directory-level SOURCE.md was not updated.")
+
+    if only is not None and matched == 0:
+        raise SystemExit(f"No render golden cases matched --only {args.only!r}")
 
     if failures:
         print(f"Completed with failures: {failures}", file=sys.stderr)

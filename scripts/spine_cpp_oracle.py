@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from upstream_baseline import git_head, git_is_dirty, load_baseline
@@ -68,9 +69,6 @@ def resolve_build_dir() -> Path:
     explicit = os.environ.get("SPINE2D_ORACLE_BUILD_DIR", "").strip()
     if explicit:
         return Path(explicit).resolve()
-    scratch = os.environ.get("AGENT_SCRATCH", "").strip()
-    if scratch:
-        return (Path(scratch) / "ephemeral" / "spine2d-oracle").resolve()
     return (ROOT_DIR / ".cache" / "spine2d-oracle").resolve()
 
 
@@ -173,98 +171,133 @@ def build_oracle(
 
     build_dir = resolve_build_dir()
     build_dir.mkdir(parents=True, exist_ok=True)
-    patched_slider = build_dir / "patched-spine-cpp" / "Slider.cpp"
+    is_dirty = git_is_dirty(runtimes_dir)
 
-    subprocess.run(
-        [
-            sys.executable,
-            str(PATCH_SCRIPT),
-            "--in",
-            str(spine_cpp_src / "Slider.cpp"),
-            "--out",
-            str(patched_slider),
-        ],
-        check=True,
-    )
+    # Isolate per-invocation staging so concurrent pose/render builds never clobber each other
+    # or pollute shared caches when building from a dirty upstream checkout.
+    stage_dir = Path(tempfile.mkdtemp(prefix=f"stage-{mode}-", dir=str(build_dir)))
+    patched_slider = stage_dir / "Slider.cpp"
 
-    key_payload = {
-        "mode": mode,
-        "upstream_head": upstream_head,
-        "driver_sha256": sha256_file(driver_cpp),
-        "patch_script_sha256": sha256_file(PATCH_SCRIPT),
-        "patched_slider_sha256": sha256_file(patched_slider),
-        "cxx": cxx,
-        "cxx_version": cxx_ver,
-        "cxxflags": cxxflags,
-        "ldflags": ldflags,
-    }
-    build_hash = hashlib.sha256(json.dumps(key_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-
-    exe_suffix = ".exe" if os.name == "nt" else ""
-    out_bin = build_dir / f"spine_cpp_lite_{mode}_oracle_{build_hash}{exe_suffix}"
-    meta_file = out_bin.with_suffix(out_bin.suffix + ".meta.json")
-
-    if not force_rebuild and out_bin.is_file() and meta_file.is_file():
-        try:
-            if json.loads(meta_file.read_text(encoding="utf-8")) == key_payload:
-                return out_bin
-        except Exception:
-            pass
-
-    # Shared library objects keyed by (upstream_head, cxx, cxxflags, patched_slider_sha256)
-    lib_key_payload = {
-        k: key_payload[k]
-        for k in ("upstream_head", "patch_script_sha256", "patched_slider_sha256", "cxx", "cxx_version", "cxxflags")
-    }
-    lib_hash = hashlib.sha256(json.dumps(lib_key_payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-    obj_dir = build_dir / f"obj_{lib_hash}"
-    obj_dir.mkdir(parents=True, exist_ok=True)
-
-    spine_cpp_sources = sorted(
-        p for p in spine_cpp_src.glob("*.cpp") if p.name != "Slider.cpp"
-    )
-    spine_c_gen_sources = sorted((spine_c_src / "generated").glob("*.cpp"))
-    lib_sources = [spine_c_src / "extensions.cpp", *spine_c_gen_sources, *spine_cpp_sources, patched_slider]
-
-    includes = [f"-I{spine_c_inc}", f"-I{spine_c_src}", f"-I{spine_cpp_inc}"]
-
-    # Compile any missing shared library objects in parallel.
-    lib_objects: list[Path] = []
-    compile_jobs: list[tuple[Path, Path]] = []
-    for idx, src in enumerate(lib_sources):
-        rel_tag = hashlib.sha256(str(src).encode("utf-8")).hexdigest()[:10]
-        obj = obj_dir / f"{idx:03d}_{src.stem}_{rel_tag}.o"
-        lib_objects.append(obj)
-        if force_rebuild or not obj.is_file():
-            compile_jobs.append((src, obj))
-
-    driver_obj = build_dir / f"driver_{mode}_{build_hash}.o"
-    compile_jobs.append((driver_cpp, driver_obj))
-
-    max_workers = max(1, os.cpu_count() or 4)
-    if compile_jobs:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futs = [
-                pool.submit(compile_object, cxx, cxxflags, includes, src, obj)
-                for src, obj in compile_jobs
-            ]
-            for fut in futs:
-                fut.result()
-
-    # Link via response file to avoid Windows command-line length limits.
-    rsp_path = build_dir / f"link_{mode}_{build_hash}.rsp"
-    rsp_lines = [str(driver_obj), *(str(o) for o in lib_objects)]
-    rsp_path.write_text("\n".join(f'"{p.replace(chr(92), "/")}"' for p in rsp_lines) + "\n", encoding="utf-8")
-
-    link_cmd = [cxx, f"@{rsp_path}", *ldflags, "-o", str(out_bin)]
-    proc = subprocess.run(link_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Failed linking {out_bin}:\nCMD: {' '.join(link_cmd)}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                str(PATCH_SCRIPT),
+                "--in",
+                str(spine_cpp_src / "Slider.cpp"),
+                "--out",
+                str(patched_slider),
+            ],
+            check=True,
         )
 
-    meta_file.write_text(json.dumps(key_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return out_bin
+        key_payload = {
+            "mode": mode,
+            "upstream_head": upstream_head,
+            "dirty": is_dirty,
+            "driver_sha256": sha256_file(driver_cpp),
+            "patch_script_sha256": sha256_file(PATCH_SCRIPT),
+            "patched_slider_sha256": sha256_file(patched_slider),
+            "cxx": cxx,
+            "cxx_version": cxx_ver,
+            "cxxflags": cxxflags,
+            "ldflags": ldflags,
+        }
+        build_hash = hashlib.sha256(
+            json.dumps(key_payload, sort_keys=True).encode("utf-8")
+        ).hexdigest()[:16]
+
+        exe_suffix = ".exe" if os.name == "nt" else ""
+        if is_dirty:
+            # Never reuse or populate the shared clean cache from a dirty checkout.
+            out_bin = build_dir / f"spine_cpp_lite_{mode}_oracle_dirty_{os.getpid()}_{build_hash}{exe_suffix}"
+            meta_file = None
+            obj_dir = stage_dir / "obj"
+        else:
+            out_bin = build_dir / f"spine_cpp_lite_{mode}_oracle_{build_hash}{exe_suffix}"
+            meta_file = out_bin.with_suffix(out_bin.suffix + ".meta.json")
+            if not force_rebuild and out_bin.is_file() and meta_file.is_file():
+                try:
+                    if json.loads(meta_file.read_text(encoding="utf-8")) == key_payload:
+                        return out_bin
+                except Exception:
+                    pass
+            obj_dir = stage_dir / "obj"
+
+        obj_dir.mkdir(parents=True, exist_ok=True)
+
+        spine_cpp_sources = sorted(
+            p for p in spine_cpp_src.glob("*.cpp") if p.name != "Slider.cpp"
+        )
+        spine_c_gen_sources = sorted((spine_c_src / "generated").glob("*.cpp"))
+        lib_sources = [spine_c_src / "extensions.cpp", *spine_c_gen_sources, *spine_cpp_sources, patched_slider]
+
+        includes = [f"-I{spine_c_inc}", f"-I{spine_c_src}", f"-I{spine_cpp_inc}"]
+
+        # Reuse prebuilt clean objects when present (without mutating shared dir mid-compile).
+        shared_obj_dir: Path | None = None
+        if not is_dirty:
+            lib_key_payload = {
+                k: key_payload[k]
+                for k in ("upstream_head", "patch_script_sha256", "patched_slider_sha256", "cxx", "cxx_version", "cxxflags")
+            }
+            lib_hash = hashlib.sha256(
+                json.dumps(lib_key_payload, sort_keys=True).encode("utf-8")
+            ).hexdigest()[:16]
+            shared_obj_dir = build_dir / f"obj_{lib_hash}"
+            shared_obj_dir.mkdir(parents=True, exist_ok=True)
+
+        lib_objects: list[Path] = []
+        compile_jobs: list[tuple[Path, Path, Path | None]] = []
+        for idx, src in enumerate(lib_sources):
+            rel_tag = hashlib.sha256(str(src.name).encode("utf-8")).hexdigest()[:10]
+            obj_name = f"{idx:03d}_{src.stem}_{rel_tag}.o"
+            if shared_obj_dir is not None and not force_rebuild and (shared_obj_dir / obj_name).is_file():
+                lib_objects.append(shared_obj_dir / obj_name)
+            else:
+                staged_obj = obj_dir / obj_name
+                lib_objects.append(staged_obj)
+                publish_obj = (shared_obj_dir / obj_name) if shared_obj_dir is not None else None
+                compile_jobs.append((src, staged_obj, publish_obj))
+
+        driver_obj = obj_dir / f"driver_{mode}_{build_hash}.o"
+        compile_jobs.append((driver_cpp, driver_obj, None))
+
+        max_workers = max(1, os.cpu_count() or 4)
+        if compile_jobs:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futs = [
+                    (pool.submit(compile_object, cxx, cxxflags, includes, src, staged_obj), staged_obj, publish_obj)
+                    for src, staged_obj, publish_obj in compile_jobs
+                ]
+                for fut, staged_obj, publish_obj in futs:
+                    fut.result()
+                    if publish_obj is not None:
+                        tmp_pub = publish_obj.with_suffix(f".{os.getpid()}.tmp")
+                        shutil.copy2(staged_obj, tmp_pub)
+                        os.replace(tmp_pub, publish_obj)
+
+        # Link into staging and atomically publish the final executable.
+        staged_bin = stage_dir / out_bin.name
+        rsp_path = stage_dir / f"link_{mode}_{build_hash}.rsp"
+        rsp_lines = [str(driver_obj), *(str(o) for o in lib_objects)]
+        rsp_path.write_text("\n".join(f'"{p.replace(chr(92), "/")}"' for p in rsp_lines) + "\n", encoding="utf-8")
+
+        link_cmd = [cxx, f"@{rsp_path}", *ldflags, "-o", str(staged_bin)]
+        proc = subprocess.run(link_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed linking C++ oracle ({mode}):\n{proc.stdout}\n{proc.stderr}")
+
+        tmp_bin = out_bin.with_suffix(f"{out_bin.suffix}.{os.getpid()}.tmp")
+        shutil.copy2(staged_bin, tmp_bin)
+        os.replace(tmp_bin, out_bin)
+        if meta_file is not None:
+            tmp_meta = meta_file.with_suffix(f".{os.getpid()}.tmp")
+            tmp_meta.write_text(json.dumps(key_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(tmp_meta, meta_file)
+        return out_bin
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def main(argv: list[str]) -> int:

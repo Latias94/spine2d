@@ -28,8 +28,29 @@ jobs:
           components: rustfmt
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Validate release notes
-        run: python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --tag v0.6.0
+      - name: Validate workspace crate versions and release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 - <<'PY'
+          import tomllib
+          paths = [
+              "spine2d/Cargo.toml",
+              "spine2d-wgpu/Cargo.toml",
+              "spine2d-bevy/Cargo.toml",
+              "spine2d-web/Cargo.toml",
+          ]
+          versions = {}
+          for p in paths:
+              with open(p, "rb") as f:
+                  versions[p] = tomllib.load(f)["package"]["version"]
+          unique = set(versions.values())
+          if len(unique) != 1:
+              raise SystemExit(f"Workspace crate versions diverge: {versions}")
+          print(next(iter(unique)))
+          PY
+          )
+          python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --tag "v${VERSION}"
       - name: Check local upstream baseline
         shell: bash
         run: |
@@ -99,6 +120,8 @@ jobs:
       - name: Clippy (all targets)
         run: cargo clippy --locked -p spine2d-wgpu --all-features --all-targets -- -D warnings
       - name: Test
+        env:
+          SPINE2D_WGPU_REQUIRE_ADAPTER: "1"
         run: cargo test --locked -p spine2d-wgpu --all-features --all-targets
 
   web:

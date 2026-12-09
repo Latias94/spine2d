@@ -15,6 +15,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),

@@ -33,6 +33,7 @@ def find_examples_root() -> Path:
             return p
 
     candidates = [
+        ROOT_DIR / "repo-ref" / "spine-runtimes" / "examples",
         ROOT_DIR / "assets" / "spine-runtimes" / "examples",
         ROOT_DIR / "third_party" / "spine-runtimes" / "examples",
         ROOT_DIR / ".cache" / "spine-runtimes" / "examples",
@@ -55,6 +56,7 @@ def find_examples_root_for_scenario(skeleton_rel: str) -> Path | None:
             return p
 
     candidates = [
+        ROOT_DIR / "repo-ref" / "spine-runtimes" / "examples",
         ROOT_DIR / "assets" / "spine-runtimes" / "examples",
         ROOT_DIR / "third_party" / "spine-runtimes" / "examples",
         ROOT_DIR / ".cache" / "spine-runtimes" / "examples",
@@ -697,9 +699,17 @@ def main() -> int:
                 )
                 return 2
 
+    if args.only and len(selected) == 0:
+        raise SystemExit(f"No pose golden scenarios matched --only {args.only!r}")
+
     status = "OK" if failed == 0 else "STALE (recording failed)"
-    if not args.dry_run:
+    if not args.dry_run and not args.only:
         update_golden_source(status, load_upstream_commit(examples_root))
+    elif not args.dry_run and args.only:
+        print(
+            f"NOTE: partial --only recording ({ok}/{len(selected)}); "
+            "directory-level SOURCE.md provenance was not overwritten."
+        )
 
     print(f"done: ok={ok}, failed={failed}, total={len(selected)}")
     return 0 if failed == 0 else 2

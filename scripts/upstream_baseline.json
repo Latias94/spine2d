@@ -6,6 +6,8 @@
   "comparison_branch": "4.3",
   "latest_tag": "spine-ts-4.3.13",
   "runtime_paths": [
-    "spine-cpp"
+    "spine-cpp",
+    "spine-libgdx",
+    "spine-ts"
   ]
 }

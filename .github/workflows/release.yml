@@ -75,31 +75,46 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy (spine2d)
-        run: cargo clippy -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
+      - name: Clippy (spine2d minimal & full)
+        run: |
+          cargo clippy --locked -p spine2d --all-targets --no-default-features -- -D warnings
+          cargo clippy --locked -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
 
       - name: Clippy (spine2d-wgpu)
-        run: cargo clippy -p spine2d-wgpu --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked -p spine2d-wgpu --all-targets --all-features -- -D warnings
 
       - name: Clippy (spine2d-web)
-        run: cargo clippy -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --locked -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
+
+      - name: Clippy (spine2d-bevy)
+        run: cargo clippy --locked -p spine2d-bevy --all-targets -- -D warnings
+
+      - name: Test (spine2d minimal & full)
+        run: |
+          cargo test --locked -p spine2d --no-default-features
+          cargo test --locked -p spine2d --features json,binary,bytemuck
+
+      - name: Test (spine2d-wgpu)
+        env:
+          SPINE2D_WGPU_REQUIRE_ADAPTER: "1"
+        run: cargo test --locked -p spine2d-wgpu --all-features --all-targets
 
       - name: Test (spine2d-web)
-        run: cargo test -p spine2d-web
+        run: cargo test --locked -p spine2d-web
 
-      - name: Test (spine2d)
-        run: cargo test -p spine2d --features json,binary,bytemuck
+      - name: Test (spine2d-bevy)
+        run: cargo test --locked -p spine2d-bevy
 
-      - name: Check (spine2d-bevy)
-        run: cargo check -p spine2d-bevy --all-targets
+      - name: Check examples (spine2d-bevy)
+        run: cargo check --locked -p spine2d-bevy --examples
 
       - name: Cargo package (spine2d)
-        run: cargo package -p spine2d
+        run: cargo package --locked -p spine2d
       # NOTE: We intentionally do not run `cargo package -p spine2d-wgpu` here.
       # For workspace crates, packaging simulates crates.io publishing and resolves
       # `spine2d = { version = "^X.Y.Z" }` from the crates.io index, which will fail

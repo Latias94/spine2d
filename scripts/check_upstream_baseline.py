@@ -94,6 +94,11 @@ def main(argv: list[str]) -> int:
                 f"Local --repo checkout is dirty: {repo_path} (pass --allow-dirty to override)"
             )
         pinned_commit = resolve_local_ref(repo_path, args.ref)
+        head_commit = resolve_local_ref(repo_path, "HEAD")
+        if head_commit != pinned_commit:
+            raise RuntimeError(
+                f"Local --repo HEAD ({head_commit}) does not match pinned ref {args.ref} ({pinned_commit})"
+            )
         branch_commit = resolve_local_ref(repo_path, args.comparison_branch)
         git_dir = repo_path
         source_desc = f"local:{repo_path}"

@@ -16,6 +16,7 @@ fn upstream_examples_root() -> PathBuf {
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
+        manifest_dir.join("../repo-ref/spine-runtimes/examples"),
         manifest_dir.join("../assets/spine-runtimes/examples"),
         manifest_dir.join("../third_party/spine-runtimes/examples"),
         manifest_dir.join("../.cache/spine-runtimes/examples"),
@@ -62,6 +63,10 @@ fn golden_skel_path(name: &str) -> PathBuf {
 }
 
 fn assert_approx(label: &str, actual: f32, expected: f32, abs_eps: f32) {
+    assert!(
+        actual.is_finite() && expected.is_finite(),
+        "{label}: non-finite value (expected {expected}, got {actual})"
+    );
     let diff = (actual - expected).abs();
     let rel_eps = 2e-7_f32;
     let tol = abs_eps + rel_eps * expected.abs().max(actual.abs());
@@ -69,6 +74,12 @@ fn assert_approx(label: &str, actual: f32, expected: f32, abs_eps: f32) {
         diff <= tol,
         "{label}: expected {expected}, got {actual} (diff {diff}, abs_eps {abs_eps}, rel_eps {rel_eps}, tol {tol})"
     );
+}
+
+#[test]
+#[should_panic(expected = "non-finite")]
+fn assert_approx_rejects_infinite_actual_against_finite_expected() {
+    assert_approx("inf_check", f32::INFINITY, 1.0, 1e-3);
 }
 
 #[derive(Clone, Debug, Deserialize)]
