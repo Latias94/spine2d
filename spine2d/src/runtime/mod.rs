@@ -8,7 +8,9 @@ pub use animation_state::{
     AnimationEventRecord, AnimationInput, AnimationState, AnimationStateData, AnimationStateEvent,
     AnimationStateListener, MixKeyInput, TrackEntry, TrackEntryHandle, TrackEntryListener,
 };
-pub use physics_movement::{PhysicsMovementAdapter, SkeletonPhysicsMovement};
+pub use physics_movement::{
+    PhysicsMovementAdapter, PhysicsMovementTransform, SkeletonPhysicsMovement,
+};
 pub use skeleton::{
     ActiveSkin, Bone, BoneLocalPose, ConstraintRef, ConstraintRefMut, IkConstraint,
     IkConstraintPose, PathConstraint, PathConstraintPose, Physics, PhysicsConstraint,

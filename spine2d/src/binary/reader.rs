@@ -93,7 +93,12 @@ impl<'a> BinaryInput<'a> {
                     value |= ((b & 0x7f) as u32) << 21;
                     if (b & 0x80) != 0 {
                         let b = self.read_u8(context)?;
-                        value |= ((b & 0x7f) as u32) << 28;
+                        if b > 0x0f {
+                            return Err(Error::BinaryParse {
+                                message: format!("{context}: varint exceeds 32 payload bits"),
+                            });
+                        }
+                        value |= ((b & 0x0f) as u32) << 28;
                     }
                 }
             }

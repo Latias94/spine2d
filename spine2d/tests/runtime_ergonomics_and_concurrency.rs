@@ -1,8 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use spine2d::{
-    Animation, AnimationState, AnimationStateData, AnimationStateEvent, Atlas, DrawList, Skeleton,
-    SkeletonBounds, SkeletonData, SkeletonPhysicsMovement, SkeletonRenderer, TrackEntryHandle,
+    Animation, AnimationState, AnimationStateData, AnimationStateEvent, Atlas, DrawList,
+    PhysicsMovementTransform, Skeleton, SkeletonBounds, SkeletonData, SkeletonPhysicsMovement,
+    SkeletonRenderer, TrackEntryHandle,
 };
 
 const _: fn() = || {
@@ -16,6 +17,7 @@ const _: fn() = || {
     assert_send_sync::<DrawList>();
     assert_send_sync::<SkeletonBounds>();
     assert_send_sync::<SkeletonPhysicsMovement>();
+    assert_send_sync::<PhysicsMovementTransform>();
     assert_send_sync::<TrackEntryHandle>();
 };
 
@@ -309,5 +311,84 @@ mod json {
             skeleton.find_bone("angular").unwrap().world_rotation_x(),
             0.0
         );
+    }
+
+    #[test]
+    fn host_physics_movement_adapter_supports_public_transform_and_wrapped_rotation() {
+        use spine2d::PhysicsMovementAdapter;
+
+        struct HostAdapter {
+            transform: PhysicsMovementTransform,
+        }
+
+        impl PhysicsMovementAdapter for HostAdapter {
+            fn read_transform(&self, _read_rotation: bool) -> PhysicsMovementTransform {
+                self.transform
+            }
+
+            fn world_to_skeleton(&self, x: f32, y: f32, _z: f32) -> [f32; 2] {
+                [x, y]
+            }
+        }
+
+        let data = SkeletonData::from_json_str(
+            r#"{
+            "bones":[{"name":"root"},{"name":"pendulum","parent":"root","x":2,"length":4}],
+            "constraints":[
+                {"type":"physics","name":"spring","bone":"pendulum","x":1,"y":1,"rotate":1,
+                    "limit":50,"strength":0,"inertia":1,"gravity":0,"wind":0}
+            ]
+        }"#,
+        )
+        .unwrap();
+        let mut skeleton = Skeleton::new(data);
+        skeleton.update_world_transform(Physics::Update);
+
+        let mut movement = SkeletonPhysicsMovement::with_inheritance(1.0, 1.0, 1.0);
+        let mut adapter = HostAdapter {
+            transform: PhysicsMovementTransform {
+                x: 10.0,
+                y: 0.0,
+                z: 0.0,
+                rotation: 175.0,
+            },
+        };
+        // First observation establishes the baseline without injecting an impulse.
+        movement.apply_transform_movement(&mut skeleton, &adapter);
+        skeleton.update(0.125);
+        skeleton.update_world_transform(Physics::Update);
+        assert_eq!(skeleton.find_bone("pendulum").unwrap().world_x(), 2.0);
+        assert_eq!(
+            skeleton.find_bone("pendulum").unwrap().world_rotation_x(),
+            0.0
+        );
+
+        // Moving across the +180/-180 degree seam wraps cleanly to +10 deg, not -350 deg.
+        adapter.transform.x = 14.0;
+        adapter.transform.rotation = -175.0;
+        movement.apply_transform_movement(&mut skeleton, &adapter);
+        skeleton.update(0.125);
+        skeleton.update_world_transform(Physics::Update);
+        let bone = skeleton.find_bone("pendulum").unwrap();
+        assert!(
+            bone.world_x() < 2.0,
+            "expected inherited translation lag, got {}",
+            bone.world_x()
+        );
+        assert!(
+            bone.world_rotation_x().abs() < 45.0,
+            "expected wrapped angular delta, got {}",
+            bone.world_rotation_x()
+        );
+
+        // Invalidating the baseline suppresses any impulse on the next large jump.
+        skeleton.update_world_transform(Physics::Reset);
+        movement.invalidate_baseline();
+        adapter.transform.x = 1000.0;
+        adapter.transform.rotation = 0.0;
+        movement.apply_transform_movement(&mut skeleton, &adapter);
+        skeleton.update(0.125);
+        skeleton.update_world_transform(Physics::Update);
+        assert_eq!(skeleton.find_bone("pendulum").unwrap().world_x(), 2.0);
     }
 }

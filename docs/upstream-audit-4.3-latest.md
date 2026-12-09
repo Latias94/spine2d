@@ -130,14 +130,14 @@ The local v0.6 verification used stable Rust 1.100.0, the pinned upstream exampl
 | All six feature combinations (`--all-targets` Clippy and `cargo test`) | Passed |
 | Minimal normal/build dependency tree | Passed, excludes `serde`, `serde_core` and `byteorder` |
 | `cargo nextest run --locked -p spine2d --no-default-features` | 90 passed, 0 skipped |
-| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck` | 354 passed, 1 skipped |
-| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke` | 737 passed, 3 skipped, including all 358 golden comparisons |
-| Four core integration-test binaries | 46 passed, 1 ignored with the runtime features enabled |
+| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck` | 356 passed, 0 skipped |
+| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke` | 739 passed, 2 skipped, including all 358 golden comparisons |
+| Four core integration-test binaries | 48 passed, 0 ignored with the runtime features enabled |
 | `zero_alloc_steady_state` | Embedded clipping/deform/physics scene plus spineboy, tank and snowglobe, each 200 measured frames after warm-up with zero counted heap allocations |
 | `cargo bench --locked -p spine2d --bench runtime_bench --features json,binary -- --test` | 20 Criterion smoke cases passed, covering JSON/binary parsing, animation, transforms and rendering |
 | `scripts/check_upstream_baseline.py --repo ...` | Pinned commit equals the comparison ref, no `spine-cpp` drift |
 
-The three skipped tests are two historical JSON-versus-binary pose comparisons and one strict binary reader validation regression. The latter remains an open validation item in the core. The regular runtime test suite and optional upstream comparisons retain those ignored cases for follow-up.
+The two skipped tests are historical JSON-versus-binary pose comparisons retained in optional upstream tests for follow-up. All non-upstream core tests run with zero ignored cases.
 
 Repeat the verification with a checkout in `repo-ref/spine-runtimes/` using these commands.
 

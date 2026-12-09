@@ -441,12 +441,13 @@ mod binary {
     }
 
     #[test]
-    #[ignore = "binary varint decoder currently truncates payload bits above bit 31"]
     fn binary_rejects_varint_with_more_than_32_payload_bits() {
-        let mut bytes = header(&[]);
-        bytes.extend([0x80, 0x80, 0x80, 0x80, 0x10]); // Bone count exceeds u32.
-        bytes.extend([0; 6]); // Empty slots, constraints, both skin sections, events, animations.
-        assert_parse_error(&bytes, "varint");
+        for fifth_byte in [0x10u8, 0x80u8, 0xffu8] {
+            let mut bytes = header(&[]);
+            bytes.extend([0x80, 0x80, 0x80, 0x80, fifth_byte]); // Bone count exceeds 32-bit varint.
+            bytes.extend([0; 6]); // Empty slots, constraints, both skin sections, events, animations.
+            assert_parse_error(&bytes, "varint");
+        }
     }
 
     #[test]

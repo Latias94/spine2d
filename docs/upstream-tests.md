@@ -34,7 +34,7 @@ python3 scripts/check_upstream_baseline.py --repo repo-ref/spine-runtimes
 cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke
 ```
 
-The four golden directories contain 162 JSON and 154 binary pose cases, plus 21 JSON and 21 binary render cases. The v0.6 pinned-checkout run passed 737 tests with three ignored cases, including all 358 golden comparisons. The ordinary core feature matrix and allocation/benchmark tests are described in [parity.md](parity.md).
+The four golden directories contain 162 JSON and 154 binary pose cases, plus 21 JSON and 21 binary render cases. The v0.6 pinned-checkout run passed 739 tests with two ignored historical cross-format pose comparisons, including all 358 golden comparisons. The ordinary core feature matrix and allocation/benchmark tests are described in [parity.md](parity.md).
 
 ## Maintaining the oracle
 

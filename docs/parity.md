@@ -13,7 +13,7 @@ All three host integrations use the same `spine2d` JSON, binary, atlas, animatio
 | Spine 4.3 version and skeleton metadata | `json` | `binary` | Ordered header, bones, slots, skins, events and animations | **Verified** — `version_tests`, `binary_tests`, `model_lookup_tests`. |
 | Parse scaling | Yes | Yes | Geometry, bone translations, constraint distances and paths are expressed in skeleton units | **Verified** — `json_scale_tests`, binary loader and physics-demo tests. |
 | Declaration order, first-match lookup and asset ownership | Yes | Yes | Indexed named lookups, shared `Arc` data, per-load identities | **Verified / Extension** — `model_lookup_tests`, skin and concurrency tests. |
-| Resource limits and validation | Yes | Yes | `LoadLimits` for loaders and `SkeletonData::validate()` | **Verified / Partial** — `security_and_validation.rs` covers configured resource limits, invalid references and structured errors. One binary reader validation regression remains ignored. |
+| Resource limits and validation | Yes | Yes | `LoadLimits` for loaders and `SkeletonData::validate()` | **Verified** — `security_and_validation.rs` covers configured resource limits, strict 32-bit varint decoding, invalid references and structured errors. |
 | Atlas text | External atlas | External atlas | Multiple pages, dimensions, region bounds, rotation, trim, UVs, page formats, filters, wrapping, PMA and custom fields | **Verified** — atlas and render tests, C++ render goldens. `Atlas::set_page_size()` supports dimensions resolved by hosts. |
 | Feature isolation | Optional | Optional, independent | Empty defaults and optional `bytemuck`. The minimal normal/build dependency tree excludes `serde`, `serde_core` and `byteorder`. | **Verified** — six Clippy/test configurations and minimal dependency-tree check. |
 
@@ -49,7 +49,7 @@ The loaders implement setup data and animation timelines for the following five 
 | Physics | **Verified** — named/global timelines, reset, inertia, strength, damping, mass, wind, gravity, mix, fixed-step accumulation and `Physics::{None, Reset, Update, Pose}` | JSON/binary defaults tests, libGDX behavior fixtures, long-running and jittered sack/snowglobe/cloud-pot/celestial-circus goldens, U1/U4. |
 | Slider | **Verified / Deviation (U5)** — animation-driven constraints, property and optional bone binding, loop/clamp, additive mix, signed-time wrapping, zero-duration handling and binary mix flags | `slider_timeline_tests`, diamond goldens, U4/U5 and slider regression cases. Deform/sequence on linked meshes constrain all affected slots. |
 | Inactive constraints | **Deviation** — skip writes to inactive constraint poses, including skin-required constraints | Actual update-cache activity is compared by the C++ oracle. Unused inactive constraint values are excluded because of the C++ `Constraint::_active` / `PosedActive::_active` shadowing bug. |
-| Host movement | **Extension / Partial** — `SkeletonPhysicsMovement` follows the TypeScript helper, with zero default inheritance, baseline resets and wrapped angular deltas | Core physics and concurrency regressions cover host movement state and physics behavior. The current export surface exposes `PhysicsMovementAdapter` but omits its `PhysicsMovementTransform` result type, limiting external custom adapters until that type is exported. |
+| Host movement | **Extension** — `SkeletonPhysicsMovement` follows the TypeScript helper, with zero default inheritance, baseline resets and wrapped angular deltas | `runtime_ergonomics_and_concurrency.rs` covers the public `PhysicsMovementAdapter`, `PhysicsMovementTransform` and `SkeletonPhysicsMovement` workflow, baseline suppression and ±180° wrapped angular deltas. |
 
 ## Skins, attachments and slots
 
@@ -110,7 +110,7 @@ The loaders implement setup data and animation timelines for the following five 
 | `render_oracle_scenarios_skel/` (binary geometry) | 21 |
 | **Total** | **358** |
 
-The local pinned-checkout gate on Rust stable 1.100.0 passed 737 tests with 3 ignored tests, covering the oracle, core and four integration-test binaries. The ignored tests are two historical cross-format pose comparisons and one binary reader validation regression. Core-only runs passed 90 tests without features and 354 tests with `json,binary,bytemuck` (one ignored). All six core CI feature configurations passed Clippy and `cargo test`. The zero-allocation suite passed for its embedded fixture and the three real upstream examples. All 20 Criterion smoke cases passed. See the [upstream audit](upstream-audit-4.3-latest.md) for the baseline and verification commands.
+The local pinned-checkout gate on Rust stable 1.100.0 passed 739 tests with 2 ignored tests, covering the oracle, core and four integration-test binaries. The two ignored tests are historical cross-format pose comparisons. Core-only runs passed 90 tests without features and 356 tests with `json,binary,bytemuck` (zero skipped). All six core CI feature configurations passed Clippy and `cargo test`. The zero-allocation suite passed for its embedded fixture and the three real upstream examples. All 20 Criterion smoke cases passed. See the [upstream audit](upstream-audit-4.3-latest.md) for the baseline and verification commands.
 
 Re-run the optional oracle suite with licensed upstream exports at the pinned commit.
 

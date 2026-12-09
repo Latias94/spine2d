@@ -43,6 +43,7 @@ const _: () = {
     assert_send_sync::<SkeletonRenderer>();
     assert_send_sync::<SkeletonBounds>();
     assert_send_sync::<SkeletonPhysicsMovement>();
+    assert_send_sync::<PhysicsMovementTransform>();
     assert_send_sync::<DrawList>();
 };
 
