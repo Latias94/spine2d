@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use serde::Deserialize;
 
 pub(crate) const DEMO_SKELETON_JSON: &str = include_str!("../assets/demo.json");
-// Atlas blank lines separate pages. Keep the demo region immediately after its page header.
-pub(crate) const DEMO_ATLAS: &str = "page.png\nsize: 64,64\nmesh0\nbounds: 0,0,64,64\n";
+pub(crate) const DEMO_ATLAS: &str = include_str!("../assets/demo.atlas");
+pub(crate) const DEMO_NAME: &str = "demo";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Backend {
@@ -101,6 +101,46 @@ pub(crate) struct ManifestExample {
     atlas: String,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ExampleSource {
+    Demo,
+    Export {
+        name: String,
+        skeleton: String,
+        atlas: String,
+    },
+}
+
+pub(crate) fn query_param<'a>(search: &'a str, key: &str) -> Option<&'a str> {
+    search.trim_start_matches('?').split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (name == key).then_some(value)
+    })
+}
+
+pub(crate) fn select_example(
+    manifest: Option<&Manifest>,
+    requested: Option<&str>,
+) -> Result<ExampleSource, String> {
+    match requested {
+        None | Some(DEMO_NAME) => Ok(ExampleSource::Demo),
+        Some(name) => {
+            let manifest = manifest.ok_or_else(|| {
+                format!("Cannot load example {name:?}: the example manifest is unavailable.")
+            })?;
+            let entry = manifest
+                .find(name)
+                .ok_or_else(|| format!("Unknown example {name:?}."))?;
+            let (skeleton, atlas) = manifest.urls(entry);
+            Ok(ExampleSource::Export {
+                name: entry.name.clone(),
+                skeleton,
+                atlas,
+            })
+        }
+    }
+}
+
 impl Manifest {
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let manifest: Self =
@@ -113,6 +153,11 @@ impl Manifest {
         }
         let mut names = HashSet::new();
         for entry in &manifest.examples {
+            if entry.name == DEMO_NAME {
+                return Err(format!(
+                    "Example name {DEMO_NAME:?} is reserved for the bundled demo"
+                ));
+            }
             if entry.name.trim().is_empty() || !names.insert(&entry.name) {
                 return Err(format!("Empty or duplicate example name {:?}", entry.name));
             }
@@ -160,13 +205,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn demo_atlas_has_one_page_and_region() {
+        let atlas = Atlas::parse(DEMO_ATLAS).expect("parse demo atlas");
+        assert_eq!(atlas.pages().len(), 1);
+        assert_eq!(atlas.pages()[0].texture_path, "page.png");
+        assert_eq!(atlas.regions().len(), 1);
+        assert_eq!(atlas.find_region("mesh0").unwrap().page(), 0);
+    }
+
+    #[test]
     fn demo_spin_changes_root_rotation() {
         let limits = LoadLimits::default();
         let data = SkeletonData::from_json_str_with_limits(DEMO_SKELETON_JSON, 1.0, limits)
             .expect("parse demo skeleton");
-        let atlas = Atlas::parse_with_limits(DEMO_ATLAS, &limits).expect("parse demo atlas");
-        assert_eq!(atlas.pages().len(), 1);
-        assert!(atlas.find_region("mesh0").is_some());
         let mut skeleton = Skeleton::new(data.clone());
         let mut state = AnimationState::new(AnimationStateData::new(data));
         state
@@ -274,6 +325,39 @@ mod tests {
     }
 
     #[test]
+    fn url_selects_the_bundled_demo_unless_an_export_is_requested() {
+        let manifest = Manifest::parse(
+            r#"{"version":1,"base":"exports","examples":[
+            {"name":"hero","skeleton":"hero.json","atlas":"hero.atlas"}
+        ]}"#,
+        )
+        .unwrap();
+        let select = |search| select_example(Some(&manifest), query_param(search, "example"));
+        assert_eq!(select("").unwrap(), ExampleSource::Demo);
+        assert_eq!(select("?anim=spin").unwrap(), ExampleSource::Demo);
+        assert_eq!(select("?example=demo").unwrap(), ExampleSource::Demo);
+        assert_eq!(
+            select("?anim=idle&example=hero").unwrap(),
+            ExampleSource::Export {
+                name: "hero".into(),
+                skeleton: "exports/hero.json".into(),
+                atlas: "exports/hero.atlas".into(),
+            }
+        );
+        assert_eq!(
+            select("?example=typo").unwrap_err(),
+            "Unknown example \"typo\"."
+        );
+        assert!(select("?example").is_err());
+        assert!(
+            select_example(None, Some("hero"))
+                .unwrap_err()
+                .contains("manifest is unavailable")
+        );
+        assert_eq!(select_example(None, None).unwrap(), ExampleSource::Demo);
+    }
+
+    #[test]
     fn manifest_rejects_bad_version_extensions_and_duplicate_names() {
         assert!(Manifest::parse(r#"{"version":2,"examples":[]}"#).is_err());
         assert!(
@@ -282,6 +366,7 @@ mod tests {
             )
             .is_err()
         );
+        assert!(Manifest::parse(r#"{"version":1,"examples":[{"name":"demo","skeleton":"a.json","atlas":"a.atlas"}]}"#).is_err());
         assert!(
             Manifest::parse(
                 r#"{"version":1,"examples":[

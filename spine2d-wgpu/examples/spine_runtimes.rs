@@ -4,11 +4,14 @@ mod common;
 #[path = "common/readback.rs"]
 mod readback;
 
+use std::fs::{self, File};
+use std::io::{Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use image::{ImageDecoder, RgbaImage};
 use spine2d::{Atlas, LoadLimits, Physics, SkeletonData};
-use spine2d_wgpu::{SpineRenderer, wgpu};
+use spine2d_wgpu::{SpineRenderer, SpineTextureProvider, wgpu};
 
 const HELP: &str = "Usage: spine_runtimes [--skeleton <file.json|file.skel> --atlas <file.atlas>]
     [--anim <name>] [--anim2 <name>] [--skin <name>] [--time <seconds>]
@@ -140,10 +143,84 @@ fn parse_size(flag: &str, value: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{flag} requires a positive pixel count"))
 }
 
+fn read_asset(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let read_error = |error| format!("Read asset {path:?}: {error}");
+    let file = File::open(path).map_err(read_error)?;
+    let metadata = file.metadata().map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(format!("Asset {path:?} is not a regular file"));
+    }
+    let too_large = || format!("Asset {path:?} exceeds the input limit of {limit} bytes");
+    if metadata.len() > limit as u64 {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+fn decode_page(bytes: &[u8], remaining: usize) -> Result<RgbaImage, String> {
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(remaining as u64);
+    let mut decoder =
+        image::codecs::png::PngDecoder::with_limits(Cursor::new(bytes), limits.clone())
+            .map_err(|e| e.to_string())?;
+    let (width, height) = decoder.dimensions();
+    if u64::from(width) * u64::from(height) > (remaining / 4) as u64 {
+        return Err(format!(
+            "PNG dimensions {width} by {height} exceed the remaining decoded RGBA budget of {remaining} bytes"
+        ));
+    }
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(|e| e.to_string())?;
+    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+    Ok(image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| e.to_string())?
+        .into_rgba8())
+}
+
+fn guard_screenshot_path<'a>(
+    output: &Path,
+    inputs: impl IntoIterator<Item = &'a Path>,
+) -> Result<(), String> {
+    let resolve_error = |path: &Path, error| format!("Resolve path {path:?}: {error}");
+    let canonical_output = match fs::canonicalize(output) {
+        Ok(path) => path,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let parent = output
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let name = output
+                .file_name()
+                .ok_or("Screenshot path requires a file name")?;
+            fs::canonicalize(parent)
+                .map_err(|error| resolve_error(parent, error))?
+                .join(name)
+        }
+        Err(error) => return Err(resolve_error(output, error)),
+    };
+    for input in inputs {
+        if canonical_output
+            == fs::canonicalize(input).map_err(|error| resolve_error(input, error))?
+        {
+            return Err(format!(
+                "Screenshot {output:?} would overwrite input asset {input:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn load_scene(skeleton: &Path, atlas: &Path, options: &Options) -> Result<common::Scene, String> {
     let limits = LoadLimits::default();
-    let skeleton_bytes =
-        std::fs::read(skeleton).map_err(|e| format!("Read skeleton {skeleton:?}: {e}"))?;
+    let skeleton_bytes = read_asset(skeleton, limits.max_input_bytes)?;
     let data = match skeleton.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("json") => {
             let json = std::str::from_utf8(&skeleton_bytes)
@@ -160,21 +237,33 @@ fn load_scene(skeleton: &Path, atlas: &Path, options: &Options) -> Result<common
         }
     }
     .map_err(|e| format!("Parse skeleton {skeleton:?}: {e}"))?;
-    let atlas_text =
-        std::fs::read_to_string(atlas).map_err(|e| format!("Read atlas {atlas:?}: {e}"))?;
+    let atlas_text = String::from_utf8(read_asset(atlas, limits.max_input_bytes)?)
+        .map_err(|e| format!("Decode atlas {atlas:?}: {e}"))?;
     let parsed = Atlas::parse_with_limits(&atlas_text, &limits)
         .map_err(|e| format!("Parse atlas {atlas:?}: {e}"))?;
     let dir = atlas.parent().unwrap_or_else(|| Path::new(""));
-    let images = parsed
+    let page_paths: Vec<_> = parsed
         .pages()
         .iter()
-        .map(|page| {
-            let path = dir.join(&page.texture_path);
-            image::open(&path)
-                .map(image::DynamicImage::into_rgba8)
-                .map_err(|e| format!("Load atlas page {path:?}: {e}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|page| dir.join(&page.texture_path))
+        .collect();
+    if let Some(output) = &options.screenshot {
+        guard_screenshot_path(
+            output,
+            [skeleton, atlas]
+                .into_iter()
+                .chain(page_paths.iter().map(PathBuf::as_path)),
+        )?;
+    }
+    let mut remaining = limits.max_decoded_bytes;
+    let mut images = Vec::with_capacity(page_paths.len());
+    for path in page_paths {
+        let bytes = read_asset(&path, limits.max_input_bytes)?;
+        let image = decode_page(&bytes, remaining)
+            .map_err(|e| format!("Decode atlas page {path:?}: {e}"))?;
+        remaining -= image.as_raw().len();
+        images.push(image);
+    }
     common::Scene::new(
         data,
         parsed,
@@ -206,9 +295,6 @@ async fn screenshot(
         scene.advance(remainder as f32);
     }
 
-    let bounds = scene
-        .bounds()
-        .ok_or("The selected pose has no renderable bounds")?;
     scene.build_draw_list();
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -254,14 +340,40 @@ async fn screenshot(
     });
     let mut renderer = SpineRenderer::new(&device, format);
     let textures = scene.textures(&device, &queue, &renderer)?;
-    renderer.update_globals_matrix(
-        &queue,
-        common::fit_matrix(bounds, extent.width, extent.height),
-    );
+    let bounds = if scene.draw_list.draws.is_empty() {
+        None
+    } else {
+        if let Some(draw) = scene
+            .draw_list
+            .draws
+            .iter()
+            .find(|draw| textures.bind_group_for(draw).is_none())
+        {
+            return Err(format!(
+                "Atlas texture {:?} is missing or unbound for the selected pose",
+                draw.texture_path
+            ));
+        }
+        let bounds = scene
+            .bounds()
+            .ok_or("The selected pose has draws but no renderable bounds")?;
+        renderer.update_globals_matrix(
+            &queue,
+            common::fit_matrix(bounds, extent.width, extent.height),
+        );
+        Some(bounds)
+    };
+    let camera = if bounds.is_some() {
+        "fit-90pct"
+    } else {
+        "empty-pose"
+    };
     renderer.begin_frame();
-    let prepared = renderer.prepare(&device, &queue, &scene.draw_list);
+    let prepared = renderer
+        .prepare(&device, &queue, &scene.draw_list)
+        .map_err(|e| e.to_string())?;
     let mut encoder = device.create_command_encoder(&Default::default());
-    common::draw_frame(
+    let submitted_draws = common::draw_frame(
         &mut encoder,
         &target.create_view(&Default::default()),
         &renderer,
@@ -282,7 +394,7 @@ async fn screenshot(
     )
     .map_err(|e| format!("Write screenshot {output:?}: {e}"))?;
     println!(
-        "spine2d_screenshot asset={skeleton_path:?} atlas={atlas_path:?} animation={:?} animation2={:?} time={} backend={:?} adapter={:?} physics={} draws={} vertices={} output_path={output:?}",
+        "spine2d_screenshot asset={skeleton_path:?} atlas={atlas_path:?} animation={:?} animation2={:?} time={} backend={:?} adapter={:?} physics={} camera={camera} bounds={bounds:?} format={format:?} blend_space=encoded-srgb draws={submitted_draws} cpu_draws={} vertices={} output_path={output:?}",
         scene.animation(),
         options.animation2,
         options.time,

@@ -57,7 +57,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             rgb = srgb_to_linear(rgb / alpha) * alpha;
         }
     } else {
-        rgb += (1.0 - texel.rgb) * input.dark.rgb * input.light.a;
+        rgb += (1.0 - texel.rgb) * input.dark.rgb;
         if srgb_target {
             rgb = srgb_to_linear(rgb);
         }
