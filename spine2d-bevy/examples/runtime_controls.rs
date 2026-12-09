@@ -1,7 +1,7 @@
 use bevy::{asset::AssetPlugin, prelude::*, window::WindowPlugin};
 use spine2d_bevy::{
     Spine, Spine2dPlugin, SpineAnimationCommand, SpineAnimationStateConfig, SpineRuntimeState,
-    SpineSkeletonCommand, SpineSkeletonControl, SpineTrackEntrySettings,
+    SpineSkeletonCommand, SpineSkeletonControl, SpineSystemSet, SpineTrackEntrySettings,
 };
 
 #[derive(Component)]
@@ -15,7 +15,8 @@ fn main() {
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: "../spine2d-web/assets".to_owned(),
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../spine2d-web/assets")
+                        .to_owned(),
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -27,10 +28,19 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin {
+            register_plain_json_extension: true,
+            ..default()
+        })
         .init_resource::<ControlsLogged>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (handle_input, log_runtime_state_once))
+        .add_systems(
+            Update,
+            (
+                handle_input.before(SpineSystemSet::Commands),
+                log_runtime_state_once.after(SpineSystemSet::Update),
+            ),
+        )
         .run();
 }
 
@@ -97,9 +107,9 @@ fn log_runtime_state_once(
 
     info!(
         "runtime state: tracks={}, physics={:?}, bounds={:?}",
-        state.get_tracks().len(),
-        state.get_physics(),
-        state.get_bounds()
+        state.tracks().len(),
+        state.physics(),
+        state.bounds()
     );
     logged.0 = true;
 }

@@ -1,5 +1,5 @@
 use bevy::{asset::AssetPlugin, prelude::*, window::WindowPlugin};
-use spine2d_bevy::{Spine, Spine2dPlugin, SpineAnimationCommand, SpineReady};
+use spine2d_bevy::{Spine, Spine2dPlugin, SpineAnimationCommand, SpineReady, SpineSystemSet};
 
 #[derive(Component)]
 struct ToggleableSpine;
@@ -12,7 +12,8 @@ fn main() {
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: "../spine2d-web/assets".to_owned(),
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../spine2d-web/assets")
+                        .to_owned(),
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -24,10 +25,13 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin {
+            register_plain_json_extension: true,
+            ..default()
+        })
         .init_resource::<SpinPaused>()
         .add_systems(Startup, setup)
-        .add_systems(Update, toggle_all_spines)
+        .add_systems(Update, toggle_all_spines.before(SpineSystemSet::Commands))
         .run();
 }
 

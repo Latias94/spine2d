@@ -1,9 +1,14 @@
 use bevy::prelude::*;
 
-use crate::{SpineAtlasAsset, SpineSkeletonAsset};
+use crate::{SpineAtlasAsset, SpineSkeletonAsset, systems::render::SpineMeshPool};
 
+/// A Spine instance described by its assets and initial animation configuration.
+///
+/// Mesh draws occupy a bounded world-Z range above their owner's transform. Instances
+/// with the same Z are ordered by entity ID, and nearby instances share the available
+/// depth range so their draws stay together.
 #[derive(Component, Clone, Debug)]
-#[require(Transform, Visibility)]
+#[require(Transform, Visibility, SpinePendingCommands, SpineMeshPool)]
 pub struct Spine {
     skeleton: Handle<SpineSkeletonAsset>,
     atlas: Handle<SpineAtlasAsset>,
@@ -25,7 +30,7 @@ impl Spine {
         }
     }
 
-    pub fn get_skeleton_handle(&self) -> &Handle<SpineSkeletonAsset> {
+    pub fn skeleton_handle(&self) -> &Handle<SpineSkeletonAsset> {
         &self.skeleton
     }
 
@@ -33,7 +38,7 @@ impl Spine {
         self.skeleton = skeleton;
     }
 
-    pub fn get_atlas_handle(&self) -> &Handle<SpineAtlasAsset> {
+    pub fn atlas_handle(&self) -> &Handle<SpineAtlasAsset> {
         &self.atlas
     }
 
@@ -41,7 +46,7 @@ impl Spine {
         self.atlas = atlas;
     }
 
-    pub fn get_animation_name(&self) -> Option<&str> {
+    pub fn animation_name(&self) -> Option<&str> {
         self.animation.as_deref()
     }
 
@@ -49,7 +54,7 @@ impl Spine {
         self.animation = animation.map(Into::into);
     }
 
-    pub fn get_loop(&self) -> bool {
+    pub fn looped(&self) -> bool {
         self.looped
     }
 
@@ -57,7 +62,7 @@ impl Spine {
         self.looped = looped;
     }
 
-    pub fn get_time_scale(&self) -> f32 {
+    pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
@@ -65,7 +70,7 @@ impl Spine {
         self.time_scale = time_scale;
     }
 
-    pub fn get_skin_name(&self) -> Option<&str> {
+    pub fn skin_name(&self) -> Option<&str> {
         self.skin.as_deref()
     }
 
@@ -103,7 +108,7 @@ impl SpineFlipY {
         Self(true)
     }
 
-    pub fn get_flip_y(&self) -> bool {
+    pub fn flip_y(&self) -> bool {
         self.0
     }
 }
@@ -124,7 +129,7 @@ impl SpineAnimation {
         }
     }
 
-    pub fn get_name(&self) -> Option<&str> {
+    pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
@@ -137,7 +142,7 @@ impl SpineAnimation {
         self
     }
 
-    pub fn get_loop(&self) -> bool {
+    pub fn looped(&self) -> bool {
         self.looped
     }
 
@@ -150,7 +155,7 @@ impl SpineAnimation {
         self
     }
 
-    pub fn get_time_scale(&self) -> f32 {
+    pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
@@ -186,7 +191,7 @@ impl SpineSkin {
         }
     }
 
-    pub fn get_name(&self) -> Option<&str> {
+    pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
@@ -216,15 +221,15 @@ impl SpineAnimationStateMix {
         }
     }
 
-    pub fn get_from(&self) -> &str {
+    pub fn from(&self) -> &str {
         &self.from
     }
 
-    pub fn get_to(&self) -> &str {
+    pub fn to(&self) -> &str {
         &self.to
     }
 
-    pub fn get_duration(&self) -> f32 {
+    pub fn duration(&self) -> f32 {
         self.duration
     }
 }
@@ -240,16 +245,28 @@ impl SpineAnimationStateConfig {
         Self::default()
     }
 
-    pub fn get_default_mix(&self) -> f32 {
+    pub fn default_mix(&self) -> f32 {
         self.default_mix
     }
 
     pub fn with_default_mix(mut self, default_mix: f32) -> Self {
-        self.default_mix = default_mix;
+        self.set_default_mix(default_mix);
         self
     }
 
-    pub fn get_mixes(&self) -> &[SpineAnimationStateMix] {
+    pub fn set_default_mix(&mut self, default_mix: f32) {
+        self.default_mix = default_mix;
+    }
+
+    pub fn clear_mixes(&mut self) {
+        self.mixes.clear();
+    }
+
+    pub fn remove_mix(&mut self, from: &str, to: &str) {
+        self.mixes.retain(|mix| mix.from != from || mix.to != to);
+    }
+
+    pub fn mixes(&self) -> &[SpineAnimationStateMix] {
         &self.mixes
     }
 
@@ -271,6 +288,8 @@ pub struct SpineSkeletonControl {
     wind: Vec2,
     gravity: Vec2,
     time_override: Option<f32>,
+    scale: Vec2,
+    y_down: bool,
 }
 
 impl SpineSkeletonControl {
@@ -278,7 +297,7 @@ impl SpineSkeletonControl {
         Self::default()
     }
 
-    pub fn get_physics(&self) -> spine2d::Physics {
+    pub fn physics(&self) -> spine2d::Physics {
         self.physics
     }
 
@@ -291,7 +310,7 @@ impl SpineSkeletonControl {
         self.physics = physics;
     }
 
-    pub fn get_wind(&self) -> Vec2 {
+    pub fn wind(&self) -> Vec2 {
         self.wind
     }
 
@@ -304,7 +323,7 @@ impl SpineSkeletonControl {
         self.wind = wind;
     }
 
-    pub fn get_gravity(&self) -> Vec2 {
+    pub fn gravity(&self) -> Vec2 {
         self.gravity
     }
 
@@ -317,7 +336,7 @@ impl SpineSkeletonControl {
         self.gravity = gravity;
     }
 
-    pub fn get_time_override(&self) -> Option<f32> {
+    pub fn time_override(&self) -> Option<f32> {
         self.time_override
     }
 
@@ -329,6 +348,36 @@ impl SpineSkeletonControl {
     pub fn set_time_override(&mut self, time: f32) {
         self.time_override = Some(time);
     }
+
+    pub fn clear_time_override(&mut self) {
+        self.time_override = None;
+    }
+
+    pub fn scale(&self) -> Vec2 {
+        self.scale
+    }
+
+    pub fn set_scale(&mut self, scale: Vec2) {
+        self.scale = scale;
+    }
+
+    pub fn with_scale(mut self, scale: Vec2) -> Self {
+        self.set_scale(scale);
+        self
+    }
+
+    pub fn y_down(&self) -> bool {
+        self.y_down
+    }
+
+    pub fn set_y_down(&mut self, y_down: bool) {
+        self.y_down = y_down;
+    }
+
+    pub fn with_y_down(mut self, y_down: bool) -> Self {
+        self.set_y_down(y_down);
+        self
+    }
 }
 
 impl Default for SpineSkeletonControl {
@@ -338,6 +387,8 @@ impl Default for SpineSkeletonControl {
             wind: Vec2::new(1.0, 0.0),
             gravity: Vec2::new(0.0, 1.0),
             time_override: None,
+            scale: Vec2::ONE,
+            y_down: false,
         }
     }
 }
@@ -353,11 +404,11 @@ impl SpineBounds {
         Self { min, max }
     }
 
-    pub fn get_min(&self) -> Vec2 {
+    pub fn min(&self) -> Vec2 {
         self.min
     }
 
-    pub fn get_max(&self) -> Vec2 {
+    pub fn max(&self) -> Vec2 {
         self.max
     }
 
@@ -405,36 +456,62 @@ impl SpineRuntimeState {
         }
     }
 
+    pub(crate) fn sync(&mut self, runtime: &crate::SpineRuntime, bounds: SpineBounds) {
+        let state = runtime.animation_state();
+        let mut count = 0;
+        for entry in state
+            .tracks()
+            .flatten()
+            .filter_map(|handle| handle.entry(state))
+        {
+            if count == self.tracks.len() {
+                self.tracks.push(SpineTrackState::default());
+            }
+            self.tracks[count].sync(entry);
+            count += 1;
+        }
+        self.tracks.truncate(count);
+        self.ready = true;
+        self.skeleton_time = runtime.skeleton().time();
+        self.physics = runtime.control().physics();
+        self.wind = Vec2::new(runtime.skeleton().wind_x(), runtime.skeleton().wind_y());
+        self.gravity = Vec2::new(
+            runtime.skeleton().gravity_x(),
+            runtime.skeleton().gravity_y(),
+        );
+        self.bounds = bounds;
+    }
+
     pub fn is_ready(&self) -> bool {
         self.ready
     }
 
-    pub fn get_tracks(&self) -> &[SpineTrackState] {
+    pub fn tracks(&self) -> &[SpineTrackState] {
         &self.tracks
     }
 
-    pub fn get_skeleton_time(&self) -> f32 {
+    pub fn skeleton_time(&self) -> f32 {
         self.skeleton_time
     }
 
-    pub fn get_physics(&self) -> spine2d::Physics {
+    pub fn physics(&self) -> spine2d::Physics {
         self.physics
     }
 
-    pub fn get_wind(&self) -> Vec2 {
+    pub fn wind(&self) -> Vec2 {
         self.wind
     }
 
-    pub fn get_gravity(&self) -> Vec2 {
+    pub fn gravity(&self) -> Vec2 {
         self.gravity
     }
 
-    pub fn get_bounds(&self) -> &SpineBounds {
+    pub fn bounds(&self) -> &SpineBounds {
         &self.bounds
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpineTrackState {
     track_index: usize,
     animation_name: String,
@@ -484,51 +561,69 @@ impl SpineTrackState {
         }
     }
 
-    pub fn get_track_index(&self) -> usize {
+    fn sync(&mut self, entry: &spine2d::TrackEntry) {
+        self.track_index = entry.track_index();
+        if self.animation_name != entry.animation().name() {
+            self.animation_name.clear();
+            self.animation_name.push_str(entry.animation().name());
+        }
+        self.track_time = entry.track_time();
+        self.animation_time = entry.animation_time();
+        self.looped = entry.looped();
+        self.delay = entry.delay();
+        self.mix_duration = entry.mix_duration();
+        self.mix_time = entry.mix_time();
+        self.alpha = entry.alpha();
+        self.additive = entry.additive();
+        self.mix_interpolation = entry.mix_interpolation();
+        self.reverse = entry.reverse();
+    }
+
+    pub fn track_index(&self) -> usize {
         self.track_index
     }
 
-    pub fn get_animation_name(&self) -> &str {
+    pub fn animation_name(&self) -> &str {
         &self.animation_name
     }
 
-    pub fn get_track_time(&self) -> f32 {
+    pub fn track_time(&self) -> f32 {
         self.track_time
     }
 
-    pub fn get_animation_time(&self) -> f32 {
+    pub fn animation_time(&self) -> f32 {
         self.animation_time
     }
 
-    pub fn get_loop(&self) -> bool {
+    pub fn looped(&self) -> bool {
         self.looped
     }
 
-    pub fn get_delay(&self) -> f32 {
+    pub fn delay(&self) -> f32 {
         self.delay
     }
 
-    pub fn get_mix_duration(&self) -> f32 {
+    pub fn mix_duration(&self) -> f32 {
         self.mix_duration
     }
 
-    pub fn get_mix_time(&self) -> f32 {
+    pub fn mix_time(&self) -> f32 {
         self.mix_time
     }
 
-    pub fn get_alpha(&self) -> f32 {
+    pub fn alpha(&self) -> f32 {
         self.alpha
     }
 
-    pub fn get_additive(&self) -> bool {
+    pub fn additive(&self) -> bool {
         self.additive
     }
 
-    pub fn get_mix_interpolation(&self) -> spine2d::MixInterpolation {
+    pub fn mix_interpolation(&self) -> spine2d::MixInterpolation {
         self.mix_interpolation
     }
 
-    pub fn get_reverse(&self) -> bool {
+    pub fn reverse(&self) -> bool {
         self.reverse
     }
 }
@@ -557,20 +652,19 @@ pub enum SpineReleaseReason {
 pub struct SpineAnimationEvent {
     pub entity: Entity,
     pub track_index: usize,
-    pub animation_name: String,
-    pub track_time: f32,
+    pub animation: std::sync::Arc<spine2d::Animation>,
+    /// Handle identifying the entry that emitted the event, even after disposal.
+    pub entry: spine2d::TrackEntryHandle,
     pub kind: SpineAnimationEventKind,
 }
 
-#[derive(Clone, Debug)]
-pub enum SpineAnimationEventKind {
-    Start,
-    Interrupt,
-    End,
-    Dispose,
-    Complete,
-    Event(spine2d::Event),
+impl SpineAnimationEvent {
+    pub fn animation_name(&self) -> &str {
+        self.animation.name()
+    }
 }
+
+pub use spine2d::AnimationStateEvent as SpineAnimationEventKind;
 
 #[derive(Message, Clone, Debug)]
 pub struct SpineAnimationCommand {
@@ -938,23 +1032,22 @@ impl SpineTrackEntrySettings {
         &self,
         state: &mut spine2d::AnimationState,
         handle: spine2d::TrackEntryHandle,
-    ) {
+    ) -> Result<(), spine2d::Error> {
         if let Some(track_end) = self.track_end {
             handle.set_track_end(state, track_end);
         }
 
         match (self.mix_duration, self.delay) {
             (Some(mix_duration), Some(delay)) => {
-                handle.set_mix_duration_with_delay(state, mix_duration, delay);
+                handle.set_mix_duration_with_delay(state, mix_duration, delay)
             }
-            (Some(mix_duration), None) => {
-                handle.set_mix_duration(state, mix_duration);
-            }
+            (Some(mix_duration), None) => handle.set_mix_duration(state, mix_duration),
             (None, Some(delay)) => {
                 handle.set_delay(state, delay);
+                Ok(())
             }
-            (None, None) => {}
-        }
+            (None, None) => Ok(()),
+        }?;
 
         if let Some(time_scale) = self.time_scale {
             handle.set_time_scale(state, time_scale);
@@ -1001,111 +1094,35 @@ impl SpineTrackEntrySettings {
         if let Some(animation_last) = self.animation_last {
             handle.set_animation_last(state, animation_last);
         }
+        Ok(())
     }
 }
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpineSystemSet {
+    /// Release removed instances and collect asset revision changes.
     Cleanup,
+    /// Reconcile instances with currently available assets.
     Spawn,
+    /// Schedule component configuration systems here before commands are collected.
     Config,
+    /// Collect one-shot commands, including those targeting loading instances.
     Commands,
+    /// Apply configuration, then commands, and advance each runtime in parallel.
     Update,
+    /// Publish animation messages and synchronize draw meshes serially.
     Render,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SpineInstanceId {
-    pub index: u32,
-    pub generation: u32,
+/// Optional host-transform inheritance for Spine physics constraints.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpinePhysicsMovement {
+    pub position_inheritance: Vec2,
+    pub rotation_inheritance: f32,
 }
 
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SpineInstanceKey(pub SpineInstanceId);
-
-#[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SpineDrawSignatureCache {
-    signature: SpineRenderSignature,
-}
-
-impl SpineDrawSignatureCache {
-    pub(crate) fn get_signature(&self) -> &SpineRenderSignature {
-        &self.signature
-    }
-
-    pub(crate) fn set_signature(&mut self, signature: SpineRenderSignature) {
-        self.signature = signature;
-    }
-
-    pub(crate) fn set_render_layers(
-        &mut self,
-        render_layers: Option<bevy::camera::visibility::RenderLayers>,
-    ) {
-        self.signature.set_render_layers(render_layers);
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SpineRenderSignature {
-    draws: Vec<SpineDrawSignature>,
-    render_layers: Option<bevy::camera::visibility::RenderLayers>,
-}
-
-impl SpineRenderSignature {
-    pub(crate) fn new(
-        draws: Vec<SpineDrawSignature>,
-        render_layers: Option<bevy::camera::visibility::RenderLayers>,
-    ) -> Self {
-        Self {
-            draws,
-            render_layers,
-        }
-    }
-
-    pub(crate) fn get_draws(&self) -> &[SpineDrawSignature] {
-        &self.draws
-    }
-
-    pub(crate) fn get_render_layers(&self) -> Option<&bevy::camera::visibility::RenderLayers> {
-        self.render_layers.as_ref()
-    }
-
-    pub(crate) fn set_render_layers(
-        &mut self,
-        render_layers: Option<bevy::camera::visibility::RenderLayers>,
-    ) {
-        self.render_layers = render_layers;
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SpineDrawSignature {
-    texture_path: String,
-    blend: spine2d::BlendMode,
-    premultiplied_alpha: bool,
-}
-
-impl SpineDrawSignature {
-    pub(crate) fn from_draw(draw: &spine2d::Draw, texture_path: String) -> Self {
-        Self {
-            texture_path,
-            blend: draw.blend,
-            premultiplied_alpha: draw.premultiplied_alpha,
-        }
-    }
-}
-
-#[derive(Component)]
-pub(crate) struct SpineMeshChild {
-    mesh: Handle<Mesh>,
-}
-
-impl SpineMeshChild {
-    pub(crate) fn new(mesh: Handle<Mesh>) -> Self {
-        Self { mesh }
-    }
-
-    pub(crate) fn get_mesh(&self) -> &Handle<Mesh> {
-        &self.mesh
-    }
+#[derive(Component, Default)]
+pub(crate) struct SpinePendingCommands {
+    pub(crate) skeleton: Vec<SpineSkeletonCommandKind>,
+    pub(crate) animation: Vec<SpineAnimationCommandKind>,
 }

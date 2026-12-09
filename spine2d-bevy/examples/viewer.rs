@@ -1,5 +1,8 @@
+mod capture;
+
 use bevy::{
-    asset::AssetPlugin,
+    app::AppExit,
+    asset::{AssetPlugin, LoadState, RecursiveDependencyLoadState, UntypedAssetId},
     camera::{OrthographicProjection, Projection},
     prelude::*,
     window::WindowPlugin,
@@ -9,15 +12,13 @@ use spine2d_bevy::{
     Spine, Spine2dPlugin, SpineAnimation, SpineAnimationCommand, SpineBounds, SpineReady,
     SpineSkeletonAsset, SpineSkin, SpineSystemSet,
 };
-use std::fs;
+use std::{fmt::Display, fs};
 
-const ASSET_ROOT: &str = "..";
+const ASSET_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
 const MANIFEST_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../assets/spine-runtimes/web_manifest.json"
 );
-const DEMO_SKELETON: &str = "spine2d-web/assets/demo.json";
-const DEMO_ATLAS: &str = "spine2d-web/assets/demo.atlas";
 const FIT_MARGIN: f32 = 1.25;
 const MIN_CAMERA_SCALE: f32 = 0.1;
 const AUTO_OPTION_COUNT: usize = 1;
@@ -63,8 +64,31 @@ struct WebManifestEntry {
     atlas: String,
 }
 
-fn main() {
-    App::new()
+fn main() -> AppExit {
+    match run() {
+        Ok(exit) => exit,
+        Err(error) => {
+            eprintln!("Spine viewer: {error}");
+            AppExit::error()
+        }
+    }
+}
+
+fn run() -> Result<AppExit, String> {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    match arguments.as_slice() {
+        [] => run_interactive(),
+        [help] if help == "--help" || help == "-h" => {
+            println!("{}", capture::USAGE);
+            Ok(AppExit::Success)
+        }
+        _ => capture::run(capture::Options::parse(arguments)?).map(|()| AppExit::Success),
+    }
+}
+
+fn run_interactive() -> Result<AppExit, String> {
+    let examples = manifest_examples()?;
+    Ok(App::new()
         .add_plugins(
             DefaultPlugins
                 .set(AssetPlugin {
@@ -80,9 +104,12 @@ fn main() {
                     ..default()
                 }),
         )
-        .add_plugins(Spine2dPlugin)
+        .add_plugins(Spine2dPlugin {
+            register_plain_json_extension: true,
+            ..default()
+        })
         .insert_resource(ViewerState {
-            examples: load_examples(),
+            examples,
             example_index: 0,
             animation_index: 0,
             skin_index: 0,
@@ -98,8 +125,11 @@ fn main() {
                 .before(SpineSystemSet::Spawn),
         )
         .add_systems(Update, fit_camera_to_spine.after(SpineSystemSet::Update))
-        .add_systems(Update, update_status_text.after(sync_viewer_selection))
-        .run();
+        .add_systems(
+            Update,
+            (report_asset_failure, update_status_text).after(sync_viewer_selection),
+        )
+        .run())
 }
 
 fn setup(mut commands: Commands, asset_server: Res<AssetServer>, state: Res<ViewerState>) {
@@ -143,33 +173,14 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, state: Res<View
     ));
 }
 
-fn load_examples() -> Vec<ExampleEntry> {
-    match manifest_examples() {
-        Ok(examples) if !examples.is_empty() => examples,
-        Ok(_) => {
-            info!("Using bundled demo assets; manifest did not contain examples");
-            vec![demo_example()]
-        }
-        Err(err) => {
-            info!("Using bundled demo assets; manifest unavailable: {err}");
-            vec![demo_example()]
-        }
-    }
-}
-
-fn demo_example() -> ExampleEntry {
-    ExampleEntry {
-        name: "demo".to_owned(),
-        skeleton: DEMO_SKELETON.to_owned(),
-        atlas: DEMO_ATLAS.to_owned(),
-    }
-}
-
 fn manifest_examples() -> Result<Vec<ExampleEntry>, String> {
     let text =
         fs::read_to_string(MANIFEST_PATH).map_err(|err| format!("read {MANIFEST_PATH}: {err}"))?;
     let manifest = serde_json::from_str::<WebManifest>(&text)
         .map_err(|err| format!("parse {MANIFEST_PATH}: {err}"))?;
+    if manifest.examples.is_empty() {
+        return Err(format!("manifest {MANIFEST_PATH} contains no examples"));
+    }
     let base = manifest
         .base
         .unwrap_or_else(|| "assets/spine-runtimes".to_owned());
@@ -183,6 +194,37 @@ fn manifest_examples() -> Result<Vec<ExampleEntry>, String> {
             atlas: format!("{base}/{}", entry.atlas),
         })
         .collect())
+}
+
+fn report_asset_failure(
+    state: Res<ViewerState>,
+    server: Res<AssetServer>,
+    spines: Query<&Spine, With<ViewerSpine>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(spine) = spines.single() else { return };
+    let example = state.current_example();
+    if let Some(error) = asset_failure(
+        &server,
+        spine.skeleton_handle().id().untyped(),
+        &example.skeleton,
+    )
+    .or_else(|| asset_failure(&server, spine.atlas_handle().id().untyped(), &example.atlas))
+    {
+        eprintln!("Spine viewer: {error}");
+        exit.write(AppExit::error());
+    }
+}
+
+fn asset_failure(server: &AssetServer, id: UntypedAssetId, path: impl Display) -> Option<String> {
+    if let LoadState::Failed(error) = server.load_state(id) {
+        return Some(format!("load {path}: {error}"));
+    }
+    if let RecursiveDependencyLoadState::Failed(error) = server.recursive_dependency_load_state(id)
+    {
+        return Some(format!("load a dependency of {path}: {error}"));
+    }
+    None
 }
 
 fn handle_keyboard(
@@ -268,14 +310,14 @@ fn sync_viewer_selection(
     if state.is_changed() {
         let skeleton = asset_server.load(example.skeleton.clone());
         let atlas = asset_server.load(example.atlas.clone());
-        if spine.get_skeleton_handle() != &skeleton || spine.get_atlas_handle() != &atlas {
+        if spine.skeleton_handle() != &skeleton || spine.atlas_handle() != &atlas {
             spine.set_skeleton_handle(skeleton);
             spine.set_atlas_handle(atlas);
             spine.set_changed();
         }
     }
 
-    let Some(asset) = skeleton_assets.get(spine.get_skeleton_handle()) else {
+    let Some(asset) = skeleton_assets.get(spine.skeleton_handle()) else {
         animation.set_time_scale(0.0);
         return;
     };
@@ -286,9 +328,9 @@ fn sync_viewer_selection(
     let skin_name = selected_skin(&state, example, asset, &skins).map(str::to_owned);
     let speed = if state.playing { state.speed } else { 0.0 };
 
-    if animation.get_name() != animation_name.as_deref()
-        || !animation.get_loop()
-        || (animation.get_time_scale() - speed).abs() > f32::EPSILON
+    if animation.name() != animation_name.as_deref()
+        || !animation.looped()
+        || (animation.time_scale() - speed).abs() > f32::EPSILON
     {
         animation.set_name(animation_name);
         animation.set_loop(true);
@@ -296,7 +338,7 @@ fn sync_viewer_selection(
         animation.set_changed();
     }
 
-    if skin.get_name() != skin_name.as_deref() {
+    if skin.name() != skin_name.as_deref() {
         skin.set_name(skin_name);
         skin.set_changed();
     }
@@ -398,9 +440,9 @@ fn current_skeleton_asset<'a>(
     skeleton_assets: &'a Assets<SpineSkeletonAsset>,
 ) -> Option<&'a SpineSkeletonAsset> {
     let spine = spine_query.single().ok()?;
-    let asset = skeleton_assets.get(spine.get_skeleton_handle())?;
+    let asset = skeleton_assets.get(spine.skeleton_handle())?;
     let expected = state.current_example();
-    let path = spine.get_skeleton_handle().path()?.path().to_string_lossy();
+    let path = spine.skeleton_handle().path()?.path().to_string_lossy();
     (path == expected.skeleton).then_some(asset)
 }
 
@@ -482,20 +524,15 @@ fn auto_animation<'a>(asset: &'a SpineSkeletonAsset, animations: &'a [&'a str]) 
 
 fn auto_skin<'a>(example: &ExampleEntry, asset: &'a SpineSkeletonAsset) -> Option<&'a str> {
     recommended_skin(example, asset)
+        .or_else(|| asset.data().find_skin("default").map(|skin| skin.name()))
         .or_else(|| {
             asset
-                .get_data()
-                .find_skin("default")
-                .map(|skin| skin.get_name())
-        })
-        .or_else(|| {
-            asset
-                .get_data()
-                .get_skins()
+                .data()
+                .skins()
                 .iter()
                 .filter_map(|skin| {
-                    let attachment_count = skin.get_attachments().count();
-                    (attachment_count > 0).then_some((skin.get_name(), attachment_count))
+                    let attachment_count = skin.attachments().count();
+                    (attachment_count > 0).then_some((skin.name(), attachment_count))
                 })
                 .max_by_key(|(_, attachment_count)| *attachment_count)
                 .map(|(name, _)| name)
@@ -509,7 +546,7 @@ fn recommended_skin<'a>(example: &ExampleEntry, asset: &'a SpineSkeletonAsset) -
         "chibi-stickers" => "spineboy",
         _ => return None,
     };
-    asset.get_data().find_skin(name).map(|skin| skin.get_name())
+    asset.data().find_skin(name).map(|skin| skin.name())
 }
 
 fn animation_option_count(animations: &[&str]) -> usize {
