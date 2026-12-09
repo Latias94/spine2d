@@ -8,10 +8,14 @@ use wgpu::util::DeviceExt;
 
 use crate::SpineTextureProvider;
 
+/// Attachment formats, multisampling, and depth testing for a [`SpineRenderer`].
 #[derive(Clone, Copy, Debug)]
 pub struct SpineRendererOptions {
+    /// Color attachment format used by the render pass.
     pub target_format: wgpu::TextureFormat,
+    /// Sample count of the render attachments, including the depth attachment if present.
     pub sample_count: u32,
+    /// Format of the depth attachment. Use `None` for a pass without depth.
     pub depth_format: Option<wgpu::TextureFormat>,
     /// Depth test for Spine geometry when a depth attachment is present. Depth writes are disabled.
     pub depth_compare: wgpu::CompareFunction,
@@ -31,8 +35,20 @@ impl Default for SpineRendererOptions {
 /// A draw list's geometry cannot fit in a single device buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrepareError {
-    VertexBufferTooLarge { bytes: u64, max_buffer_size: u64 },
-    IndexBufferTooLarge { bytes: u64, max_buffer_size: u64 },
+    /// The draw list's vertices exceed the device's buffer size limit.
+    VertexBufferTooLarge {
+        /// Required vertex buffer size in bytes.
+        bytes: u64,
+        /// Maximum buffer size in bytes supported by the device.
+        max_buffer_size: u64,
+    },
+    /// The draw list's indices exceed the device's buffer size limit.
+    IndexBufferTooLarge {
+        /// Required index buffer size in bytes.
+        bytes: u64,
+        /// Maximum buffer size in bytes supported by the device.
+        max_buffer_size: u64,
+    },
 }
 
 impl fmt::Display for PrepareError {
@@ -67,12 +83,9 @@ pub struct PreparedDraw {
     draws: Range<usize>,
 }
 
-/// Renders Spine draw lists with the atlas' straight or premultiplied alpha encoding.
+/// Uploads Spine draw lists and records GPU draws using the atlas pages' alpha encoding.
 ///
-/// Texture views expose RGB in the same color space as the Spine vertex tints. For Spine PNG
-/// exports, upload the original bytes to `Rgba8Unorm`, including for PMA pages. With an sRGB
-/// attachment, the shader converts the tinted color to linear light before attachment blending
-/// and sRGB encoding. Other attachments receive the working-space values directly.
+/// Reuse the renderer across frames and call [`Self::begin_frame`] before preparing new lists.
 pub struct SpineRenderer {
     pipelines: Pipelines,
     pipelines_pma: Pipelines,
@@ -104,6 +117,7 @@ impl Pipelines {
 }
 
 impl SpineRenderer {
+    /// Creates a renderer for a single-sample color attachment without depth testing.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         Self::with_options(
             device,
@@ -114,6 +128,7 @@ impl SpineRenderer {
         )
     }
 
+    /// Creates pipelines for the attachment formats and sample count in `options`.
     pub fn with_options(device: &wgpu::Device, options: SpineRendererOptions) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spine2d shader"),
@@ -203,10 +218,14 @@ impl SpineRenderer {
         }
     }
 
+    /// Returns the texture and sampler layout for [`crate::create_texture_bind_group`].
     pub fn texture_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.texture_bind_group_layout
     }
 
+    /// Centers an orthographic camera at the origin with positive Y up.
+    ///
+    /// `width` and `height` are world-space spans, each clamped to at least `1.0`.
     pub fn update_globals_ortho_centered(&self, queue: &wgpu::Queue, width: f32, height: f32) {
         self.update_globals_matrix(
             queue,
@@ -219,7 +238,9 @@ impl SpineRenderer {
         );
     }
 
-    /// Uploads the column-major camera matrix shared by the frame's draw lists.
+    /// Uploads a column-major transform from world space to wgpu clip space.
+    ///
+    /// All draws from this renderer in the same submission share the camera uniform.
     pub fn update_globals_matrix(&self, queue: &wgpu::Queue, clip_from_world: [[f32; 4]; 4]) {
         queue.write_buffer(
             &self.globals_buffer,
@@ -228,7 +249,7 @@ impl SpineRenderer {
         );
     }
 
-    /// Reuses this renderer's upload storage after the previous frame has been submitted.
+    /// Reuses upload storage after submission and invalidates earlier [`PreparedDraw`] handles.
     pub fn begin_frame(&mut self) {
         self.vertices.cursor = 0;
         self.indices.cursor = 0;
@@ -276,7 +297,9 @@ impl SpineRenderer {
     }
 
     /// Encodes prepared geometry in draw order and returns the number of draw calls recorded.
-    /// Draws with unavailable textures are skipped.
+    ///
+    /// Uses geometry prepared by this renderer in the current frame. Skips draws with
+    /// unavailable texture bindings.
     pub fn render(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
