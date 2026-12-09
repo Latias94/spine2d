@@ -33,6 +33,7 @@ impl SkeletonDataId {
         Self(NonZeroU64::new(raw).expect("SkeletonDataId counter overflowed"))
     }
 
+    /// Returns the nonzero process-local identifier for this asset.
     pub fn raw(self) -> u64 {
         self.0.get()
     }

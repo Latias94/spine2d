@@ -5,13 +5,20 @@ use crate::{TransformConstraintData, TransformProperty};
 use super::posed::Posed;
 use super::{Bone, Skeleton, atan2_degrees};
 
+/// Keyable blend weights for the channels in a transform constraint mapping.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TransformConstraintPose {
+    /// Weight of the mapped rotation.
     pub mix_rotate: f32,
+    /// Weight of the mapped X translation.
     pub mix_x: f32,
+    /// Weight of the mapped Y translation.
     pub mix_y: f32,
+    /// Weight of the mapped X scale.
     pub mix_scale_x: f32,
+    /// Weight of the mapped Y scale.
     pub mix_scale_y: f32,
+    /// Weight of the mapped Y-axis shear.
     pub mix_shear_y: f32,
 }
 
@@ -28,6 +35,7 @@ impl TransformConstraintPose {
     }
 }
 
+/// Runtime constraint that maps a source bone's transform onto other bones.
 #[derive(Clone, Debug)]
 pub struct TransformConstraint {
     pub(crate) data_index: usize,
@@ -48,38 +56,55 @@ impl TransformConstraint {
         }
     }
 
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no transform constraint data at this constraint's index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a TransformConstraintData {
         &skeleton.data.transform_constraints[self.data_index]
     }
 
+    /// Returns indices of the bones modified by the constraint.
     pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
+    /// Borrows the target bone list mutably. Call [`Skeleton::update_cache`] after editing it.
     pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
 
+    /// Borrows the bone whose transform drives the mappings.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the source bone index is out of range for `skeleton`.
     pub fn source<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.source]
     }
 
+    /// Selects the source bone by index. Call [`Skeleton::update_cache`] to refresh dependencies.
     pub fn set_source(&mut self, source: &Bone) {
         self.source = source.data_index;
     }
 
+    /// Borrows the raw blend weights targeted by animation tracks.
     pub fn pose(&self) -> &TransformConstraintPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw blend weights mutably.
     pub fn pose_mut(&mut self) -> &mut TransformConstraintPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the blend weights used by the solver. Aliases [`Self::pose`] when unconstrained.
     pub fn applied(&self) -> &TransformConstraintPose {
         self.pose.applied()
     }
 
+    /// Borrows the applied blend weights mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut TransformConstraintPose {
         self.pose.applied_mut()
     }
@@ -99,58 +124,72 @@ impl TransformConstraint {
         self.pose.reset_constrained();
     }
 
+    /// Returns the raw rotation blend weight.
     pub fn mix_rotate(&self) -> f32 {
         self.pose.raw().mix_rotate
     }
 
+    /// Sets the raw rotation blend weight.
     pub fn set_mix_rotate(&mut self, v: f32) {
         self.pose.raw_mut().mix_rotate = v;
     }
 
+    /// Returns the raw X translation blend weight.
     pub fn mix_x(&self) -> f32 {
         self.pose.raw().mix_x
     }
 
+    /// Sets the raw X translation blend weight.
     pub fn set_mix_x(&mut self, v: f32) {
         self.pose.raw_mut().mix_x = v;
     }
 
+    /// Returns the raw Y translation blend weight.
     pub fn mix_y(&self) -> f32 {
         self.pose.raw().mix_y
     }
 
+    /// Sets the raw Y translation blend weight.
     pub fn set_mix_y(&mut self, v: f32) {
         self.pose.raw_mut().mix_y = v;
     }
 
+    /// Returns the raw X scale blend weight.
     pub fn mix_scale_x(&self) -> f32 {
         self.pose.raw().mix_scale_x
     }
 
+    /// Sets the raw X scale blend weight.
     pub fn set_mix_scale_x(&mut self, v: f32) {
         self.pose.raw_mut().mix_scale_x = v;
     }
 
+    /// Returns the raw Y scale blend weight.
     pub fn mix_scale_y(&self) -> f32 {
         self.pose.raw().mix_scale_y
     }
 
+    /// Sets the raw Y scale blend weight.
     pub fn set_mix_scale_y(&mut self, v: f32) {
         self.pose.raw_mut().mix_scale_y = v;
     }
 
+    /// Returns the raw Y shear blend weight.
     pub fn mix_shear_y(&self) -> f32 {
         self.pose.raw().mix_shear_y
     }
 
+    /// Sets the raw Y shear blend weight.
     pub fn set_mix_shear_y(&mut self, v: f32) {
         self.pose.raw_mut().mix_shear_y = v;
     }
 
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }

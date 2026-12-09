@@ -50,6 +50,10 @@ name = "render_dump"
 path = "examples/render_dump.rs"
 required-features = ["json"]
 
+[[example]]
+name = "quickstart"
+required-features = ["json"]
+
 [[bench]]
 name = "runtime_bench"
 harness = false

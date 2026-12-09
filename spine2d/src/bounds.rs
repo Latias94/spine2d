@@ -18,6 +18,7 @@ pub struct SkeletonBounds {
 }
 
 impl SkeletonBounds {
+    /// Creates an empty cache for subsequent [`Self::update`] calls.
     pub fn new() -> Self {
         Self::default()
     }
@@ -95,30 +96,37 @@ impl SkeletonBounds {
         self.max_y = max_y;
     }
 
+    /// Returns the cached minimum world X coordinate.
     pub fn min_x(&self) -> f32 {
         self.min_x
     }
 
+    /// Returns the cached minimum world Y coordinate.
     pub fn min_y(&self) -> f32 {
         self.min_y
     }
 
+    /// Returns the cached maximum world X coordinate.
     pub fn max_x(&self) -> f32 {
         self.max_x
     }
 
+    /// Returns the cached maximum world Y coordinate.
     pub fn max_y(&self) -> f32 {
         self.max_y
     }
 
+    /// Returns `max_x - min_x` in world units. Use [`Self::aabb`] to check for finite bounds.
     pub fn width(&self) -> f32 {
         self.max_x - self.min_x
     }
 
+    /// Returns `max_y - min_y` in world units. Use [`Self::aabb`] to check for finite bounds.
     pub fn height(&self) -> f32 {
         self.max_y - self.min_y
     }
 
+    /// Returns `(min_x, min_y, width, height)` in world units when a finite AABB was computed.
     pub fn aabb(&self) -> Option<(f32, f32, f32, f32)> {
         if self.active_count == 0 || !self.min_x.is_finite() || !self.max_x.is_finite() {
             return None;
@@ -126,10 +134,12 @@ impl SkeletonBounds {
         Some((self.min_x, self.min_y, self.width(), self.height()))
     }
 
+    /// Returns the skeleton slot index for each entry in [`Self::polygons`].
     pub fn slot_indices(&self) -> &[usize] {
         &self.slot_indices
     }
 
+    /// Returns active bounding polygons as interleaved `[x, y]` coordinates in world space.
     pub fn polygons(&self) -> &[Vec<f32>] {
         &self.polygons[..self.active_count]
     }
@@ -251,6 +261,7 @@ impl SkeletonBounds {
     }
 }
 
+/// Tests a point against a closed polygon of interleaved `[x, y]` coordinate pairs.
 pub fn polygon_contains_point(polygon: &[f32], x: f32, y: f32) -> bool {
     let nn = polygon.len() & !1;
     if nn < 6 {
@@ -276,6 +287,7 @@ pub fn polygon_contains_point(polygon: &[f32], x: f32, y: f32) -> bool {
     inside
 }
 
+/// Tests whether a segment crosses an edge of a closed polygon of interleaved `[x, y]` pairs.
 pub fn polygon_intersects_segment(polygon: &[f32], x1: f32, y1: f32, x2: f32, y2: f32) -> bool {
     let nn = polygon.len() & !1;
     if nn < 6 {

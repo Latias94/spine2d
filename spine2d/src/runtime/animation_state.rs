@@ -44,7 +44,7 @@ struct EntrySlot {
     entry: Option<TrackEntry>,
 }
 
-/// Mix-duration configuration shared across [`AnimationState`] instances.
+/// Mix-duration configuration and shared skeleton data for an [`AnimationState`].
 ///
 /// Lookups by animation name are O(1) with zero heap allocations.
 #[derive(Clone, Debug)]
@@ -55,6 +55,7 @@ pub struct AnimationStateData {
 }
 
 impl AnimationStateData {
+    /// Creates a mix table for the shared asset with an initial default mix of zero seconds.
     pub fn new(skeleton_data: Arc<SkeletonData>) -> Self {
         Self {
             skeleton_data,
@@ -63,20 +64,31 @@ impl AnimationStateData {
         }
     }
 
+    /// Borrows the shared skeleton asset used for animation lookup and identity checks.
     pub fn skeleton_data(&self) -> &Arc<SkeletonData> {
         &self.skeleton_data
     }
 
+    /// Returns the fallback mix duration in seconds for pairs without an override.
     pub fn default_mix(&self) -> f32 {
         self.default_mix
     }
 
+    /// Sets the fallback mix duration in seconds. Rejects negative or non-finite values.
     pub fn set_default_mix(&mut self, duration: f32) -> Result<(), Error> {
         validate_mix_duration(duration)?;
         self.default_mix = duration;
         Ok(())
     }
 
+    /// Sets a directed mix duration in seconds from one animation to another, using names or
+    /// references.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidMixDuration`] for a negative or non-finite duration,
+    /// [`Error::UnknownAnimation`] for an unrecognized name, or [`Error::SkeletonDataMismatch`]
+    /// for an animation belonging to a different asset.
     pub fn set_mix(
         &mut self,
         from: impl MixKeyInput,
@@ -93,10 +105,12 @@ impl AnimationStateData {
         Ok(())
     }
 
+    /// Looks up the mix duration in seconds by the two animations' names.
     pub fn mix(&self, from: &Animation, to: &Animation) -> f32 {
         self.mix_by_name(from.name(), to.name())
     }
 
+    /// Looks up a directed mix duration by name in seconds, falling back to the default mix.
     pub fn mix_by_name(&self, from: &str, to: &str) -> f32 {
         self.mixes
             .get(from)
@@ -105,6 +119,7 @@ impl AnimationStateData {
             .unwrap_or(self.default_mix)
     }
 
+    /// Removes all pair-specific mixes and resets the fallback mix to zero seconds.
     pub fn clear(&mut self) {
         self.default_mix = 0.0;
         self.mixes.clear();
@@ -121,18 +136,23 @@ pub struct AnimationStateDataMut<'a> {
 }
 
 impl AnimationStateDataMut<'_> {
+    /// Borrows the shared skeleton asset used for animation lookup and identity checks.
     pub fn skeleton_data(&self) -> &Arc<SkeletonData> {
         self.data.skeleton_data()
     }
 
+    /// Returns the fallback mix duration in seconds for pairs without an override.
     pub fn default_mix(&self) -> f32 {
         self.data.default_mix()
     }
 
+    /// Sets the fallback mix duration in seconds. Rejects negative or non-finite values.
     pub fn set_default_mix(&mut self, duration: f32) -> Result<(), Error> {
         self.data.set_default_mix(duration)
     }
 
+    /// Sets a directed mix duration in seconds. See [`AnimationStateData::set_mix`] for inputs and
+    /// errors.
     pub fn set_mix(
         &mut self,
         from: impl MixKeyInput,
@@ -142,14 +162,17 @@ impl AnimationStateDataMut<'_> {
         self.data.set_mix(from, to, duration)
     }
 
+    /// Looks up the mix duration in seconds by the two animations' names.
     pub fn mix(&self, from: &Animation, to: &Animation) -> f32 {
         self.data.mix(from, to)
     }
 
+    /// Looks up a directed mix duration by name in seconds, falling back to the default mix.
     pub fn mix_by_name(&self, from: &str, to: &str) -> f32 {
         self.data.mix_by_name(from, to)
     }
 
+    /// Removes all pair-specific mixes and resets the fallback mix to zero seconds.
     pub fn clear(&mut self) {
         self.data.clear();
     }
@@ -169,6 +192,7 @@ fn validate_track_index(track_index: usize) -> Result<(), Error> {
 }
 
 mod sealed {
+    /// Restricts animation and mix-key inputs to the types supported by this crate.
     pub trait Sealed {}
 }
 
@@ -180,8 +204,10 @@ impl sealed::Sealed for Animation {}
 impl sealed::Sealed for &Arc<Animation> {}
 impl sealed::Sealed for Arc<Animation> {}
 
+/// Name or animation reference accepted by [`AnimationStateData::set_mix`].
 #[doc(hidden)]
 pub trait MixKeyInput: sealed::Sealed {
+    /// Resolves the animation name after checking the supplied asset binding.
     fn resolve_mix_key(self, skeleton_data: &SkeletonData) -> Result<String, Error>;
 }
 
@@ -221,8 +247,10 @@ impl MixKeyInput for &Arc<Animation> {
     }
 }
 
+/// Name or animation value accepted by [`AnimationState::set_animation`].
 #[doc(hidden)]
 pub trait AnimationInput: sealed::Sealed {
+    /// Resolves a shared animation for the state's skeleton data.
     fn resolve_animation(self, state: &AnimationState) -> Result<Arc<Animation>, Error>;
 }
 
@@ -286,6 +314,8 @@ fn validate_animation_data_id(
     Ok(())
 }
 
+/// Playback, mixing, and queue state for one animation on a track.
+/// Obtain it through [`TrackEntryHandle::entry`] and use the handle to edit its settings.
 pub struct TrackEntry {
     track_index: usize,
     animation: Arc<Animation>,
@@ -396,110 +426,139 @@ impl TrackEntry {
         }
     }
 
+    /// Returns the zero-based track to which the entry belongs.
     pub fn track_index(&self) -> usize {
         self.track_index
     }
 
+    /// Borrows the animation played by this entry.
     pub fn animation(&self) -> &Animation {
         self.animation.as_ref()
     }
 
+    /// Borrows the shared animation pointer for this entry.
     pub fn animation_arc(&self) -> &Arc<Animation> {
         &self.animation
     }
 
+    /// Returns whether playback repeats the selected animation interval.
     pub fn looped(&self) -> bool {
         self.looped
     }
 
+    /// Returns whether the entry adds values on channels that support additive blending.
     pub fn additive(&self) -> bool {
         self.additive
     }
 
+    /// Returns whether the entry has played for the length of its selected interval at least once.
     pub fn is_complete(&self) -> bool {
         self.track_time >= self.animation_end - self.animation_start
     }
 
+    /// Returns whether the entry has been evaluated by an apply call.
     pub fn was_applied(&self) -> bool {
         self.next_track_last_time != -1.0
     }
 
+    /// Returns whether the entry plays the special empty animation used for fading a track.
     pub fn is_empty_animation(&self) -> bool {
         Arc::ptr_eq(&self.animation, &empty_animation())
     }
 
+    /// Returns whether the animation is sampled backward.
     pub fn reverse(&self) -> bool {
         self.reverse
     }
 
+    /// Returns whether rotation mixing samples timelines directly on every frame.
     pub fn shortest_rotation(&self) -> bool {
         self.shortest_rotation
     }
 
+    /// Returns the start of the selected playback interval in animation seconds.
     pub fn animation_start(&self) -> f32 {
         self.animation_start
     }
 
+    /// Returns the end of the selected playback interval in animation seconds.
     pub fn animation_end(&self) -> f32 {
         self.animation_end
     }
 
+    /// Returns the previous animation time used for event sampling, in seconds.
     pub fn animation_last(&self) -> f32 {
         self.animation_last_time
     }
 
+    /// Returns the delay in seconds. For a queued entry it is measured on the preceding track
+    /// entry's clock. For a current entry it is a countdown.
     pub fn delay(&self) -> f32 {
         self.delay
     }
 
+    /// Returns elapsed playback time on this entry in seconds, before looping or clamping.
     pub fn track_time(&self) -> f32 {
         self.track_time
     }
 
+    /// Returns the last applied track time recorded by the update, in seconds.
     pub fn track_last(&self) -> f32 {
         self.track_last_time
     }
 
+    /// Returns the track time in seconds after which the entry can be removed.
     pub fn track_end(&self) -> f32 {
         self.track_end
     }
 
+    /// Returns the time multiplier for this entry's playback clock.
     pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
+    /// Returns the duration of the mix from the outgoing entry in seconds.
     pub fn mix_duration(&self) -> f32 {
         self.mix_duration
     }
 
+    /// Returns time spent mixing in seconds, measured on the animation state's clock.
     pub fn mix_time(&self) -> f32 {
         self.mix_time
     }
 
+    /// Returns the easing curve for this entry's incoming blend.
     pub fn mix_interpolation(&self) -> MixInterpolation {
         self.mix_interpolation
     }
 
+    /// Returns the entry's blend weight before the transition's mix factor.
     pub fn alpha(&self) -> f32 {
         self.alpha
     }
 
+    /// Returns the minimum effective alpha required to apply attachment keys.
     pub fn alpha_attachment_threshold(&self) -> f32 {
         self.alpha_attachment_threshold
     }
 
+    /// Returns the mix progress at which outgoing attachment keys stop being applied.
     pub fn mix_attachment_threshold(&self) -> f32 {
         self.mix_attachment_threshold
     }
 
+    /// Returns the mix progress at which outgoing draw order keys stop being applied.
     pub fn mix_draw_order_threshold(&self) -> f32 {
         self.mix_draw_order_threshold
     }
 
+    /// Returns the mix progress at which the outgoing animation stops emitting keyed events.
     pub fn event_threshold(&self) -> f32 {
         self.event_threshold
     }
 
+    /// Returns the sample time in seconds within the selected interval, before reverse playback is
+    /// applied.
     pub fn animation_time(&self) -> f32 {
         if self.looped {
             let duration = self.animation_end - self.animation_start;
@@ -512,6 +571,8 @@ impl TrackEntry {
         }
     }
 
+    /// Returns the track time when this entry will next complete, in seconds.
+    /// Once a non-looping entry has completed, returns its elapsed track time.
     pub fn track_complete(&self) -> f32 {
         let duration = self.animation_end - self.animation_start;
         if duration != 0.0 {
@@ -540,6 +601,9 @@ impl TrackEntry {
     }
 }
 
+/// Generational handle to a track entry in a particular [`AnimationState`].
+/// Entry access and playback edits go through the originating state. A handle expires when its
+/// entry is reclaimed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrackEntryHandle {
     state_id: u64,
@@ -547,10 +611,12 @@ pub struct TrackEntryHandle {
 }
 
 impl TrackEntryHandle {
+    /// Borrows the live entry if the handle belongs to `state` and its generation is still valid.
     pub fn entry<'a>(&self, state: &'a AnimationState) -> Option<&'a TrackEntry> {
         state.entry_for_handle(*self)
     }
 
+    /// Returns the outgoing entry being mixed into this one, if it is still live.
     pub fn mixing_from(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
@@ -559,6 +625,7 @@ impl TrackEntryHandle {
             .map(|id| state.handle(id))
     }
 
+    /// Returns the incoming entry into which this one is mixing, if it is still live.
     pub fn mixing_to(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
@@ -567,6 +634,7 @@ impl TrackEntryHandle {
             .map(|id| state.handle(id))
     }
 
+    /// Returns the preceding entry while this entry is queued.
     pub fn previous(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
@@ -575,6 +643,7 @@ impl TrackEntryHandle {
             .map(|id| state.handle(id))
     }
 
+    /// Returns the next queued entry, if it is still live.
     pub fn next(&self, state: &AnimationState) -> Option<TrackEntryHandle> {
         state
             .entry_for_handle(*self)
@@ -583,6 +652,7 @@ impl TrackEntryHandle {
             .map(|id| state.handle(id))
     }
 
+    /// Returns whether the next queued entry's delay has elapsed at the last applied track time.
     pub fn is_next_ready(&self, state: &AnimationState) -> bool {
         let Some(entry) = state.entry_for_handle(*self) else {
             return false;
@@ -605,6 +675,7 @@ impl TrackEntryHandle {
         }
     }
 
+    /// Installs a callback for this entry's events, replacing any existing entry listener.
     pub fn set_listener<L: TrackEntryListener + 'static>(
         &self,
         state: &mut AnimationState,
@@ -616,6 +687,7 @@ impl TrackEntryHandle {
         });
     }
 
+    /// Removes this entry's listener if the entry is still live.
     pub fn clear_listener(&self, state: &mut AnimationState) {
         self.with_entry_mut(state, |entry| {
             entry.listener = None;
@@ -623,12 +695,15 @@ impl TrackEntryHandle {
         });
     }
 
+    /// Sets the track time in seconds at which the entry can finish and be cleared.
     pub fn set_track_end(&self, state: &mut AnimationState, track_end: f32) {
         self.with_entry_mut(state, |entry| {
             entry.track_end = track_end;
         });
     }
 
+    /// Replaces the animation on this entry, retaining its existing playback interval and timing.
+    /// Returns [`Error::SkeletonDataMismatch`] if the animation belongs to a different asset.
     pub fn set_animation(
         &self,
         state: &mut AnimationState,
@@ -642,6 +717,7 @@ impl TrackEntryHandle {
         Ok(())
     }
 
+    /// Sets the delay in seconds. Negative values and `NaN` are ignored.
     pub fn set_delay(&self, state: &mut AnimationState, delay: f32) {
         if delay.is_nan() || delay < 0.0 {
             return;
@@ -651,24 +727,28 @@ impl TrackEntryHandle {
         });
     }
 
+    /// Sets the playback time multiplier for this entry. Mix time uses the state's clock.
     pub fn set_time_scale(&self, state: &mut AnimationState, time_scale: f32) {
         self.with_entry_mut(state, |entry| {
             entry.time_scale = time_scale;
         });
     }
 
+    /// Seeks the entry's playback clock to `track_time` seconds.
     pub fn set_track_time(&self, state: &mut AnimationState, track_time: f32) {
         self.with_entry_mut(state, |entry| {
             entry.track_time = track_time;
         });
     }
 
+    /// Controls whether this entry repeats the selected interval.
     pub fn set_loop(&self, state: &mut AnimationState, looped: bool) {
         self.with_entry_mut(state, |entry| {
             entry.looped = looped;
         });
     }
 
+    /// Enables additive application on timelines that support it.
     pub fn set_additive(&self, state: &mut AnimationState, additive: bool) {
         self.with_entry_mut(state, |entry| {
             entry.additive = additive;
@@ -676,6 +756,7 @@ impl TrackEntryHandle {
         state.animations_changed = true;
     }
 
+    /// Sets the incoming mix duration in seconds. Rejects negative or non-finite values.
     pub fn set_mix_duration(
         &self,
         state: &mut AnimationState,
@@ -688,7 +769,9 @@ impl TrackEntryHandle {
         Ok(())
     }
 
-    /// Mirrors upstream `TrackEntry::setMixDuration(float, float)`.
+    /// Sets the incoming mix duration and delay in seconds.
+    /// A nonpositive delay offsets the end of the mix from the preceding entry's completion.
+    /// Rejects negative or non-finite mix durations.
     pub fn set_mix_duration_with_delay(
         &self,
         state: &mut AnimationState,
@@ -715,12 +798,14 @@ impl TrackEntryHandle {
         Ok(())
     }
 
+    /// Sets time elapsed in the incoming mix, in seconds.
     pub fn set_mix_time(&self, state: &mut AnimationState, mix_time: f32) {
         self.with_entry_mut(state, |entry| {
             entry.mix_time = mix_time;
         });
     }
 
+    /// Sets the easing curve for this entry's incoming mix.
     pub fn set_mix_interpolation(
         &self,
         state: &mut AnimationState,
@@ -731,66 +816,78 @@ impl TrackEntryHandle {
         });
     }
 
+    /// Sets the entry's blend weight before mix progress is taken into account.
     pub fn set_alpha(&self, state: &mut AnimationState, alpha: f32) {
         self.with_entry_mut(state, |entry| {
             entry.alpha = alpha;
         });
     }
 
+    /// Selects backward or forward animation sampling.
     pub fn set_reverse(&self, state: &mut AnimationState, reverse: bool) {
         self.with_entry_mut(state, |entry| {
             entry.reverse = reverse;
         });
     }
 
+    /// Selects direct rotation sampling for the mix. When disabled, the mix retains its initial
+    /// rotation direction.
     pub fn set_shortest_rotation(&self, state: &mut AnimationState, shortest_rotation: bool) {
         self.with_entry_mut(state, |entry| {
             entry.shortest_rotation = shortest_rotation;
         });
     }
 
+    /// Clears remembered rotation directions so the next mix sample can choose them anew.
     pub fn reset_rotation_directions(&self, state: &mut AnimationState) {
         self.with_entry_mut(state, |entry| {
             entry.rotation_state.clear();
         });
     }
 
+    /// Sets the minimum effective weight for applying attachment keys.
     pub fn set_alpha_attachment_threshold(&self, state: &mut AnimationState, threshold: f32) {
         self.with_entry_mut(state, |entry| {
             entry.alpha_attachment_threshold = threshold;
         });
     }
 
+    /// Sets the outgoing mix progress cutoff for applying attachment keys.
     pub fn set_mix_attachment_threshold(&self, state: &mut AnimationState, threshold: f32) {
         self.with_entry_mut(state, |entry| {
             entry.mix_attachment_threshold = threshold;
         });
     }
 
+    /// Sets the outgoing mix progress cutoff for retaining draw order keys.
     pub fn set_mix_draw_order_threshold(&self, state: &mut AnimationState, threshold: f32) {
         self.with_entry_mut(state, |entry| {
             entry.mix_draw_order_threshold = threshold;
         });
     }
 
+    /// Sets the outgoing mix progress cutoff for collecting keyed events.
     pub fn set_event_threshold(&self, state: &mut AnimationState, threshold: f32) {
         self.with_entry_mut(state, |entry| {
             entry.event_threshold = threshold;
         });
     }
 
+    /// Sets the beginning of the playback interval in animation seconds.
     pub fn set_animation_start(&self, state: &mut AnimationState, animation_start: f32) {
         self.with_entry_mut(state, |entry| {
             entry.animation_start = animation_start;
         });
     }
 
+    /// Sets the end of the playback interval in animation seconds.
     pub fn set_animation_end(&self, state: &mut AnimationState, animation_end: f32) {
         self.with_entry_mut(state, |entry| {
             entry.animation_end = animation_end;
         });
     }
 
+    /// Sets the previous sample time in seconds used to determine which keys have been crossed.
     pub fn set_animation_last(&self, state: &mut AnimationState, animation_last: f32) {
         self.with_entry_mut(state, |entry| {
             entry.animation_last_time = animation_last;
@@ -799,13 +896,20 @@ impl TrackEntryHandle {
     }
 }
 
+/// Track lifecycle notification or user-defined event emitted during animation playback.
 #[derive(Clone, Debug)]
 pub enum AnimationStateEvent {
+    /// An entry has become current on a track.
     Start,
+    /// An entry has been replaced and may continue contributing during a mix.
     Interrupt,
+    /// An entry that was current has finished contributing to its track.
     End,
+    /// An entry is ready to be reclaimed, including a queued entry removed before it starts.
     Dispose,
+    /// Playback reached the end of its selected interval or completed a loop.
     Complete,
+    /// A user-defined event key was crossed during playback.
     Event(Event),
 }
 
@@ -816,19 +920,27 @@ pub enum AnimationStateEvent {
 /// entry slot) with zero extra heap allocation for the animation name.
 #[derive(Clone, Debug)]
 pub struct AnimationEventRecord {
+    /// Index of the track that dispatched the event.
     pub track_index: usize,
+    /// Shared animation played by the entry when the event was dispatched.
     pub animation: Arc<Animation>,
+    /// Entry handle captured at dispatch. It may be stale after disposal.
     pub entry: TrackEntryHandle,
+    /// Lifecycle notification or keyed payload.
     pub event: AnimationStateEvent,
 }
 
 impl AnimationEventRecord {
+    /// Borrows the animation name stored through the shared animation pointer.
     pub fn animation_name(&self) -> &str {
         self.animation.name()
     }
 }
 
+/// Callback for notifications from one [`TrackEntry`].
+/// Compatible `FnMut` closures implement this trait.
 pub trait TrackEntryListener: Send + Sync {
+    /// Receives a notification with access to the state and the originating entry handle.
     fn on_event(
         &mut self,
         state: &mut AnimationState,
@@ -851,7 +963,10 @@ where
     }
 }
 
+/// Callback for notifications from all tracks in one [`AnimationState`].
+/// Compatible `FnMut` closures implement this trait.
 pub trait AnimationStateListener: Send + Sync {
+    /// Receives each dispatched notification with its originating entry handle.
     fn on_event(
         &mut self,
         state: &mut AnimationState,
@@ -909,6 +1024,7 @@ pub struct AnimationState {
 }
 
 impl AnimationState {
+    /// Creates a state with the supplied mix table, no tracks, and a time scale of `1.0`.
     pub fn new(data: AnimationStateData) -> Self {
         Self {
             state_id: NEXT_STATE_ID.fetch_add(1, Ordering::Relaxed),
@@ -932,28 +1048,35 @@ impl AnimationState {
         }
     }
 
+    /// Installs a state-wide event callback, replacing any existing listener.
     pub fn set_listener<L: AnimationStateListener + 'static>(&mut self, listener: L) {
         self.listener = Some(Box::new(listener));
         self.listener_gen = self.listener_gen.wrapping_add(1);
     }
 
+    /// Removes the state-wide event listener.
     pub fn clear_listener(&mut self) {
         self.listener = None;
         self.listener_gen = self.listener_gen.wrapping_add(1);
     }
 
+    /// Defers dispatch of queued events until event queue draining is re-enabled.
     pub fn disable_queue(&mut self) {
         self.drain_disabled = true;
     }
 
+    /// Re-enables event dispatch on subsequent operations that drain the queue.
     pub fn enable_queue(&mut self) {
         self.drain_disabled = false;
     }
 
+    /// Controls whether entries reaching disposal must be reclaimed with
+    /// [`Self::dispose_track_entry`].
     pub fn set_manual_track_entry_disposal(&mut self, manual: bool) {
         self.manual_track_entry_disposal = manual;
     }
 
+    /// Returns whether disposed entries remain allocated until explicitly reclaimed.
     pub fn manual_track_entry_disposal(&self) -> bool {
         self.manual_track_entry_disposal
     }
@@ -977,18 +1100,22 @@ impl AnimationState {
         }
     }
 
+    /// Returns the time multiplier applied to updates for all tracks.
     pub fn time_scale(&self) -> f32 {
         self.time_scale
     }
 
+    /// Sets the state-wide multiplier for playback and mix clocks.
     pub fn set_time_scale(&mut self, time_scale: f32) {
         self.time_scale = time_scale;
     }
 
+    /// Borrows the asset binding and mix-duration table.
     pub fn data(&self) -> &AnimationStateData {
         &self.data
     }
 
+    /// Allows editing mix durations while retaining the current skeleton asset binding.
     pub fn data_mut(&mut self) -> AnimationStateDataMut<'_> {
         AnimationStateDataMut {
             data: &mut self.data,
@@ -1002,16 +1129,19 @@ impl AnimationState {
         self.data = data;
     }
 
+    /// Returns the number of track slots, including gaps before the highest allocated track index.
     pub fn track_count(&self) -> usize {
         self.tracks.len()
     }
 
+    /// Returns the live current entry on a track, if one exists.
     pub fn track(&self, track_index: usize) -> Option<TrackEntryHandle> {
         let id = self.tracks.get(track_index)?.current?;
         self.entry(id)?;
         Some(self.handle(id))
     }
 
+    /// Iterates over current entries in track order, yielding `None` for empty track slots.
     pub fn tracks(&self) -> impl ExactSizeIterator<Item = Option<TrackEntryHandle>> + '_ {
         self.tracks.iter().map(|t| {
             t.current
@@ -1180,6 +1310,14 @@ impl AnimationState {
         }
     }
 
+    /// Makes an animation current on a track, clears queued successors, and returns its handle.
+    /// Pass an animation name, owned animation, or shared animation pointer. The prior entry can
+    /// mix out.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the track index is above the supported limit, the name is unknown,
+    /// or the animation is bound to a different skeleton asset.
     pub fn set_animation(
         &mut self,
         track_index: usize,
@@ -1191,6 +1329,10 @@ impl AnimationState {
         Ok(self.set_animation_internal(track_index, animation, looped))
     }
 
+    /// Replaces the track with an empty animation, fading out its contribution over `mix_duration`
+    /// seconds.
+    /// Returns an error for a track index above the supported limit or a negative or non-finite
+    /// duration.
     pub fn set_empty_animation(
         &mut self,
         track_index: usize,
@@ -1206,6 +1348,8 @@ impl AnimationState {
         Ok(handle)
     }
 
+    /// Fades every current track to an empty animation over `mix_duration` seconds.
+    /// Rejects negative or non-finite durations.
     pub fn set_empty_animations(&mut self, mix_duration: f32) -> Result<(), Error> {
         validate_mix_duration(mix_duration)?;
         let old_drain_disabled = self.drain_disabled;
@@ -1265,6 +1409,20 @@ impl AnimationState {
         self.handle(entry_id)
     }
 
+    /// Queues an animation after the last entry on the track, or makes it current on an empty
+    /// track.
+    ///
+    /// A positive `delay` is measured in seconds on the preceding entry's track clock. For a zero
+    /// or
+    /// negative delay, the mix is scheduled to end at the preceding entry's completion plus that
+    /// offset,
+    /// subject to clamping the start time to zero. On an empty track a positive delay postpones
+    /// playback.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the track index is above the supported limit, the name is unknown,
+    /// or the animation belongs to a different asset.
     pub fn add_animation(
         &mut self,
         track_index: usize,
@@ -1277,6 +1435,9 @@ impl AnimationState {
         Ok(self.add_animation_internal(track_index, animation, looped, delay))
     }
 
+    /// Queues a fade to an empty animation over `mix_duration` seconds.
+    /// The delay follows [`Self::add_animation`] using the provided mix duration. Returns an error
+    /// for a track index above the supported limit or a negative or non-finite duration.
     pub fn add_empty_animation(
         &mut self,
         track_index: usize,
@@ -1410,11 +1571,12 @@ impl AnimationState {
         }
     }
 
+    /// Advances track and mix clocks by `delta` seconds and processes scheduled transitions.
     pub fn update(&mut self, delta: f32) {
         self.update_inner(delta, None);
     }
 
-    /// Advances tracks by `delta` and appends owned [`AnimationEventRecord`] snapshots for every
+    /// Advances tracks by `delta` seconds and appends [`AnimationEventRecord`] snapshots for every
     /// lifecycle event dispatched during the update.
     pub fn update_with_events(&mut self, delta: f32, out_events: &mut Vec<AnimationEventRecord>) {
         self.update_inner(delta, Some(out_events));
@@ -1572,10 +1734,15 @@ impl AnimationState {
         self.drain_event_queue(out_events);
     }
 
+    /// Applies current tracks to the skeleton's raw pose, returning whether any were evaluated.
+    /// Returns `false` for a skeleton from a different asset. Use [`Self::try_apply`] to report
+    /// that error.
     pub fn apply(&mut self, skeleton: &mut Skeleton) -> bool {
         self.try_apply_inner(skeleton, None).unwrap_or(false)
     }
 
+    /// Applies the tracks and appends records for the events dispatched during application.
+    /// Returns `false` for a skeleton from a different asset or when no tracks were evaluated.
     pub fn apply_with_events(
         &mut self,
         skeleton: &mut Skeleton,
@@ -1585,10 +1752,14 @@ impl AnimationState {
             .unwrap_or(false)
     }
 
+    /// Applies the tracks to the raw pose, returning whether any undelayed tracks were evaluated.
+    /// Returns [`Error::SkeletonDataMismatch`] if `skeleton` belongs to a different asset.
     pub fn try_apply(&mut self, skeleton: &mut Skeleton) -> Result<bool, Error> {
         self.try_apply_inner(skeleton, None)
     }
 
+    /// Applies the tracks as in [`Self::try_apply`] and appends records of dispatched events.
+    /// Reuse `out_events` across frames and clear it when you have processed its contents.
     pub fn try_apply_with_events(
         &mut self,
         skeleton: &mut Skeleton,
@@ -2152,11 +2323,13 @@ impl AnimationState {
         finished
     }
 
+    /// Stops a track immediately and removes its queued entries.
     pub fn clear_track(&mut self, track_index: usize) {
         self.clear_track_internal(track_index);
         self.drain_event_queue(None);
     }
 
+    /// Stops all tracks and empties their queues.
     pub fn clear_tracks(&mut self) {
         let old_drain_disabled = self.drain_disabled;
         self.drain_disabled = true;

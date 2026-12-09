@@ -1,5 +1,5 @@
-//! Spine 4.3 binary (`.skel`) skeleton loader implemented with pure standard-library big-endian
-//! decoding, [`crate::LoadLimits`] budgets, and post-load [`crate::SkeletonData::validate`].
+//! Load Spine 4.3 binary `.skel` exports with [`crate::SkeletonData::from_skel_bytes`] or supply
+//! a scale factor and resource budget with [`crate::SkeletonData::from_skel_bytes_with_limits`].
 
 mod animations;
 mod attachments;
@@ -11,14 +11,27 @@ use std::sync::Arc;
 use crate::{Error, LoadLimits, SkeletonData};
 
 impl SkeletonData {
+    /// Loads a shared Spine 4.3 `.skel` skeleton at its exported scale with default [`LoadLimits`].
+    /// See [`Self::from_skel_bytes_with_limits`] for the validation and error behavior.
     pub fn from_skel_bytes(bytes: &[u8]) -> Result<Arc<Self>, Error> {
         Self::from_skel_bytes_with_limits(bytes, 1.0, LoadLimits::default())
     }
 
+    /// Loads a shared Spine 4.3 `.skel` skeleton with default [`LoadLimits`] and a spatial scale
+    /// factor.
+    /// The scale must be finite and positive. See [`Self::from_skel_bytes_with_limits`].
     pub fn from_skel_bytes_with_scale(bytes: &[u8], scale: f32) -> Result<Arc<Self>, Error> {
         Self::from_skel_bytes_with_limits(bytes, scale, LoadLimits::default())
     }
 
+    /// Loads and validates a shared Spine 4.3 `.skel` skeleton under custom resource limits.
+    ///
+    /// `scale` multiplies spatial values such as bone translations and attachment vertices.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid scale, unsupported export version, malformed or inconsistent
+    /// data, or a resource budget overrun.
     pub fn from_skel_bytes_with_limits(
         bytes: &[u8],
         scale: f32,

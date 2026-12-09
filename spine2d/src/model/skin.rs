@@ -17,6 +17,7 @@ fn next_copy_attachment_id() -> u32 {
     0x8000_0000u32 | (raw & 0x7fff_ffffu32)
 }
 
+/// Borrowed attachment and its lookup key within a skin.
 #[derive(Clone, Debug)]
 pub struct SkinAttachmentEntry<'a> {
     slot_index: usize,
@@ -25,52 +26,69 @@ pub struct SkinAttachmentEntry<'a> {
 }
 
 impl<'a> SkinAttachmentEntry<'a> {
+    /// Returns the index of the slot to which the entry belongs.
     pub fn slot_index(&self) -> usize {
         self.slot_index
     }
 
+    /// Returns the skin placeholder name used to resolve this attachment.
     pub fn placeholder(&self) -> &'a str {
         self.placeholder
     }
 
+    /// Borrows the resolved attachment data.
     pub fn attachment(&self) -> &'a AttachmentData {
         self.attachment.as_ref()
     }
 
+    /// Borrows the shared attachment pointer, which can be cloned to retain the data.
     pub fn attachment_arc(&self) -> &'a Arc<AttachmentData> {
         self.attachment
     }
 }
 
+/// Identifies the constraint table addressed by a skin constraint entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SkinConstraintKind {
+    /// Inverse kinematics constraints.
     Ik,
+    /// Transform constraints.
     Transform,
+    /// Path constraints.
     Path,
+    /// Physics constraints.
     Physics,
+    /// Slider constraints.
     Slider,
 }
 
+/// Reference to a skin-enabled constraint by table and index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct SkinConstraintEntry {
+    /// Constraint table to index into.
     pub kind: SkinConstraintKind,
+    /// Zero-based index within the selected constraint table.
     pub index: usize,
 }
 
 impl SkinConstraintEntry {
+    /// Creates a reference to a constraint in the selected table.
     pub const fn new(kind: SkinConstraintKind, index: usize) -> Self {
         Self { kind, index }
     }
 
+    /// Returns the constraint table this entry addresses.
     pub fn kind(&self) -> SkinConstraintKind {
         self.kind
     }
 
+    /// Returns the zero-based index in [`Self::kind`]'s table.
     pub fn index(&self) -> usize {
         self.index
     }
 }
 
+/// Iterator over a skin's attachments, ordered by slot index and then insertion order.
 pub struct SkinAttachmentEntries<'a> {
     slots: std::collections::btree_map::Iter<'a, usize, IndexMap<String, Arc<AttachmentData>>>,
     current: Option<(usize, indexmap::map::Iter<'a, String, Arc<AttachmentData>>)>,
@@ -127,8 +145,10 @@ pub struct SkinData {
 }
 
 impl SkinData {
+    /// Default RGBA display color for a skin.
     pub const DEFAULT_COLOR: [f32; 4] = [0.99607843, 0.61960787, 0.30980393, 1.0];
 
+    /// Creates an empty named skin without an asset binding. Use [`Self::for_skeleton`] to bind it.
     pub fn new(name: impl Into<Arc<str>>) -> Self {
         Self {
             skeleton_data_id: None,
@@ -147,10 +167,12 @@ impl SkinData {
         skin
     }
 
+    /// Returns the owner identity when this skin is bound to a skeleton asset.
     pub fn skeleton_data_id(&self) -> Option<SkeletonDataId> {
         self.skeleton_data_id
     }
 
+    /// Returns the skin name used for lookup and display.
     pub fn name(&self) -> &str {
         self.name.as_ref()
     }
@@ -159,14 +181,17 @@ impl SkinData {
         &self.name
     }
 
+    /// Returns the skin's RGBA display color.
     pub fn color(&self) -> [f32; 4] {
         self.color
     }
 
+    /// Borrows the skin's display color mutably.
     pub fn color_mut(&mut self) -> &mut [f32; 4] {
         &mut self.color
     }
 
+    /// Iterates over the slot and placeholder keys with their attachments.
     pub fn attachments(&self) -> SkinAttachmentEntries<'_> {
         SkinAttachmentEntries::new(&self.attachments)
     }
@@ -176,14 +201,17 @@ impl SkinData {
         &self.constraints
     }
 
+    /// Borrows the ordered constraint references mutably.
     pub fn constraints_mut(&mut self) -> &mut Vec<SkinConstraintEntry> {
         &mut self.constraints
     }
 
+    /// Returns indices of bones enabled by this skin.
     pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
+    /// Borrows the indices of skin-enabled bones mutably.
     pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
@@ -258,6 +286,7 @@ impl SkinData {
         Ok(())
     }
 
+    /// Inserts or replaces the attachment for a slot index and placeholder name.
     pub fn set_attachment(
         &mut self,
         slot_index: usize,
@@ -270,11 +299,13 @@ impl SkinData {
             .insert(attachment_name.into(), attachment.into());
     }
 
+    /// Looks up an attachment by slot index and placeholder name.
     pub fn attachment(&self, slot_index: usize, attachment_name: &str) -> Option<&AttachmentData> {
         self.attachment_arc(slot_index, attachment_name)
             .map(Arc::as_ref)
     }
 
+    /// Borrows the shared attachment pointer for a slot index and placeholder name.
     pub fn attachment_arc(
         &self,
         slot_index: usize,
@@ -285,12 +316,14 @@ impl SkinData {
             .and_then(|slot_map| slot_map.get(attachment_name))
     }
 
+    /// Appends the slot's placeholder names to `names` in insertion order.
     pub fn find_names_for_slot(&self, slot_index: usize, names: &mut Vec<String>) {
         if let Some(slot_map) = self.attachments.get(&slot_index) {
             names.extend(slot_map.keys().cloned());
         }
     }
 
+    /// Appends borrowed attachments for the slot to `attachments` in insertion order.
     pub fn find_attachments_for_slot<'a>(
         &'a self,
         slot_index: usize,
@@ -301,6 +334,7 @@ impl SkinData {
         }
     }
 
+    /// Removes the entry for this slot and placeholder if it exists.
     pub fn remove_attachment(&mut self, slot_index: usize, attachment_name: &str) {
         let should_remove_bucket = if let Some(slot_map) = self.attachments.get_mut(&slot_index) {
             slot_map.shift_remove(attachment_name);

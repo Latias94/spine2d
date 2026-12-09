@@ -6,9 +6,12 @@ use crate::{SkeletonData, SliderConstraintData, TransformProperty};
 use super::posed::Posed;
 use super::{Bone, Skeleton, atan2_degrees};
 
+/// Keyable inputs to sampling and blending the slider's driven animation.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SliderConstraintPose {
+    /// Animation sample time in seconds. A bone-driven slider can replace the applied value.
     pub time: f32,
+    /// Weight of the sampled pose on the skeleton.
     pub mix: f32,
 }
 
@@ -21,6 +24,7 @@ impl SliderConstraintPose {
     }
 }
 
+/// Runtime constraint that samples an animation at a time controlled by its pose or a driver bone.
 #[derive(Clone, Debug)]
 pub struct SliderConstraint {
     pub(crate) data_index: usize,
@@ -49,30 +53,42 @@ impl SliderConstraint {
         }
     }
 
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no slider constraint data at this constraint's index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a SliderConstraintData {
         &skeleton.data.slider_constraints[self.data_index]
     }
 
+    /// Resolves the driver bone in the supplied skeleton, if present.
     pub fn bone<'a>(&self, skeleton: &'a Skeleton) -> Option<&'a Bone> {
         self.bone.and_then(|index| skeleton.bones.get(index))
     }
 
+    /// Selects the driver bone by index, or uses the pose time with `None`. Call
+    /// [`Skeleton::update_cache`] to refresh dependencies.
     pub fn set_bone(&mut self, bone: Option<&Bone>) {
         self.bone = bone.map(|b| b.data_index);
     }
 
+    /// Borrows the raw sample time and blend weight targeted by animation tracks.
     pub fn pose(&self) -> &SliderConstraintPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw slider parameters mutably.
     pub fn pose_mut(&mut self) -> &mut SliderConstraintPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the slider parameters as applied during constraint evaluation.
     pub fn applied(&self) -> &SliderConstraintPose {
         self.pose.applied()
     }
 
+    /// Borrows the applied slider parameters mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut SliderConstraintPose {
         self.pose.applied_mut()
     }
@@ -92,34 +108,42 @@ impl SliderConstraint {
         self.pose.reset_constrained();
     }
 
+    /// Returns the raw animation sample time in seconds.
     pub fn time(&self) -> f32 {
         self.pose.raw().time
     }
 
+    /// Sets the raw animation sample time in seconds for a slider driven by its pose.
     pub fn set_time(&mut self, time: f32) {
         self.pose.raw_mut().time = time;
     }
 
+    /// Returns the applied sample time in seconds, including bone-driven time mapping.
     pub fn applied_time(&self) -> f32 {
         self.pose.applied().time
     }
 
+    /// Returns the raw weight of the sampled pose.
     pub fn mix(&self) -> f32 {
         self.pose.raw().mix
     }
 
+    /// Sets the raw weight of the sampled pose.
     pub fn set_mix(&mut self, mix: f32) {
         self.pose.raw_mut().mix = mix;
     }
 
+    /// Returns the applied weight of the sampled pose.
     pub fn applied_mix(&self) -> f32 {
         self.pose.applied().mix
     }
 
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }

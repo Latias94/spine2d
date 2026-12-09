@@ -3,13 +3,20 @@ use crate::{IkConstraintData, Inherit, ScaleYMode};
 use super::posed::Posed;
 use super::{Bone, Skeleton, acos_f32, atan2_degrees, atan2_radians, cos_f32, sin_f32, sqrt_f32};
 
+/// Keyable settings of an IK solve on a skeleton instance.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct IkConstraintPose {
+    /// Blend weight of the solve, with `0.0` leaving the chain pose unchanged.
     pub mix: f32,
+    /// Soft reach distance in skeleton units for two-bone IK near full extension.
     pub softness: f32,
+    /// Whether one-bone IK can shorten to reach a nearer target.
     pub compress: bool,
+    /// Whether IK can stretch toward a target beyond the chain's reach.
     pub stretch: bool,
+    /// Sign selecting the two-bone chain's bend direction.
     pub bend_direction: i32,
+    /// Y-scale response to stretching or compression.
     pub scale_y_mode: ScaleYMode,
 }
 
@@ -26,6 +33,7 @@ impl IkConstraintPose {
     }
 }
 
+/// Runtime IK solver targeting the world origin of another bone.
 #[derive(Clone, Debug)]
 pub struct IkConstraint {
     pub(crate) data_index: usize,
@@ -46,38 +54,55 @@ impl IkConstraint {
         }
     }
 
+    /// Borrows the constraint's setup data from the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `skeleton` has no IK constraint data at this constraint's index.
     pub fn data<'a>(&self, skeleton: &'a Skeleton) -> &'a IkConstraintData {
         &skeleton.data.ik_constraints[self.data_index]
     }
 
+    /// Borrows the constrained bone indices in chain order.
     pub fn bones(&self) -> &[usize] {
         &self.bones
     }
 
+    /// Borrows the bone chain mutably. Call [`Skeleton::update_cache`] after changing it.
     pub fn bones_mut(&mut self) -> &mut Vec<usize> {
         &mut self.bones
     }
 
+    /// Resolves the goal bone in the supplied skeleton.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the target index is out of range for `skeleton`.
     pub fn target<'a>(&self, skeleton: &'a Skeleton) -> &'a Bone {
         &skeleton.bones[self.target]
     }
 
+    /// Changes the goal bone by index. Call [`Skeleton::update_cache`] to refresh dependencies.
     pub fn set_target(&mut self, target: &Bone) {
         self.target = target.data_index;
     }
 
+    /// Borrows the raw IK parameters targeted by animation tracks.
     pub fn pose(&self) -> &IkConstraintPose {
         self.pose.raw()
     }
 
+    /// Borrows the raw IK parameters mutably.
     pub fn pose_mut(&mut self) -> &mut IkConstraintPose {
         self.pose.raw_mut()
     }
 
+    /// Borrows the parameters used by the solver. Aliases [`Self::pose`] when unconstrained.
     pub fn applied(&self) -> &IkConstraintPose {
         self.pose.applied()
     }
 
+    /// Borrows the solver parameters mutably. Edits the raw pose when unconstrained.
     pub fn applied_mut(&mut self) -> &mut IkConstraintPose {
         self.pose.applied_mut()
     }
@@ -97,58 +122,72 @@ impl IkConstraint {
         self.pose.reset_constrained();
     }
 
+    /// Returns the raw weight of the IK solve.
     pub fn mix(&self) -> f32 {
         self.pose.raw().mix
     }
 
+    /// Sets the raw IK weight, with `1.0` applying the full solve.
     pub fn set_mix(&mut self, v: f32) {
         self.pose.raw_mut().mix = v;
     }
 
+    /// Returns the raw soft reach distance in skeleton units.
     pub fn softness(&self) -> f32 {
         self.pose.raw().softness
     }
 
+    /// Sets the raw soft reach distance for two-bone IK in skeleton units.
     pub fn set_softness(&mut self, v: f32) {
         self.pose.raw_mut().softness = v;
     }
 
+    /// Returns whether the raw pose permits one-bone compression.
     pub fn compress(&self) -> bool {
         self.pose.raw().compress
     }
 
+    /// Enables or disables one-bone compression in the raw pose.
     pub fn set_compress(&mut self, v: bool) {
         self.pose.raw_mut().compress = v;
     }
 
+    /// Returns whether the raw pose permits stretching.
     pub fn stretch(&self) -> bool {
         self.pose.raw().stretch
     }
 
+    /// Enables or disables stretching in the raw pose.
     pub fn set_stretch(&mut self, v: bool) {
         self.pose.raw_mut().stretch = v;
     }
 
+    /// Returns the raw bend direction. A negative sign reverses the bend.
     pub fn bend_direction(&self) -> i32 {
         self.pose.raw().bend_direction
     }
 
+    /// Selects the raw two-bone bend direction by sign.
     pub fn set_bend_direction(&mut self, v: i32) {
         self.pose.raw_mut().bend_direction = v;
     }
 
+    /// Returns how the raw pose scales Y when IK changes X scale.
     pub fn scale_y_mode(&self) -> ScaleYMode {
         self.pose.raw().scale_y_mode
     }
 
+    /// Sets the raw Y-scale response to IK stretching or compression.
     pub fn set_scale_y_mode(&mut self, v: ScaleYMode) {
         self.pose.raw_mut().scale_y_mode = v;
     }
 
+    /// Returns the active flag used when evaluating this constraint.
     pub fn is_active(&self) -> bool {
         self.active
     }
 
+    /// Overrides the active flag until the next cache rebuild.
     pub fn set_active(&mut self, active: bool) {
         self.active = active;
     }
