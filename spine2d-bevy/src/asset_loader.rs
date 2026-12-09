@@ -1,7 +1,11 @@
 use bevy::asset::{AssetLoader, AsyncReadExt, LoadContext, io::Reader};
+use bevy::image::ImageLoaderSettings;
 use bevy::prelude::*;
 use spine2d::{Atlas, AtlasId, LoadLimits, SkeletonData};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Asset, TypePath, Debug)]
 pub struct SpineSkeletonAsset {
@@ -87,6 +91,8 @@ pub struct SpineSkeletonInfo<'a> {
 #[derive(Asset, TypePath, Debug)]
 pub struct SpineAtlasAsset {
     atlas: Arc<Atlas>,
+    // A new asset can supply different images or a modified clone with the same AtlasId.
+    revision: u64,
     #[dependency]
     page_images: Vec<Handle<Image>>,
 }
@@ -103,7 +109,12 @@ impl SpineAtlasAsset {
                 images: page_images.len(),
             });
         }
-        Ok(Self { atlas, page_images })
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        Ok(Self {
+            atlas,
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+            page_images,
+        })
     }
 
     pub fn atlas(&self) -> &Arc<Atlas> {
@@ -112,6 +123,10 @@ impl SpineAtlasAsset {
 
     pub fn page_images(&self) -> &[Handle<Image>] {
         &self.page_images
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn page_image(&self, atlas_id: AtlasId, page_index: usize) -> Option<&Handle<Image>> {
@@ -123,17 +138,39 @@ impl SpineAtlasAsset {
 
     /// Resolves deferred page dimensions before constructing the runtime renderer.
     pub(crate) fn resolved_atlas(&self, images: &Assets<Image>) -> Option<Arc<Atlas>> {
+        if self
+            .page_images
+            .iter()
+            .any(|handle| !images.contains(handle))
+        {
+            return None;
+        }
         let mut atlas = Arc::clone(&self.atlas);
-        for (index, handle) in self.page_images.iter().enumerate() {
-            let image = images.get(handle)?;
-            let page = &self.atlas.pages()[index];
+        for (index, (page, handle)) in self.atlas.pages().iter().zip(&self.page_images).enumerate()
+        {
             if page.width == 0 || page.height == 0 {
+                let image = images.get(handle)?;
                 Arc::make_mut(&mut atlas)
                     .set_page_size(index, image.width(), image.height())
                     .ok()?;
             }
         }
         Some(atlas)
+    }
+
+    pub(crate) fn matches_resolved_atlas(&self, resolved: &Atlas, images: &Assets<Image>) -> bool {
+        resolved.id() == self.atlas.id()
+            && self
+                .page_images
+                .iter()
+                .zip(self.atlas.pages().iter().zip(resolved.pages()))
+                .all(|(handle, (page, resolved_page))| {
+                    images.get(handle).is_some_and(|image| {
+                        (page.width != 0 && page.height != 0)
+                            || (image.width(), image.height())
+                                == (resolved_page.width, resolved_page.height)
+                    })
+                })
     }
 }
 
@@ -251,7 +288,13 @@ impl AssetLoader for AtlasLoader {
         let mut images = Vec::with_capacity(atlas.pages().len());
         for page in atlas.pages() {
             let path = load_context.path().resolve_embed_str(&page.texture_path)?;
-            images.push(load_context.load(path));
+            // Spine stores encoded color bytes, including premultiplication before decoding.
+            images.push(
+                load_context
+                    .load_builder()
+                    .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
+                    .load(path),
+            );
         }
         SpineAtlasAsset::new(atlas, images)
     }

@@ -37,47 +37,104 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 var page_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1)
 var page_sampler: sampler;
+
+struct PageSampling {
+    image_is_srgb: u32,
+    min_linear: u32,
+    mag_linear: u32,
+    mipmap_mode: u32,
+    wrap_u: u32,
+    wrap_v: u32,
+};
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(2)
-var<uniform> image_is_srgb: u32;
+var<uniform> sampling: PageSampling;
+
+fn wrap_texel(texel: i32, size: i32, mode: u32) -> i32 {
+    if (mode == 0u) {
+        return clamp(texel, 0, size - 1);
+    }
+    if (mode == 1u) {
+        return ((texel % size) + size) % size;
+    }
+    let period = 2 * size;
+    let mirrored = ((texel % period) + period) % period;
+    return min(mirrored, period - 1 - mirrored);
+}
+
+fn load_encoded(texel: vec2<i32>, size: vec2<i32>, level: i32) -> vec4<f32> {
+    let wrapped = vec2(wrap_texel(texel.x, size.x, sampling.wrap_u),
+                       wrap_texel(texel.y, size.y, sampling.wrap_v));
+    let decoded = textureLoad(page_texture, wrapped, level);
+    return vec4(linear_to_srgb(decoded.rgb), decoded.a);
+}
+
+fn sample_encoded_level(uv: vec2<f32>, level: i32, linear: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(page_texture, level));
+    let texel = uv * vec2<f32>(size);
+    if (!linear) {
+        return load_encoded(vec2<i32>(floor(texel)), size, level);
+    }
+
+    let centered = texel - vec2(0.5);
+    let base = vec2<i32>(floor(centered));
+    let weight = fract(centered);
+    let top = mix(load_encoded(base, size, level),
+                  load_encoded(base + vec2(1, 0), size, level), weight.x);
+    let bottom = mix(load_encoded(base + vec2(0, 1), size, level),
+                     load_encoded(base + vec2(1, 1), size, level), weight.x);
+    return mix(top, bottom, weight.y);
+}
+
+fn sample_page(uv: vec2<f32>) -> vec4<f32> {
+    if (sampling.image_is_srgb == 0u) {
+        return textureSample(page_texture, page_sampler, uv);
+    }
+
+    // An sRGB view decodes each texel before hardware filtering. Recover the encoded
+    // bytes per tap so interpolation uses the same domain as the atlas and its tints.
+    let texel = uv * vec2<f32>(textureDimensions(page_texture));
+    let footprint = max(length(dpdx(texel)), length(dpdy(texel)));
+    if (footprint <= 1.0) {
+        return sample_encoded_level(uv, 0, sampling.mag_linear != 0u);
+    }
+    let linear = sampling.min_linear != 0u;
+    if (sampling.mipmap_mode == 0u) {
+        return sample_encoded_level(uv, 0, linear);
+    }
+    let lod = min(log2(footprint), f32(textureNumLevels(page_texture) - 1u));
+    if (sampling.mipmap_mode == 1u) {
+        return sample_encoded_level(uv, i32(floor(lod + 0.5)), linear);
+    }
+    let base = sample_encoded_level(uv, i32(floor(lod)), linear);
+    let weight = fract(lod);
+    if (weight == 0.0) {
+        return base;
+    }
+    return mix(base, sample_encoded_level(uv, i32(ceil(lod)), linear), weight);
+}
 
 @fragment
 fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
-    let tex = textureSample(page_texture, page_sampler, input.uv);
+    let tex = sample_page(input.uv);
     let alpha = tex.a * input.color.a;
     // All blend modes, including multiply and screen, must preserve the destination at zero alpha.
     // The early return also avoids division by zero in the PMA path.
-    if (tex.a <= 0.0 || input.color.a <= 0.0) {
+    if (alpha <= 0.0) {
         return vec4<f32>(0.0);
     }
 
-    var rgb = tex.rgb;
-    var light = input.color.rgb;
-    var dark = input.dark_color.rgb;
+    var rgb_encoded = tex.rgb * input.color.rgb;
     @if(SPINE_PMA) {
-        // Spine's PNG packer premultiplies encoded sRGB bytes. Sampling an sRGB view
-        // already applies EOTF to (encoded_rgb * alpha). Recover straight linear color
-        // as EOTF(clamp(OETF(sample.rgb) / alpha)). A linear image view containing linear
-        // PMA data needs only the division. For filtered sRGB samples this operates on the
-        // interpolated sample, since the GPU decodes the individual texels before filtering.
-        if (image_is_srgb != 0u) {
-            rgb = srgb_to_linear(clamp(linear_to_srgb(rgb) / tex.a, vec3(0.0), vec3(1.0)));
-        } else {
-            rgb = rgb / tex.a;
-        }
-        light = light / input.color.a;
-        // SkeletonRenderer stores dark RGB * light alpha and dark.a = 1 for PMA;
-        // straight dark tint uses dark.a = 0. With no dark tint, RGB is zero and a = 1.
-        // Thus alpha denotes the PMA convention, while zero dark RGB disables the tint.
-        if (input.dark_color.a > 0.0) {
-            dark = dark / input.color.a;
-        }
+        // Spine's renderer supplies alpha-associated vertex tints for PMA pages.
+        let rgb_pma = rgb_encoded
+            + ((tex.a - 1.0) * input.dark_color.a + 1.0 - tex.rgb) * input.dark_color.rgb;
+        rgb_encoded = rgb_pma / alpha;
     }
-
-    // Vertex tints originate from Spine's encoded color values. Apply the two-color
-    // equation in linear space to straight RGB, then apply coverage for PMA output.
-    light = srgb_to_linear(clamp(light, vec3(0.0), vec3(1.0)));
-    dark = srgb_to_linear(clamp(dark, vec3(0.0), vec3(1.0)));
-    var color = vec4(rgb * light + (vec3(1.0) - rgb) * dark, alpha);
+    @if(!SPINE_PMA) {
+        rgb_encoded += (vec3(1.0) - tex.rgb) * input.dark_color.rgb;
+    }
+    var color = vec4(srgb_to_linear(clamp(rgb_encoded, vec3(0.0), vec3(1.0))), alpha);
     @if(TONEMAP_IN_SHADER)
     color = tonemapping::tone_mapping(color, view.color_grading);
     @if(SRGB_OUTPUT)

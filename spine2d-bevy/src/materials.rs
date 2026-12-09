@@ -15,9 +15,10 @@ use bevy::{
             BindGroupLayoutEntries, BindGroupLayoutEntry, BlendComponent, BlendFactor,
             BlendOperation, BlendState, BufferInitDescriptor, BufferUsages, FilterMode,
             MipmapFilterMode, RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor,
-            ShaderStages, SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
-            UnpreparedBindingResource, VertexFormat,
+            ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureSampleType,
+            TextureViewDimension, UnpreparedBindingResource, VertexFormat,
             binding_types::{sampler, texture_2d, uniform_buffer},
+            encase::UniformBuffer,
         },
         renderer::RenderDevice,
         texture::GpuImage,
@@ -56,7 +57,7 @@ impl From<&AtlasPage> for SpineSamplerKey {
 impl SpineSamplerKey {
     pub fn descriptor(&self) -> SamplerDescriptor<'static> {
         let (min_filter, mipmap_filter) = atlas_filter(self.min_filter);
-        SamplerDescriptor {
+        let mut descriptor = SamplerDescriptor {
             label: Some("spine atlas sampler"),
             address_mode_u: atlas_wrap(self.wrap_u),
             address_mode_v: atlas_wrap(self.wrap_v),
@@ -64,7 +65,18 @@ impl SpineSamplerKey {
             min_filter,
             mipmap_filter,
             ..default()
+        };
+        if !self.uses_mipmaps() {
+            descriptor.lod_max_clamp = 0.0;
         }
+        descriptor
+    }
+
+    fn uses_mipmaps(&self) -> bool {
+        !matches!(
+            self.min_filter,
+            AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::Linear
+        )
     }
 }
 
@@ -85,6 +97,40 @@ fn atlas_wrap(wrap: AtlasWrap) -> AddressMode {
         AtlasWrap::ClampToEdge => AddressMode::ClampToEdge,
         AtlasWrap::MirroredRepeat => AddressMode::MirrorRepeat,
         AtlasWrap::Repeat => AddressMode::Repeat,
+    }
+}
+
+#[derive(ShaderType)]
+struct PageSampling {
+    image_is_srgb: u32,
+    min_linear: u32,
+    mag_linear: u32,
+    mipmap_mode: u32,
+    wrap_u: u32,
+    wrap_v: u32,
+}
+
+impl PageSampling {
+    fn new(image: &GpuImage, key: SpineSamplerKey, sampler: &SamplerDescriptor<'_>) -> Self {
+        fn wrap_mode(wrap: AtlasWrap) -> u32 {
+            match wrap {
+                AtlasWrap::ClampToEdge => 0,
+                AtlasWrap::Repeat => 1,
+                AtlasWrap::MirroredRepeat => 2,
+            }
+        }
+        Self {
+            image_is_srgb: u32::from(image.view_format().is_srgb()),
+            min_linear: u32::from(sampler.min_filter == FilterMode::Linear),
+            mag_linear: u32::from(sampler.mag_filter == FilterMode::Linear),
+            mipmap_mode: if key.uses_mipmaps() {
+                1 + u32::from(sampler.mipmap_filter == MipmapFilterMode::Linear)
+            } else {
+                0
+            },
+            wrap_u: wrap_mode(key.wrap_u),
+            wrap_v: wrap_mode(key.wrap_v),
+        }
     }
 }
 
@@ -166,11 +212,15 @@ impl AsBindGroup for SpineMaterial {
         let image = images
             .get(&self.texture)
             .ok_or(AsBindGroupError::RetryNextUpdate)?;
-        let sampler = render_device.create_sampler(&self.sampler.descriptor());
-        let encoding = u32::from(image.view_format().is_srgb());
+        let descriptor = self.sampler.descriptor();
+        let sampler = render_device.create_sampler(&descriptor);
+        let mut sampling = UniformBuffer::new(Vec::new());
+        sampling
+            .write(&PageSampling::new(image, self.sampler, &descriptor))
+            .expect("fixed Spine sampling uniform layout");
         let buffer = render_device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("spine image encoding"),
-            contents: &encoding.to_le_bytes(),
+            label: Some("spine page sampling"),
+            contents: sampling.as_ref(),
             usage: BufferUsages::UNIFORM,
         });
         output.push((
@@ -194,7 +244,7 @@ impl AsBindGroup for SpineMaterial {
             (
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
-                uniform_buffer::<u32>(false),
+                uniform_buffer::<PageSampling>(false),
             ),
         )
         .to_vec()

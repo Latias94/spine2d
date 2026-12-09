@@ -1,4 +1,4 @@
-use bevy::prelude::*;
+use bevy::{asset::UntypedAssetId, prelude::*};
 
 use crate::{SpineAtlasAsset, SpineSkeletonAsset, systems::render::SpineMeshPool};
 
@@ -1028,6 +1028,38 @@ impl SpineTrackEntrySettings {
         self
     }
 
+    pub(crate) fn validate(&self) -> Result<(), spine2d::Error> {
+        if let Some(value) = self.mix_duration
+            && (!value.is_finite() || value < 0.0)
+        {
+            return Err(spine2d::Error::InvalidMixDuration { value });
+        }
+        for (parameter, value) in [
+            ("track end", self.track_end),
+            ("delay", self.delay),
+            ("time scale", self.time_scale),
+            ("alpha", self.alpha),
+            (
+                "alpha attachment threshold",
+                self.alpha_attachment_threshold,
+            ),
+            ("mix attachment threshold", self.mix_attachment_threshold),
+            ("mix draw order threshold", self.mix_draw_order_threshold),
+            ("event threshold", self.event_threshold),
+            ("animation start", self.animation_start),
+            ("animation end", self.animation_end),
+            ("animation last", self.animation_last),
+        ] {
+            validate_finite(parameter, value)?;
+        }
+        if self.mix_duration.is_none() && self.delay.is_some_and(|delay| delay < 0.0) {
+            return Err(spine2d::Error::InvalidValue {
+                message: "entry delay must be non-negative when set without a mix duration".into(),
+            });
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply(
         &self,
         state: &mut spine2d::AnimationState,
@@ -1098,6 +1130,17 @@ impl SpineTrackEntrySettings {
     }
 }
 
+pub(crate) fn validate_finite(parameter: &str, value: Option<f32>) -> Result<(), spine2d::Error> {
+    if let Some(value) = value
+        && !value.is_finite()
+    {
+        return Err(spine2d::Error::InvalidValue {
+            message: format!("{parameter} must be finite, got {value}"),
+        });
+    }
+    Ok(())
+}
+
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpineSystemSet {
     /// Release removed instances and collect asset revision changes.
@@ -1125,4 +1168,5 @@ pub struct SpinePhysicsMovement {
 pub(crate) struct SpinePendingCommands {
     pub(crate) skeleton: Vec<SpineSkeletonCommandKind>,
     pub(crate) animation: Vec<SpineAnimationCommandKind>,
+    pub(crate) failed_dependency: Option<UntypedAssetId>,
 }

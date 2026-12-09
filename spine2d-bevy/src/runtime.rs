@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use spine2d::{
-    AnimationEventRecord, AnimationState, AnimationStateData, Atlas, DrawList, Physics, Skeleton,
-    SkeletonPhysicsMovement, SkeletonRenderer,
+    AnimationEventRecord, AnimationState, AnimationStateData, Atlas, DrawList, Physics,
+    PhysicsMovementAdapter, PhysicsMovementTransform, Skeleton, SkeletonPhysicsMovement,
+    SkeletonRenderer,
 };
 
 use crate::{
     Spine, SpineAnimation, SpineAnimationCommandKind, SpineAnimationStateConfig,
     SpineAssetGeneration, SpineBounds, SpineFlipY, SpinePendingCommands, SpinePhysicsMovement,
-    SpineSkeletonCommandKind, SpineSkeletonControl, SpineSkin,
+    SpineSkeletonCommandKind, SpineSkeletonControl, SpineSkin, components::validate_finite,
 };
 
 /// The live Spine instance, created when its skeleton and atlas dependencies are available.
@@ -23,13 +24,13 @@ use crate::{
 pub struct SpineRuntime {
     pub(crate) generation: SpineAssetGeneration,
     pub(crate) atlas: Arc<Atlas>,
+    pub(crate) atlas_revision: u64,
     skeleton: Skeleton,
     state: AnimationState,
     renderer: SkeletonRenderer,
     pub(crate) draw_list: DrawList,
     pub(crate) event_scratch: Vec<AnimationEventRecord>,
     movement: Option<SkeletonPhysicsMovement>,
-    movement_baseline: Option<(Vec3, f32)>,
     requested_movement: Option<SpinePhysicsMovement>,
     requested_animation: Option<(Option<String>, bool)>,
     requested_skin: Option<String>,
@@ -55,17 +56,18 @@ impl SpineRuntime {
         generation: SpineAssetGeneration,
         data: Arc<spine2d::SkeletonData>,
         atlas: Arc<Atlas>,
+        atlas_revision: u64,
     ) -> Self {
         Self {
             generation,
             atlas,
+            atlas_revision,
             skeleton: Skeleton::new(Arc::clone(&data)),
             state: AnimationState::new(AnimationStateData::new(data)),
             renderer: SkeletonRenderer::new(),
             draw_list: DrawList::new(),
             event_scratch: Vec::new(),
             movement: None,
-            movement_baseline: None,
             requested_movement: None,
             requested_animation: None,
             requested_skin: None,
@@ -142,19 +144,13 @@ impl SpineRuntime {
         }
 
         let flip_y = config.flip_y.is_some_and(SpineFlipY::flip_y);
-        let movement = config.movement.copied();
-        if self.requested_movement != movement || self.flip_y != flip_y {
-            self.movement = movement.map(|config| {
-                SkeletonPhysicsMovement::with_inheritance(
-                    config.position_inheritance.x,
-                    config.position_inheritance.y,
-                    config.rotation_inheritance,
-                )
-            });
-            self.requested_movement = movement;
-            self.movement_baseline = None;
+        if self.flip_y != flip_y
+            && let Some(movement) = &mut self.movement
+        {
+            movement.invalidate_baseline();
         }
         self.flip_y = flip_y;
+        self.requested_movement = config.movement.copied();
 
         let (name, looped, time_scale) = config.animation.map_or_else(
             || {
@@ -195,8 +191,10 @@ impl SpineRuntime {
     }
 
     fn apply_control(&mut self, control: SpineSkeletonControl) {
-        if self.control.scale() != control.scale() || self.control.y_down() != control.y_down() {
-            self.movement_baseline = None;
+        if (self.control.scale() != control.scale() || self.control.y_down() != control.y_down())
+            && let Some(movement) = &mut self.movement
+        {
+            movement.invalidate_baseline();
         }
         self.control = control;
         self.skeleton
@@ -250,6 +248,7 @@ impl SpineRuntime {
                 looped,
                 settings,
             } => {
+                settings.validate()?;
                 let entry = state.set_animation(track_index, animation, looped)?;
                 settings.apply(state, entry)?;
             }
@@ -260,6 +259,8 @@ impl SpineRuntime {
                 delay,
                 settings,
             } => {
+                settings.validate()?;
+                validate_finite("queue delay", Some(delay))?;
                 let entry = state.add_animation(track_index, animation, looped, delay)?;
                 settings.apply(state, entry)?;
             }
@@ -268,6 +269,7 @@ impl SpineRuntime {
                 mix_duration,
                 settings,
             } => {
+                settings.validate()?;
                 let entry = state.set_empty_animation(track_index, mix_duration)?;
                 settings.apply(state, entry)?;
             }
@@ -277,6 +279,8 @@ impl SpineRuntime {
                 delay,
                 settings,
             } => {
+                settings.validate()?;
+                validate_finite("queue delay", Some(delay))?;
                 let entry = state.add_empty_animation(track_index, mix_duration, delay)?;
                 settings.apply(state, entry)?;
             }
@@ -313,42 +317,25 @@ impl SpineRuntime {
     }
 
     fn sync_host_movement(&mut self, host: Option<GlobalTransform>) {
-        // The v0.6 core exports SkeletonPhysicsMovement and its inheritance settings, but
-        // PhysicsMovementAdapter's return type is private to the core crate. Keep the host
-        // baseline here and forward translation/rotation through the public Skeleton API.
-        let Some(movement) = self
-            .movement
-            .as_ref()
+        let Some(config) = self.requested_movement else {
+            self.movement = None;
+            return;
+        };
+        let Vec2 { x, y } = config.position_inheritance;
+        let rotation = config.rotation_inheritance;
+        let Some(host) = host
             .filter(|_| self.control.physics() == Physics::Update)
+            .and_then(|host| HostTransform::new(host, self.flip_y))
         else {
-            self.movement_baseline = None;
+            self.movement = Some(SkeletonPhysicsMovement::with_inheritance(x, y, rotation));
             return;
         };
-        let Some(host) = host.and_then(|host| HostTransform::new(host, self.flip_y)) else {
-            self.movement_baseline = None;
-            return;
-        };
-        let position = host.world.translation();
-        let rotation = host.rotation();
-        if let Some((last_position, last_rotation)) =
-            self.movement_baseline.replace((position, rotation))
-        {
-            let inheritance = Vec2::new(
-                movement.position_inheritance_x(),
-                movement.position_inheritance_y(),
-            );
-            if inheritance != Vec2::ZERO && position != last_position {
-                let delta = (host.world_to_skeleton(position)
-                    - host.world_to_skeleton(last_position))
-                    * inheritance;
-                self.skeleton.physics_translate(delta.x, delta.y);
-            }
-            if movement.rotation_inheritance() != 0.0 && rotation != last_rotation {
-                let delta = (rotation - last_rotation + 180.0).rem_euclid(360.0) - 180.0;
-                self.skeleton
-                    .physics_rotate(0.0, 0.0, delta * movement.rotation_inheritance());
-            }
-        }
+        let movement = self
+            .movement
+            .get_or_insert_with(SkeletonPhysicsMovement::new);
+        movement.set_position_inheritance(x, y, &host);
+        movement.set_rotation_inheritance(rotation, &host);
+        movement.apply_transform_movement(&mut self.skeleton, &host);
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -375,33 +362,46 @@ fn warn_on_error<T>(entity: Entity, result: Result<T, spine2d::Error>) {
 }
 
 struct HostTransform {
-    world: GlobalTransform,
+    world: bevy::math::Affine3A,
     inverse: bevy::math::Affine3A,
     flip_y: bool,
 }
 
 impl HostTransform {
     fn new(world: GlobalTransform, flip_y: bool) -> Option<Self> {
-        let determinant = world.affine().matrix3.determinant();
-        if !determinant.is_finite() || determinant == 0.0 {
+        let world = world.affine();
+        let determinant = world.matrix3.determinant();
+        if !world.is_finite() || !determinant.is_finite() || determinant == 0.0 {
             return None;
         }
-        Some(Self {
+        let inverse = world.inverse();
+        inverse.is_finite().then_some(Self {
             world,
-            inverse: world.affine().inverse(),
+            inverse,
             flip_y,
         })
     }
 }
 
-impl HostTransform {
-    fn rotation(&self) -> f32 {
-        let axis = self.world.affine().matrix3.x_axis;
-        axis.y.atan2(axis.x).to_degrees() * if self.flip_y { -1.0 } else { 1.0 }
+impl PhysicsMovementAdapter for HostTransform {
+    fn read_transform(&self, read_rotation: bool) -> PhysicsMovementTransform {
+        let position = self.world.translation;
+        let axis = self.world.matrix3.x_axis;
+        let rotation = if read_rotation {
+            axis.y.atan2(axis.x).to_degrees() * if self.flip_y { -1.0 } else { 1.0 }
+        } else {
+            0.0
+        };
+        PhysicsMovementTransform {
+            x: position.x,
+            y: position.y,
+            z: position.z,
+            rotation,
+        }
     }
 
-    fn world_to_skeleton(&self, position: Vec3) -> Vec2 {
-        let point = self.inverse.transform_point3(position);
-        Vec2::new(point.x, if self.flip_y { -point.y } else { point.y })
+    fn world_to_skeleton(&self, x: f32, y: f32, z: f32) -> [f32; 2] {
+        let point = self.inverse.transform_point3(Vec3::new(x, y, z));
+        [point.x, if self.flip_y { -point.y } else { point.y }]
     }
 }
