@@ -113,6 +113,17 @@ jobs:
       - name: Check examples (spine2d-bevy)
         run: cargo check --locked -p spine2d-bevy --examples
 
+      - name: Rustdoc & doctests
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps -p spine2d --features json,binary,bytemuck
+          cargo doc --locked --no-deps -p spine2d-wgpu --all-features
+          cargo doc --locked --no-deps -p spine2d-bevy
+          cargo test --locked --doc -p spine2d --features json,binary,bytemuck
+          cargo test --locked --doc -p spine2d-wgpu --all-features
+          cargo test --locked --doc -p spine2d-bevy
+
       - name: Cargo package (spine2d)
         run: cargo package --locked -p spine2d
       # NOTE: We intentionally do not run `cargo package -p spine2d-wgpu` here.

@@ -12,12 +12,18 @@ The workspace publishes the core, wgpu renderer and Bevy integration in dependen
 ```sh
 python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --tag v0.6.0
 cargo fmt --all -- --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d --features json,binary,bytemuck
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d-wgpu --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d-bevy
+cargo test --locked --doc -p spine2d --features json,binary,bytemuck
+cargo test --locked --doc -p spine2d-wgpu --all-features
+cargo test --locked --doc -p spine2d-bevy
 cargo clippy --locked -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
 cargo nextest run --locked -p spine2d --no-default-features
 cargo nextest run --locked -p spine2d --features json,binary,bytemuck
 cargo bench --locked -p spine2d --bench runtime_bench --features json,binary -- --test
 cargo clippy --locked -p spine2d-wgpu --all-features --all-targets -- -D warnings
-cargo test --locked -p spine2d-wgpu --all-features --all-targets
+SPINE2D_WGPU_REQUIRE_ADAPTER=1 cargo test --locked -p spine2d-wgpu --all-features --all-targets
 cargo clippy --locked -p spine2d-web --target wasm32-unknown-unknown -- -D warnings
 cargo test --locked -p spine2d-web
 cargo clippy --locked -p spine2d-bevy --all-targets -- -D warnings

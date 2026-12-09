@@ -88,6 +88,13 @@ jobs:
         run: cargo clippy --locked -p spine2d --all-targets --no-default-features ${{ matrix.features.args }} -- -D warnings
       - name: Test
         run: cargo test --locked -p spine2d --no-default-features ${{ matrix.features.args }}
+      - name: Rustdoc & doctests
+        if: matrix.toolchain == 'stable' && (matrix.features.name == 'minimal' || matrix.features.name == 'json,binary,bytemuck')
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps -p spine2d --no-default-features ${{ matrix.features.args }}
+          cargo test --locked --doc -p spine2d --no-default-features ${{ matrix.features.args }}
       - name: Check minimal dependency tree
         if: matrix.features.name == 'minimal'
         shell: bash
@@ -123,6 +130,13 @@ jobs:
         env:
           SPINE2D_WGPU_REQUIRE_ADAPTER: "1"
         run: cargo test --locked -p spine2d-wgpu --all-features --all-targets
+      - name: Rustdoc & doctests
+        if: matrix.toolchain == 'stable'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps -p spine2d-wgpu --all-features
+          cargo test --locked --doc -p spine2d-wgpu --all-features
 
   web:
     name: Web (${{ matrix.toolchain }})
@@ -166,3 +180,10 @@ jobs:
         run: cargo test --locked -p spine2d-bevy
       - name: Check examples
         run: cargo check --locked -p spine2d-bevy --examples
+      - name: Rustdoc & doctests
+        if: matrix.toolchain == 'stable'
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo doc --locked --no-deps -p spine2d-bevy
+          cargo test --locked --doc -p spine2d-bevy
