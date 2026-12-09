@@ -37,9 +37,13 @@ pub const DARK_COLOR_ATTRIBUTE: MeshVertexAttribute =
 /// Atlas sampling state. The same image may be shared by pages with different samplers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpineSamplerKey {
+    /// Filter used for minification, including any mipmap mode.
     pub min_filter: AtlasFilter,
+    /// Filter used for magnification.
     pub mag_filter: AtlasFilter,
+    /// Addressing mode along the horizontal texture axis.
     pub wrap_u: AtlasWrap,
+    /// Addressing mode along the vertical texture axis.
     pub wrap_v: AtlasWrap,
 }
 
@@ -55,6 +59,7 @@ impl From<&AtlasPage> for SpineSamplerKey {
 }
 
 impl SpineSamplerKey {
+    /// Converts atlas sampling settings to a GPU sampler descriptor.
     pub fn descriptor(&self) -> SamplerDescriptor<'static> {
         let (min_filter, mipmap_filter) = atlas_filter(self.min_filter);
         let mut descriptor = SamplerDescriptor {
@@ -137,7 +142,9 @@ impl PageSampling {
 /// Pipeline specialization key, shared across all textures and sampler configurations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpineMaterialKey {
+    /// Blend mode of the Spine draw.
     pub blend: BlendMode,
+    /// Whether the atlas page stores RGB premultiplied by alpha.
     pub premultiplied_alpha: bool,
 }
 
@@ -147,6 +154,7 @@ impl SpineMaterialKey {
         self.premultiplied_alpha || matches!(self.blend, BlendMode::Multiply | BlendMode::Screen)
     }
 
+    /// Returns the GPU blend factors for the draw's blend mode and alpha convention.
     pub fn blend_state(self) -> BlendState {
         let source = if self.output_pma() {
             BlendFactor::One
@@ -179,11 +187,17 @@ impl SpineMaterialKey {
 }
 
 /// Single material for all Spine atlas pages and blend modes.
+///
+/// The shader samples and applies light and dark tints in encoded sRGB, then converts the
+/// result for Bevy's linear blending pipeline.
 #[derive(Asset, TypePath, Debug, Clone)]
 pub struct SpineMaterial {
+    /// Image for the atlas page referenced by this draw.
     #[dependency]
     pub texture: Handle<Image>,
+    /// Sampling settings for this atlas page.
     pub sampler: SpineSamplerKey,
+    /// Blend and alpha settings used to specialize the draw pipeline.
     pub key: SpineMaterialKey,
 }
 
