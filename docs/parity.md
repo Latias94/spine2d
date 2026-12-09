@@ -110,7 +110,7 @@ The loaders implement setup data and animation timelines for the following five 
 | `render_oracle_scenarios_skel/` (binary geometry) | 21 |
 | **Total** | **358** |
 
-The local pinned-checkout gate on Rust stable 1.100.0 passed 739 tests with 2 ignored tests, covering the oracle, core and four integration-test binaries. The two ignored tests are historical cross-format pose comparisons. Core-only runs passed 90 tests without features and 356 tests with `json,binary,bytemuck` (zero skipped). All six core CI feature configurations passed Clippy and `cargo test`. The zero-allocation suite passed for its embedded fixture and the three real upstream examples. All 20 Criterion smoke cases passed. See the [upstream audit](upstream-audit-4.3-latest.md) for the baseline and verification commands.
+The local pinned-checkout gate on Rust stable 1.100.0 passed 753 core tests with 2 ignored tests (covering the 358 C++ oracle goldens and 61 tests across five core integration binaries), plus 7 `spine2d-wgpu` tests (with adapter required), 31 `spine2d-bevy` tests (including GPU readback) and 9 `spine2d-web` native tests (plus `wasm32-unknown-unknown` Clippy). The two ignored tests are historical cross-format pose comparisons. Core-only runs passed 93 tests without features and 369 tests with `json,binary,bytemuck` (zero skipped). All six core CI feature configurations passed Clippy and tests. Five zero-allocation cases (embedded, alternating atlases/string events, and three real upstream examples) and 20 Criterion benchmarks passed. See the [upstream audit](upstream-audit-4.3-latest.md) for the baseline and verification commands.
 
 Re-run the optional oracle suite with licensed upstream exports at the pinned commit.
 

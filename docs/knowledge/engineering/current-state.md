@@ -13,8 +13,8 @@ status: "active"
 - The primary baseline is `spine-cpp@75a8048c23631ca7f4bc03683bdb95e0ba649b89`. Named U5 slider and U6 clipping deviations follow the pinned libGDX and TypeScript references. Inactive constraint timelines follow actual update-cache activity.
 - The core uses `Arc` asset ownership and IDs, ordered timeline metadata, Rust-style accessors, `Posed<T>` raw/applied storage, per-skeleton Y convention, bounded loaders, `Send + Sync` and reusable `SkeletonRenderer` / `DrawList`.
 - Integration architecture includes wgpu `PreparedDraw` ranges and atlas-page identities, Bevy entity-owned runtimes and specialized 2D material, and browser WebGPU-to-WebGL2 selection.
-- On stable Rust 1.100.0, 90 minimal tests, 356 runtime-feature tests (0 skipped) and 739 complete upstream-feature tests (2 historical cross-format pose comparisons skipped) passed. The full run uses all 358 stored C++ oracle comparisons. All six feature configurations passed Clippy and tests. Four allocation cases and 20 Criterion smoke cases passed with the local upstream examples available.
-- Remaining coverage is limited to the two ignored historical cross-format pose tests and host-specific visual/GPU verification.
+- On stable Rust 1.100.0, 93 minimal tests, 369 runtime-feature tests (0 skipped) and 753 complete upstream-feature tests (2 historical cross-format pose comparisons skipped) passed. The full run uses all 358 stored C++ oracle comparisons and 61 tests across five core integration binaries. All six feature configurations passed Clippy and tests, alongside `spine2d-wgpu` (7 tests with adapter required), `spine2d-bevy` (31 tests including GPU pixel readback), `spine2d-web` (9 native tests + `wasm32-unknown-unknown` Clippy), five zero-allocation cases and 20 Criterion benchmarks.
+- Remaining coverage is limited to the two ignored historical cross-format pose tests and cross-browser/driver matrix variance.
 
 ## Current references
 

@@ -129,12 +129,13 @@ The local v0.6 verification used stable Rust 1.100.0, the pinned upstream exampl
 | Core Clippy (`--lib --tests --no-default-features` and `--lib --tests --benches --features json,binary,bytemuck`, with `--locked` and `-D warnings`) | Passed |
 | All six feature combinations (`--all-targets` Clippy and `cargo test`) | Passed |
 | Minimal normal/build dependency tree | Passed, excludes `serde`, `serde_core` and `byteorder` |
-| `cargo nextest run --locked -p spine2d --no-default-features` | 90 passed, 0 skipped |
-| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck` | 356 passed, 0 skipped |
-| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke` | 739 passed, 2 skipped, including all 358 golden comparisons |
-| Four core integration-test binaries | 48 passed, 0 ignored with the runtime features enabled |
-| `zero_alloc_steady_state` | Embedded clipping/deform/physics scene plus spineboy, tank and snowglobe, each 200 measured frames after warm-up with zero counted heap allocations |
-| `cargo bench --locked -p spine2d --bench runtime_bench --features json,binary -- --test` | 20 Criterion smoke cases passed, covering JSON/binary parsing, animation, transforms and rendering |
+| `cargo nextest run --locked -p spine2d --no-default-features` | 93 passed, 0 skipped |
+| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck` | 369 passed, 0 skipped |
+| `cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke` | 753 passed, 2 skipped, including all 358 golden comparisons |
+| Five core integration-test binaries (`upstream_43_regressions`, `security_and_validation`, `runtime_ergonomics_and_concurrency`, `zero_alloc_steady_state`, `audit_hardening_regressions`) | 61 passed, 0 ignored with the runtime features enabled |
+| `zero_alloc_steady_state` | Embedded clipping/deform/physics scene, alternating-atlas/string-event scene, plus spineboy, tank and snowglobe — each 200 measured frames after warm-up with zero counted heap allocations |
+| `spine2d-wgpu` (`SPINE2D_WGPU_REQUIRE_ADAPTER=1`), `spine2d-bevy` (`SPINE2D_BEVY_GPU_TESTS=1`), `spine2d-web` (native + `wasm32` Clippy) | 7 wgpu + 31 bevy (including 4 GPU readback tests) + 9 web passed, 0 skipped; offscreen visual captures verified on both backends |
+| `cargo bench --locked -p spine2d --bench runtime_bench --features json,binary -- --quick` | 20 Criterion cases passed, covering JSON/binary parsing, animation, transforms and rendering |
 | `scripts/check_upstream_baseline.py --repo ...` | Pinned commit equals the comparison ref, no `spine-cpp` drift |
 
 The two skipped tests are historical JSON-versus-binary pose comparisons retained in optional upstream tests for follow-up. All non-upstream core tests run with zero ignored cases.

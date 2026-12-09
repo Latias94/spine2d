@@ -15,7 +15,7 @@ The v0.6.0 test baseline is `spine-runtimes@75a8048c23631ca7f4bc03683bdb95e0ba64
 | Triangulation, clipping and draw order | `spine2d/src/geometry_tests.rs`, `render_tests.rs`, mixing tests and render oracle cases |
 | `spine-cpp` 4.3 pose and rendering oracles | `spine2d/src/runtime/oracle_scenario_parity_tests.rs` and `spine2d/src/render_oracle_parity_tests.rs`, using the 358 committed goldens |
 | U1–U7 behavior changes at the v0.6 pin | `spine2d/tests/upstream_43_regressions.rs` |
-| Rust asset validation, event snapshots, concurrency, bounds and memory reuse | `spine2d/tests/security_and_validation.rs`, `runtime_ergonomics_and_concurrency.rs`, `zero_alloc_steady_state.rs` |
+| Rust asset validation, audit hardening, event snapshots, concurrency, bounds and memory reuse | `spine2d/tests/security_and_validation.rs`, `audit_hardening_regressions.rs`, `runtime_ergonomics_and_concurrency.rs`, `zero_alloc_steady_state.rs` |
 
 The workspace's synthetic fixtures run without upstream data. Test suites tied to other engines' editors and scene integrations remain outside the core test scope. The rendering oracle compares numeric geometry and metadata, and host-specific pixel and lifecycle checks live with the respective integration crates.
 
@@ -34,7 +34,7 @@ python3 scripts/check_upstream_baseline.py --repo repo-ref/spine-runtimes
 cargo nextest run --locked -p spine2d --features json,binary,bytemuck,upstream-smoke
 ```
 
-The four golden directories contain 162 JSON and 154 binary pose cases, plus 21 JSON and 21 binary render cases. The v0.6 pinned-checkout run passed 739 tests with two ignored historical cross-format pose comparisons, including all 358 golden comparisons. The ordinary core feature matrix and allocation/benchmark tests are described in [parity.md](parity.md).
+The four golden directories contain 162 JSON and 154 binary pose cases, plus 21 JSON and 21 binary render cases. The v0.6 pinned-checkout run passed 753 core tests with two ignored historical cross-format pose comparisons, including all 358 golden comparisons and 61 tests across five core integration binaries. The ordinary core feature matrix and allocation/benchmark tests are described in [parity.md](parity.md).
 
 ## Maintaining the oracle
 
