@@ -28,7 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Trunk
-        uses: jetli/trunk-action@v0.6.0
+        uses: taiki-e/install-action@trunk
 
       - name: Build release WebAssembly bundle
         working-directory: spine2d-web
