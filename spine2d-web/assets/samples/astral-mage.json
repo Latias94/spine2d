@@ -1,0 +1,1674 @@
+{
+  "skeleton": {
+    "hash": "astralmage43v06",
+    "spine": "4.3.00",
+    "x": -220,
+    "y": -20,
+    "width": 440,
+    "height": 480
+  },
+  "bones": [
+    {
+      "name": "root"
+    },
+    {
+      "name": "hip",
+      "parent": "root",
+      "y": 144
+    },
+    {
+      "name": "torso",
+      "parent": "hip",
+      "y": 14
+    },
+    {
+      "name": "cape_l",
+      "parent": "torso",
+      "x": -34,
+      "y": 64,
+      "rotation": -108,
+      "length": 160
+    },
+    {
+      "name": "cape_r",
+      "parent": "torso",
+      "x": 34,
+      "y": 64,
+      "rotation": -72,
+      "length": 160
+    },
+    {
+      "name": "tail_1",
+      "parent": "hip",
+      "x": -34,
+      "y": 4,
+      "rotation": 170,
+      "length": 58
+    },
+    {
+      "name": "tail_2",
+      "parent": "tail_1",
+      "x": 58,
+      "rotation": -36,
+      "length": 64
+    },
+    {
+      "name": "tail_3",
+      "parent": "tail_2",
+      "x": 64,
+      "rotation": -48,
+      "length": 64
+    },
+    {
+      "name": "leg_l",
+      "parent": "hip",
+      "x": -20,
+      "y": -16
+    },
+    {
+      "name": "leg_r",
+      "parent": "hip",
+      "x": 20,
+      "y": -16
+    },
+    {
+      "name": "arm_l",
+      "parent": "torso",
+      "x": -37,
+      "y": 49
+    },
+    {
+      "name": "arm_r",
+      "parent": "torso",
+      "x": 37,
+      "y": 51
+    },
+    {
+      "name": "staff",
+      "parent": "arm_r",
+      "x": 62.85,
+      "y": -18.33,
+      "rotation": -15
+    },
+    {
+      "name": "crystal",
+      "parent": "staff",
+      "x": 2.09,
+      "y": 112.81
+    },
+    {
+      "name": "spell_vfx",
+      "parent": "crystal"
+    },
+    {
+      "name": "head",
+      "parent": "torso",
+      "x": 0,
+      "y": 92
+    },
+    {
+      "name": "hat",
+      "parent": "head",
+      "x": -6,
+      "y": 98,
+      "rotation": -2
+    },
+    {
+      "name": "charm",
+      "parent": "hat",
+      "x": -118,
+      "y": 40,
+      "rotation": -90,
+      "length": 44
+    }
+  ],
+  "slots": [
+    {
+      "name": "tail",
+      "bone": "hip",
+      "attachment": "tail"
+    },
+    {
+      "name": "cape",
+      "bone": "torso",
+      "attachment": "cape"
+    },
+    {
+      "name": "leg_l",
+      "bone": "leg_l",
+      "attachment": "leg_l"
+    },
+    {
+      "name": "leg_r",
+      "bone": "leg_r",
+      "attachment": "leg_r"
+    },
+    {
+      "name": "torso_lower",
+      "bone": "torso",
+      "attachment": "torso_lower"
+    },
+    {
+      "name": "arm_l",
+      "bone": "arm_l",
+      "attachment": "arm_l"
+    },
+    {
+      "name": "arm_r_sleeve",
+      "bone": "arm_r",
+      "attachment": "arm_r_sleeve"
+    },
+    {
+      "name": "staff",
+      "bone": "staff",
+      "attachment": "staff"
+    },
+    {
+      "name": "arm_r_fingers",
+      "bone": "arm_r",
+      "attachment": "arm_r_fingers"
+    },
+    {
+      "name": "torso_capelet",
+      "bone": "torso",
+      "attachment": "torso_capelet"
+    },
+    {
+      "name": "hat_back",
+      "bone": "hat",
+      "attachment": "hat_back"
+    },
+    {
+      "name": "head",
+      "bone": "head",
+      "attachment": "head"
+    },
+    {
+      "name": "hat_front",
+      "bone": "hat",
+      "attachment": "hat_front"
+    },
+    {
+      "name": "charm",
+      "bone": "charm",
+      "attachment": "charm"
+    },
+    {
+      "name": "crystal_glow",
+      "bone": "crystal",
+      "color": "ffffffaa",
+      "attachment": "glow_orb",
+      "blend": "additive"
+    },
+    {
+      "name": "crystal",
+      "bone": "crystal",
+      "color": "ffffffff",
+      "dark": "181c24",
+      "attachment": "crystal"
+    },
+    {
+      "name": "spell_halo",
+      "bone": "spell_vfx",
+      "color": "ffffff00",
+      "attachment": "glow_orb",
+      "blend": "additive"
+    },
+    {
+      "name": "sparkle_1",
+      "bone": "spell_vfx",
+      "color": "ffffffcc",
+      "attachment": "sparkle",
+      "blend": "additive"
+    },
+    {
+      "name": "sparkle_2",
+      "bone": "spell_vfx",
+      "color": "ffeec0aa",
+      "attachment": "sparkle",
+      "blend": "additive"
+    }
+  ],
+  "constraints": [
+    {
+      "type": "physics",
+      "name": "charm_phys",
+      "order": 0,
+      "bone": "charm",
+      "rotate": 1.0,
+      "inertia": 1.3,
+      "strength": 70.0,
+      "damping": 0.86,
+      "mass": 0.85,
+      "wind": -0.35,
+      "gravity": 1.4,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "cape_l_phys",
+      "order": 1,
+      "bone": "cape_l",
+      "rotate": 1.0,
+      "inertia": 1.1,
+      "strength": 75.0,
+      "damping": 0.84,
+      "mass": 1.0,
+      "wind": -0.8,
+      "gravity": 1.1,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "cape_r_phys",
+      "order": 2,
+      "bone": "cape_r",
+      "rotate": 1.0,
+      "inertia": 1.1,
+      "strength": 75.0,
+      "damping": 0.84,
+      "mass": 1.0,
+      "wind": 0.8,
+      "gravity": 1.1,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_1_phys",
+      "order": 3,
+      "bone": "tail_1",
+      "rotate": 1.0,
+      "inertia": 1.0,
+      "strength": 92.0,
+      "damping": 0.84,
+      "mass": 1.0,
+      "wind": -0.5,
+      "gravity": 0.45,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_2_phys",
+      "order": 4,
+      "bone": "tail_2",
+      "rotate": 1.0,
+      "inertia": 1.2,
+      "strength": 82.0,
+      "damping": 0.82,
+      "mass": 0.95,
+      "wind": -0.7,
+      "gravity": 0.4,
+      "mix": 1.0
+    },
+    {
+      "type": "physics",
+      "name": "tail_3_phys",
+      "order": 5,
+      "bone": "tail_3",
+      "rotate": 1.0,
+      "inertia": 1.35,
+      "strength": 74.0,
+      "damping": 0.8,
+      "mass": 0.9,
+      "wind": -0.9,
+      "gravity": 0.35,
+      "mix": 1.0
+    }
+  ],
+  "skins": [
+    {
+      "name": "default",
+      "attachments": {
+        "tail": {
+          "tail": {
+            "type": "mesh",
+            "name": "tail",
+            "uvs": [
+              0.0,
+              0.0,
+              0.5,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.5,
+              0.5,
+              0.5,
+              1.0,
+              0.5,
+              0.0,
+              1.0,
+              0.5,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "triangles": [
+              0,
+              3,
+              1,
+              1,
+              3,
+              4,
+              1,
+              4,
+              2,
+              2,
+              4,
+              5,
+              3,
+              6,
+              4,
+              4,
+              6,
+              7,
+              4,
+              7,
+              5,
+              5,
+              7,
+              8
+            ],
+            "vertices": [
+              1,
+              7,
+              71.14,
+              39.64,
+              1.0,
+              2,
+              6,
+              85.43,
+              -83.95,
+              0.35,
+              7,
+              76.72,
+              -40.24,
+              0.65,
+              2,
+              6,
+              29.8,
+              -141.55,
+              0.9,
+              7,
+              82.31,
+              -120.13,
+              0.1,
+              2,
+              6,
+              72.06,
+              40.29,
+              0.35,
+              7,
+              -24.55,
+              32.95,
+              0.65,
+              2,
+              6,
+              16.43,
+              -17.31,
+              0.9,
+              7,
+              -18.96,
+              -46.93,
+              0.1,
+              2,
+              5,
+              -17.75,
+              -37.57,
+              0.45,
+              6,
+              -39.19,
+              -74.92,
+              0.55,
+              2,
+              6,
+              3.06,
+              106.92,
+              0.9,
+              7,
+              -120.23,
+              26.26,
+              0.1,
+              2,
+              5,
+              44.46,
+              70.8,
+              0.45,
+              6,
+              -52.57,
+              49.32,
+              0.55,
+              1,
+              5,
+              -34.4,
+              56.89,
+              1.0
+            ],
+            "hull": 8,
+            "width": 182,
+            "height": 218
+          }
+        },
+        "cape": {
+          "cape": {
+            "type": "mesh",
+            "name": "cape",
+            "uvs": [
+              0.0,
+              0.0,
+              0.3333,
+              0.0,
+              0.6667,
+              0.0,
+              1.0,
+              0.0,
+              0.0,
+              0.3333,
+              0.3333,
+              0.3333,
+              0.6667,
+              0.3333,
+              1.0,
+              0.3333,
+              0.0,
+              0.6667,
+              0.3333,
+              0.6667,
+              0.6667,
+              0.6667,
+              1.0,
+              0.6667,
+              0.0,
+              1.0,
+              0.3333,
+              1.0,
+              0.6667,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "triangles": [
+              0,
+              4,
+              1,
+              1,
+              4,
+              5,
+              1,
+              5,
+              2,
+              2,
+              5,
+              6,
+              2,
+              6,
+              3,
+              3,
+              6,
+              7,
+              4,
+              8,
+              5,
+              5,
+              8,
+              9,
+              5,
+              9,
+              6,
+              6,
+              9,
+              10,
+              6,
+              10,
+              7,
+              7,
+              10,
+              11,
+              8,
+              12,
+              9,
+              9,
+              12,
+              13,
+              9,
+              13,
+              10,
+              10,
+              13,
+              14,
+              10,
+              14,
+              11,
+              11,
+              14,
+              15
+            ],
+            "vertices": [
+              1,
+              2,
+              -151.2,
+              76.0,
+              1.0,
+              1,
+              2,
+              -50.4,
+              76.0,
+              1.0,
+              1,
+              2,
+              50.4,
+              76.0,
+              1.0,
+              1,
+              2,
+              151.2,
+              76.0,
+              1.0,
+              2,
+              2,
+              -151.2,
+              10.2,
+              0.6749,
+              3,
+              87.38,
+              -94.84,
+              0.3251,
+              3,
+              2,
+              -50.4,
+              10.2,
+              0.6749,
+              3,
+              56.23,
+              1.03,
+              0.2167,
+              4,
+              25.09,
+              -96.89,
+              0.1084,
+              3,
+              2,
+              50.4,
+              10.2,
+              0.6749,
+              3,
+              25.09,
+              96.89,
+              0.1084,
+              4,
+              56.23,
+              -1.03,
+              0.2167,
+              2,
+              2,
+              151.2,
+              10.2,
+              0.6749,
+              4,
+              87.38,
+              94.84,
+              0.3251,
+              2,
+              2,
+              -151.2,
+              -55.6,
+              0.2786,
+              3,
+              149.96,
+              -74.51,
+              0.7214,
+              3,
+              2,
+              -50.4,
+              -55.6,
+              0.2786,
+              3,
+              118.81,
+              21.36,
+              0.481,
+              4,
+              87.67,
+              -117.23,
+              0.2405,
+              3,
+              2,
+              50.4,
+              -55.6,
+              0.2786,
+              3,
+              87.67,
+              117.23,
+              0.2405,
+              4,
+              118.81,
+              -21.36,
+              0.481,
+              2,
+              2,
+              151.2,
+              -55.6,
+              0.2786,
+              4,
+              149.96,
+              74.51,
+              0.7214,
+              1,
+              3,
+              212.54,
+              -54.17,
+              1.0,
+              2,
+              3,
+              181.39,
+              41.69,
+              0.6667,
+              4,
+              150.24,
+              -137.56,
+              0.3333,
+              2,
+              3,
+              150.24,
+              137.56,
+              0.3333,
+              4,
+              181.39,
+              -41.69,
+              0.6667,
+              1,
+              4,
+              212.54,
+              54.17,
+              1.0
+            ],
+            "hull": 12,
+            "width": 288,
+            "height": 188
+          }
+        },
+        "leg_l": {
+          "leg_l": {
+            "name": "leg_l",
+            "width": 65.7,
+            "height": 137.7,
+            "x": -8,
+            "y": -62
+          }
+        },
+        "leg_r": {
+          "leg_r": {
+            "name": "leg_r",
+            "width": 50.4,
+            "height": 144.9,
+            "x": 2,
+            "y": -66
+          }
+        },
+        "torso_lower": {
+          "torso_lower": {
+            "name": "torso_lower",
+            "width": 184.3,
+            "height": 153.6,
+            "y": -10.2
+          }
+        },
+        "arm_l": {
+          "arm_l": {
+            "name": "arm_l",
+            "width": 127.6,
+            "height": 110.9,
+            "x": -36.7,
+            "y": -31.1
+          }
+        },
+        "arm_r_sleeve": {
+          "arm_r_sleeve": {
+            "name": "arm_r_sleeve",
+            "width": 106.5,
+            "height": 103.8,
+            "x": 26.2,
+            "y": -31.3
+          }
+        },
+        "staff": {
+          "staff": {
+            "name": "staff",
+            "width": 89.4,
+            "height": 274.6,
+            "x": 11.8,
+            "y": 14.6
+          }
+        },
+        "arm_r_fingers": {
+          "arm_r_fingers": {
+            "name": "arm_r_fingers",
+            "width": 17.6,
+            "height": 22.9,
+            "x": 67.1,
+            "y": -19.9
+          }
+        },
+        "torso_capelet": {
+          "torso_capelet": {
+            "name": "torso_capelet",
+            "width": 141.1,
+            "height": 62.4,
+            "x": -4.3,
+            "y": 71.8
+          }
+        },
+        "head": {
+          "head": {
+            "name": "head",
+            "width": 207.0,
+            "height": 169.0,
+            "y": 56
+          },
+          "head_blink": {
+            "name": "head_blink",
+            "width": 207.0,
+            "height": 169.0,
+            "y": 56
+          }
+        },
+        "crystal_glow": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 112.6,
+            "height": 112.6
+          }
+        },
+        "crystal": {
+          "crystal": {
+            "name": "crystal_cyan",
+            "width": 61.3,
+            "height": 62.2
+          }
+        },
+        "spell_halo": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 121.6,
+            "height": 121.6
+          }
+        },
+        "sparkle_1": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 35.2,
+            "height": 35.2,
+            "x": -34,
+            "y": 28
+          }
+        },
+        "sparkle_2": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 26.9,
+            "height": 26.9,
+            "x": 32,
+            "y": -18
+          }
+        }
+      }
+    },
+    {
+      "name": "starlight",
+      "attachments": {
+        "hat_back": {
+          "hat_back": {
+            "name": "hat_back",
+            "width": 270.4,
+            "height": 131.0,
+            "x": 7.8,
+            "y": -18.7
+          }
+        },
+        "hat_front": {
+          "hat_front": {
+            "name": "hat_front",
+            "width": 286.0,
+            "height": 162.2,
+            "y": 27.1
+          }
+        },
+        "charm": {
+          "charm": {
+            "name": "charm",
+            "width": 38.6,
+            "height": 62.6,
+            "x": 24,
+            "rotation": 90
+          }
+        },
+        "crystal": {
+          "crystal": {
+            "name": "crystal_cyan",
+            "width": 61.3,
+            "height": 62.2
+          }
+        },
+        "crystal_glow": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 112.6,
+            "height": 112.6
+          }
+        },
+        "spell_halo": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 121.6,
+            "height": 121.6
+          }
+        },
+        "sparkle_1": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 35.2,
+            "height": 35.2,
+            "x": -34,
+            "y": 28
+          }
+        },
+        "sparkle_2": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 26.9,
+            "height": 26.9,
+            "x": 32,
+            "y": -18
+          }
+        }
+      }
+    },
+    {
+      "name": "sunflare",
+      "attachments": {
+        "hat_back": {
+          "hat_back": {
+            "name": "hat_back",
+            "width": 270.4,
+            "height": 131.0,
+            "x": 7.8,
+            "y": -18.7
+          }
+        },
+        "hat_front": {
+          "hat_front": {
+            "name": "hat_front",
+            "width": 286.0,
+            "height": 162.2,
+            "y": 27.1
+          }
+        },
+        "charm": {
+          "charm": {
+            "name": "charm",
+            "width": 38.6,
+            "height": 62.6,
+            "x": 24,
+            "rotation": 90
+          }
+        },
+        "crystal": {
+          "crystal": {
+            "name": "crystal_ruby",
+            "width": 61.3,
+            "height": 62.2
+          }
+        },
+        "crystal_glow": {
+          "glow_orb": {
+            "name": "glow_orb_warm",
+            "width": 115.2,
+            "height": 115.2
+          }
+        },
+        "spell_halo": {
+          "glow_orb": {
+            "name": "glow_orb_warm",
+            "width": 121.6,
+            "height": 121.6
+          }
+        },
+        "sparkle_1": {
+          "sparkle": {
+            "name": "sparkle_warm",
+            "width": 35.2,
+            "height": 35.2,
+            "x": -34,
+            "y": 28
+          }
+        },
+        "sparkle_2": {
+          "sparkle": {
+            "name": "sparkle_warm",
+            "width": 26.9,
+            "height": 26.9,
+            "x": 32,
+            "y": -18
+          }
+        }
+      }
+    },
+    {
+      "name": "hatless",
+      "attachments": {
+        "crystal": {
+          "crystal": {
+            "name": "crystal_cyan",
+            "width": 61.3,
+            "height": 62.2
+          }
+        },
+        "crystal_glow": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 112.6,
+            "height": 112.6
+          }
+        },
+        "spell_halo": {
+          "glow_orb": {
+            "name": "glow_orb",
+            "width": 121.6,
+            "height": 121.6
+          }
+        },
+        "sparkle_1": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 35.2,
+            "height": 35.2,
+            "x": -34,
+            "y": 28
+          }
+        },
+        "sparkle_2": {
+          "sparkle": {
+            "name": "sparkle",
+            "width": 26.9,
+            "height": 26.9,
+            "x": 32,
+            "y": -18
+          }
+        }
+      }
+    }
+  ],
+  "animations": {
+    "idle": {
+      "bones": {
+        "hip": {
+          "translate": [
+            {
+              "time": 0.0,
+              "y": 0.0,
+              "curve": [
+                0.5,
+                0.0,
+                1.0,
+                0.0,
+                0.5,
+                0.0,
+                1.0,
+                6.0
+              ]
+            },
+            {
+              "time": 1.5,
+              "y": 6.0,
+              "curve": [
+                2.0,
+                0.0,
+                2.5,
+                0.0,
+                2.0,
+                6.0,
+                2.5,
+                0.0
+              ]
+            },
+            {
+              "time": 3.0,
+              "y": 0.0
+            }
+          ]
+        },
+        "torso": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -1.5
+            },
+            {
+              "time": 1.5,
+              "value": 2.0
+            },
+            {
+              "time": 3.0,
+              "value": -1.5
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -2.5
+            },
+            {
+              "time": 1.5,
+              "value": 3.0
+            },
+            {
+              "time": 3.0,
+              "value": -2.5
+            }
+          ]
+        },
+        "arm_l": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -5.0
+            },
+            {
+              "time": 1.5,
+              "value": 8.0
+            },
+            {
+              "time": 3.0,
+              "value": -5.0
+            }
+          ]
+        },
+        "arm_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -3.0
+            },
+            {
+              "time": 1.5,
+              "value": 5.0
+            },
+            {
+              "time": 3.0,
+              "value": -3.0
+            }
+          ]
+        },
+        "crystal": {
+          "translate": [
+            {
+              "time": 0.0,
+              "y": -3.0
+            },
+            {
+              "time": 1.5,
+              "y": 5.0
+            },
+            {
+              "time": 3.0,
+              "y": -3.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -8.0
+            },
+            {
+              "time": 1.5,
+              "value": 8.0
+            },
+            {
+              "time": 3.0,
+              "value": -8.0
+            }
+          ]
+        },
+        "spell_vfx": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 3.0,
+              "value": 360.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "head": {
+          "attachment": [
+            {
+              "time": 0.0,
+              "name": "head"
+            },
+            {
+              "time": 1.78,
+              "name": "head_blink"
+            },
+            {
+              "time": 1.94,
+              "name": "head"
+            }
+          ]
+        },
+        "crystal": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "f0f4ffff",
+              "dark": "181c24"
+            },
+            {
+              "time": 1.5,
+              "light": "ffffffff",
+              "dark": "5a606c"
+            },
+            {
+              "time": 3.0,
+              "light": "f0f4ffff",
+              "dark": "181c24"
+            }
+          ]
+        },
+        "crystal_glow": {
+          "rgba": [
+            {
+              "time": 0.0,
+              "color": "ffffff74"
+            },
+            {
+              "time": 1.5,
+              "color": "ffffffcc"
+            },
+            {
+              "time": 3.0,
+              "color": "ffffff74"
+            }
+          ]
+        }
+      }
+    },
+    "cast": {
+      "bones": {
+        "hip": {
+          "translate": [
+            {
+              "time": 0.0,
+              "y": 0.0
+            },
+            {
+              "time": 0.45,
+              "y": -8.0
+            },
+            {
+              "time": 0.95,
+              "y": 16.0
+            },
+            {
+              "time": 1.65,
+              "y": 10.0
+            },
+            {
+              "time": 2.2,
+              "y": 0.0
+            }
+          ]
+        },
+        "torso": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.45,
+              "value": -6.0
+            },
+            {
+              "time": 0.95,
+              "value": 8.0
+            },
+            {
+              "time": 1.65,
+              "value": 4.0
+            },
+            {
+              "time": 2.2,
+              "value": 0.0
+            }
+          ]
+        },
+        "head": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.45,
+              "value": -5.0
+            },
+            {
+              "time": 0.95,
+              "value": 6.0
+            },
+            {
+              "time": 2.2,
+              "value": 0.0
+            }
+          ]
+        },
+        "arm_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.45,
+              "value": -6.0
+            },
+            {
+              "time": 0.95,
+              "value": 12.0
+            },
+            {
+              "time": 1.65,
+              "value": 8.0
+            },
+            {
+              "time": 2.2,
+              "value": 0.0
+            }
+          ]
+        },
+        "staff": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.45,
+              "value": 3.0
+            },
+            {
+              "time": 0.95,
+              "value": -6.0
+            },
+            {
+              "time": 1.65,
+              "value": -4.0
+            },
+            {
+              "time": 2.2,
+              "value": 0.0
+            }
+          ]
+        },
+        "arm_l": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.45,
+              "value": 10.0
+            },
+            {
+              "time": 0.95,
+              "value": -18.0
+            },
+            {
+              "time": 1.65,
+              "value": -10.0
+            },
+            {
+              "time": 2.2,
+              "value": 0.0
+            }
+          ]
+        },
+        "crystal": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 1.0,
+              "y": 1.0
+            },
+            {
+              "time": 0.95,
+              "x": 1.28,
+              "y": 1.28
+            },
+            {
+              "time": 1.65,
+              "x": 1.14,
+              "y": 1.14
+            },
+            {
+              "time": 2.2,
+              "x": 1.0,
+              "y": 1.0
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 2.2,
+              "value": 360.0
+            }
+          ]
+        },
+        "spell_vfx": {
+          "scale": [
+            {
+              "time": 0.0,
+              "x": 0.65,
+              "y": 0.65
+            },
+            {
+              "time": 0.95,
+              "x": 1.25,
+              "y": 1.25
+            },
+            {
+              "time": 1.65,
+              "x": 1.05,
+              "y": 1.05
+            },
+            {
+              "time": 2.2,
+              "x": 0.65,
+              "y": 0.65
+            }
+          ],
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 2.2,
+              "value": -360.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "head": {
+          "attachment": [
+            {
+              "time": 0.0,
+              "name": "head"
+            },
+            {
+              "time": 0.85,
+              "name": "head_blink"
+            },
+            {
+              "time": 1.45,
+              "name": "head"
+            }
+          ]
+        },
+        "spell_halo": {
+          "rgba": [
+            {
+              "time": 0.0,
+              "color": "ffffff00"
+            },
+            {
+              "time": 0.95,
+              "color": "ffffff78"
+            },
+            {
+              "time": 1.65,
+              "color": "ffffff40"
+            },
+            {
+              "time": 2.2,
+              "color": "ffffff00"
+            }
+          ]
+        },
+        "crystal": {
+          "rgba2": [
+            {
+              "time": 0.0,
+              "light": "ffffffff",
+              "dark": "181c24"
+            },
+            {
+              "time": 0.95,
+              "light": "ffffffff",
+              "dark": "7a7c82"
+            },
+            {
+              "time": 2.2,
+              "light": "ffffffff",
+              "dark": "181c24"
+            }
+          ]
+        }
+      },
+      "physics": {
+        "cape_l_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": -1.0
+            },
+            {
+              "time": 0.95,
+              "value": -6.5
+            },
+            {
+              "time": 2.2,
+              "value": -1.0
+            }
+          ]
+        },
+        "cape_r_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": 1.0
+            },
+            {
+              "time": 0.95,
+              "value": 6.5
+            },
+            {
+              "time": 2.2,
+              "value": 1.0
+            }
+          ]
+        },
+        "tail_2_phys": {
+          "wind": [
+            {
+              "time": 0.0,
+              "value": -0.8
+            },
+            {
+              "time": 0.95,
+              "value": -5.5
+            },
+            {
+              "time": 2.2,
+              "value": -0.8
+            }
+          ]
+        }
+      }
+    },
+    "hop": {
+      "bones": {
+        "hip": {
+          "translate": [
+            {
+              "time": 0.0,
+              "y": 0.0
+            },
+            {
+              "time": 0.25,
+              "y": -14.0
+            },
+            {
+              "time": 0.65,
+              "y": 38.0
+            },
+            {
+              "time": 1.05,
+              "y": -10.0
+            },
+            {
+              "time": 1.4,
+              "y": 0.0
+            }
+          ]
+        },
+        "torso": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.25,
+              "value": -4.0
+            },
+            {
+              "time": 0.65,
+              "value": 5.0
+            },
+            {
+              "time": 1.4,
+              "value": 0.0
+            }
+          ]
+        },
+        "leg_l": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.65,
+              "value": -18.0
+            },
+            {
+              "time": 1.15,
+              "value": 4.0
+            },
+            {
+              "time": 1.4,
+              "value": 0.0
+            }
+          ]
+        },
+        "leg_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.65,
+              "value": 16.0
+            },
+            {
+              "time": 1.15,
+              "value": -4.0
+            },
+            {
+              "time": 1.4,
+              "value": 0.0
+            }
+          ]
+        },
+        "arm_l": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": -4.0
+            },
+            {
+              "time": 0.65,
+              "value": -18.0
+            },
+            {
+              "time": 1.4,
+              "value": -4.0
+            }
+          ]
+        },
+        "arm_r": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.65,
+              "value": 12.0
+            },
+            {
+              "time": 1.4,
+              "value": 0.0
+            }
+          ]
+        },
+        "staff": {
+          "rotate": [
+            {
+              "time": 0.0,
+              "value": 0.0
+            },
+            {
+              "time": 0.65,
+              "value": -5.0
+            },
+            {
+              "time": 1.4,
+              "value": 0.0
+            }
+          ]
+        }
+      },
+      "slots": {
+        "head": {
+          "attachment": [
+            {
+              "time": 0.0,
+              "name": "head"
+            },
+            {
+              "time": 0.35,
+              "name": "head_blink"
+            },
+            {
+              "time": 1.0,
+              "name": "head"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

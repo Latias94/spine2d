@@ -193,7 +193,7 @@ Control playback via `SpineAnimationCommand` / `SpineSkeletonCommand` messages o
 
 ### 4. Browser Viewer (`spine2d-web`)
 
-The browser viewer ships with clean-room, built-in Spine 4.3 showcase models (**Mech Bot** with 2-bone IK, Physics antenna/scarf, additive plasma thrusters, two-color tint & 3 skins; **Crystal Lantern** with Physics pendulum chain, clipping window & weighted mesh ribbons) plus drag-and-drop preview of any local `.skel`/`.json` + `.atlas` + `.png` export, cursor-anchored pan/zoom, physics & background switchers, and a live WebGPU/WebGL2 telemetry HUD.
+The browser viewer ships with clean-room, hand-painted Spine 4.3 showcase models (**Astral Mage** with layered draw-order occlusion, 6 Physics constraints across charm/cape/tail, weighted cloth & tail meshes, blinking eyes, additive spell VFX, two-color tint & 3 skins; **Arcane Lantern** with Physics pendulum chain, stained-glass clipping window, additive spirit & weighted silk ribbon across 2 skins) plus drag-and-drop preview of any local `.skel`/`.json` + `.atlas` + `.png` export, cursor-anchored pan/zoom, physics & background switchers, and a live WebGPU/WebGL2 telemetry HUD.
 
 ```sh
 rustup target add wasm32-unknown-unknown

@@ -342,8 +342,8 @@ fn default_skin<'a>(bundle: &'a Bundle, requested: Option<&str>) -> Option<&'a s
         }
     }
     let recommended = match bundle.name.as_str() {
-        "mech-bot" => "cyan",
-        "crystal-lantern" => "aurora",
+        "astral-mage" => "starlight",
+        "arcane-lantern" => "aurora",
         "goblins" => "goblin",
         "mix-and-match" => "full-skins/girl-blue-cape",
         "chibi-stickers" => "spineboy",

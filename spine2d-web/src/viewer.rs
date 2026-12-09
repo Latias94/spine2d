@@ -14,34 +14,34 @@ pub(crate) const DEMO_SKELETON_JSON: &str = include_str!("../assets/demo.json");
 pub(crate) const DEMO_ATLAS: &str = include_str!("../assets/demo.atlas");
 pub(crate) const DEMO_NAME: &str = "demo";
 
-const MECH_BOT_JSON: &str = include_str!("../assets/samples/mech-bot.json");
-const MECH_BOT_ATLAS: &str = include_str!("../assets/samples/mech-bot.atlas");
-const CRYSTAL_LANTERN_JSON: &str = include_str!("../assets/samples/crystal-lantern.json");
-const CRYSTAL_LANTERN_ATLAS: &str = include_str!("../assets/samples/crystal-lantern.atlas");
+const ASTRAL_MAGE_JSON: &str = include_str!("../assets/samples/astral-mage.json");
+const ASTRAL_MAGE_ATLAS: &str = include_str!("../assets/samples/astral-mage.atlas");
+const ARCANE_LANTERN_JSON: &str = include_str!("../assets/samples/arcane-lantern.json");
+const ARCANE_LANTERN_ATLAS: &str = include_str!("../assets/samples/arcane-lantern.atlas");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BundledExample {
-    MechBot,
-    CrystalLantern,
+    AstralMage,
+    ArcaneLantern,
     Demo,
 }
 
 impl BundledExample {
-    pub(crate) const DEFAULT: Self = Self::MechBot;
-    pub(crate) const ALL: [Self; 3] = [Self::MechBot, Self::CrystalLantern, Self::Demo];
+    pub(crate) const DEFAULT: Self = Self::AstralMage;
+    pub(crate) const ALL: [Self; 3] = [Self::AstralMage, Self::ArcaneLantern, Self::Demo];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::MechBot => "mech-bot",
-            Self::CrystalLantern => "crystal-lantern",
+            Self::AstralMage => "astral-mage",
+            Self::ArcaneLantern => "arcane-lantern",
             Self::Demo => DEMO_NAME,
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::MechBot => "Mech Bot",
-            Self::CrystalLantern => "Crystal Lantern",
+            Self::AstralMage => "Astral Mage",
+            Self::ArcaneLantern => "Arcane Lantern",
             Self::Demo => "Minimal Demo",
         }
     }
@@ -52,16 +52,16 @@ impl BundledExample {
 
     pub(crate) fn skeleton_json(self) -> &'static str {
         match self {
-            Self::MechBot => MECH_BOT_JSON,
-            Self::CrystalLantern => CRYSTAL_LANTERN_JSON,
+            Self::AstralMage => ASTRAL_MAGE_JSON,
+            Self::ArcaneLantern => ARCANE_LANTERN_JSON,
             Self::Demo => DEMO_SKELETON_JSON,
         }
     }
 
     pub(crate) fn atlas_text(self) -> &'static str {
         match self {
-            Self::MechBot => MECH_BOT_ATLAS,
-            Self::CrystalLantern => CRYSTAL_LANTERN_ATLAS,
+            Self::AstralMage => ASTRAL_MAGE_ATLAS,
+            Self::ArcaneLantern => ARCANE_LANTERN_ATLAS,
             Self::Demo => DEMO_ATLAS,
         }
     }
@@ -69,8 +69,8 @@ impl BundledExample {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn png_bytes(self) -> &'static [u8] {
         match self {
-            Self::MechBot => include_bytes!("../assets/samples/mech-bot.png"),
-            Self::CrystalLantern => include_bytes!("../assets/samples/crystal-lantern.png"),
+            Self::AstralMage => include_bytes!("../assets/samples/astral-mage.png"),
+            Self::ArcaneLantern => include_bytes!("../assets/samples/arcane-lantern.png"),
             Self::Demo => include_bytes!("../assets/page.png"),
         }
     }
@@ -879,19 +879,19 @@ mod tests {
         let select = |search| select_example(Some(&manifest), query_param(search, "example"));
         assert_eq!(
             select("").unwrap(),
-            ExampleSource::Bundled(BundledExample::MechBot)
+            ExampleSource::Bundled(BundledExample::AstralMage)
         );
         assert_eq!(
-            select("?anim=hover").unwrap(),
-            ExampleSource::Bundled(BundledExample::MechBot)
+            select("?anim=cast").unwrap(),
+            ExampleSource::Bundled(BundledExample::AstralMage)
         );
         assert_eq!(
-            select("?example=mech-bot").unwrap(),
-            ExampleSource::Bundled(BundledExample::MechBot)
+            select("?example=astral-mage").unwrap(),
+            ExampleSource::Bundled(BundledExample::AstralMage)
         );
         assert_eq!(
-            select("?example=crystal-lantern").unwrap(),
-            ExampleSource::Bundled(BundledExample::CrystalLantern)
+            select("?example=arcane-lantern").unwrap(),
+            ExampleSource::Bundled(BundledExample::ArcaneLantern)
         );
         assert_eq!(
             select("?example=demo").unwrap(),
@@ -917,7 +917,7 @@ mod tests {
         );
         assert_eq!(
             select_example(None, None).unwrap(),
-            ExampleSource::Bundled(BundledExample::MechBot)
+            ExampleSource::Bundled(BundledExample::AstralMage)
         );
     }
 
@@ -953,12 +953,20 @@ mod tests {
                 skeleton.update(1.0 / 60.0);
                 skeleton.update_world_transform(Physics::Update);
             }
-            renderer.render(&skeleton, Some(&atlas), &mut draws);
-            assert!(
-                !draws.draws.is_empty() && !draws.indices.is_empty(),
-                "{} produced empty draw list",
-                example.name()
-            );
+            for skin in data.skins() {
+                skeleton.set_skin(skin.name()).unwrap_or_else(|e| {
+                    panic!("set skin {} on {}: {e}", skin.name(), example.name())
+                });
+                skeleton.setup_pose_slots();
+                skeleton.update_world_transform(Physics::Update);
+                renderer.render(&skeleton, Some(&atlas), &mut draws);
+                assert!(
+                    !draws.draws.is_empty() && !draws.indices.is_empty(),
+                    "{} (skin {}) produced empty draw list",
+                    example.name(),
+                    skin.name()
+                );
+            }
         }
     }
 
@@ -971,7 +979,7 @@ mod tests {
             )
             .is_err()
         );
-        for reserved in ["mech-bot", "crystal-lantern", "demo"] {
+        for reserved in ["astral-mage", "arcane-lantern", "demo"] {
             assert!(
                 Manifest::parse(&format!(
                     r#"{{"version":1,"examples":[{{"name":"{reserved}","skeleton":"a.json","atlas":"a.atlas"}}]}}"#

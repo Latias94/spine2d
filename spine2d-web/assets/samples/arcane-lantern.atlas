@@ -1,0 +1,25 @@
+arcane-lantern.png
+size: 1024,448
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+cage
+  bounds: 8,8,191,267
+spirit_aurora
+  bounds: 207,8,155,209
+spirit_ember
+  bounds: 370,8,155,209
+ribbon_aurora
+  bounds: 533,8,78,207
+ribbon_ember
+  bounds: 619,8,78,207
+glow_aurora
+  bounds: 705,8,140,140
+glow_ember
+  bounds: 853,8,140,140
+finial
+  bounds: 8,283,54,133
+mount
+  bounds: 70,283,199,94
+chain
+  bounds: 277,283,48,93
