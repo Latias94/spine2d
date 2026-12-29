@@ -510,7 +510,10 @@ impl AnimationState {
                 }
             } else {
                 if !draw_order
-                    && matches!(timeline, Timeline::DrawOrder(_))
+                    && matches!(
+                        timeline,
+                        Timeline::DrawOrder(_) | Timeline::DrawOrderFolder(_)
+                    )
                     && mix_from == MixFrom::Current
                 {
                     continue;
@@ -541,7 +544,10 @@ impl AnimationState {
                 );
             } else {
                 let out = !draw_order
-                    || !matches!(timeline, Timeline::DrawOrder(_))
+                    || !matches!(
+                        timeline,
+                        Timeline::DrawOrder(_) | Timeline::DrawOrderFolder(_)
+                    )
                     || mix_from == MixFrom::Current;
                 let events_out = if collect_forward_events {
                     Some(&mut self.events_scratch)

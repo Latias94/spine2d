@@ -311,6 +311,8 @@ impl SkeletonData {
 
         let mut validated_geometries: HashSet<usize> = HashSet::new();
         for skin in &self.skins {
+            let skin_ctx = format!("skin '{}'", skin.name);
+            check_finite_slice(&skin.color, "color", &skin_ctx)?;
             for &b in &skin.bones {
                 if b >= bone_count {
                     return Err(val_err(format!(
@@ -628,6 +630,8 @@ impl SkeletonData {
                     anim.name, anim.duration
                 )));
             }
+            let anim_color_ctx = format!("animation '{}'", anim.name);
+            check_finite_slice(&anim.color, "color", &anim_color_ctx)?;
             for &b in &anim.affected_bones {
                 if b >= bone_count {
                     return Err(val_err(format!(
@@ -668,6 +672,17 @@ impl SkeletonData {
                         }
                         let ctx = format!("animation '{}' deform timeline", anim.name);
                         validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        if let Some(setup) = t.setup_vertices.as_deref() {
+                            if setup.len() != t.vertex_count {
+                                return Err(val_err(format!(
+                                    "animation '{}' deform setup_vertices length {} != {}",
+                                    anim.name,
+                                    setup.len(),
+                                    t.vertex_count
+                                )));
+                            }
+                            check_finite_slice(setup, "setup_vertices", &ctx)?;
+                        }
                         for (fi, f) in t.frames.iter().enumerate() {
                             if f.vertices.len() != t.vertex_count {
                                 return Err(val_err(format!(

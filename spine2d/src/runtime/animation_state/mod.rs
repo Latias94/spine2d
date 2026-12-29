@@ -586,10 +586,20 @@ impl AnimationState {
         let clean_delay = if delay.is_nan() { 0.0 } else { delay };
         let handle =
             self.add_animation_internal(track_index, empty_animation(), false, clean_delay);
-        if let Some(entry) = self.entry_mut(handle.id) {
-            if clean_delay <= 0.0 {
-                entry.delay = (entry.delay + entry.mix_duration - mix_duration).max(0.0);
+        if clean_delay <= 0.0 {
+            let previous_complete = self
+                .entry(handle.id)
+                .and_then(|entry| entry.previous)
+                .and_then(|prev| self.entry(prev))
+                .map(TrackEntry::track_complete);
+            if let Some(entry) = self.entry_mut(handle.id) {
+                if let Some(last_complete) = previous_complete {
+                    entry.delay = (clean_delay + last_complete - mix_duration).max(0.0);
+                }
+                entry.mix_duration = mix_duration;
+                entry.track_end = mix_duration;
             }
+        } else if let Some(entry) = self.entry_mut(handle.id) {
             entry.mix_duration = mix_duration;
             entry.track_end = mix_duration;
         }

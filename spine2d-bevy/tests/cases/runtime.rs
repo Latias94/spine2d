@@ -1119,3 +1119,36 @@ fn mix_overrides_resolve_queue_offsets_and_empty_track_ends() {
     approx(current(3).entry(state).unwrap().track_end(), 0.4);
     approx(current(4).entry(state).unwrap().track_end(), 0.9);
 }
+
+#[test]
+fn nan_in_mix_config_does_not_clobber_commands_on_subsequent_frames() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn((
+            Spine::new(handles.skeleton, handles.atlas),
+            SpineAnimationStateConfig::new()
+                .with_default_mix(0.2)
+                .with_mix("first", "second", f32::NAN),
+        ))
+        .id();
+    step(&mut app, 0.0);
+    approx(
+        runtime(&app, entity).animation_state().data().default_mix(),
+        0.2,
+    );
+    app.world_mut()
+        .write_message(SpineAnimationCommand::set_default_mix(entity, 0.8));
+    step(&mut app, 0.0);
+    approx(
+        runtime(&app, entity).animation_state().data().default_mix(),
+        0.8,
+    );
+    // An unchanged config containing NaN must not reset mixes on the next frame.
+    step(&mut app, 0.0);
+    approx(
+        runtime(&app, entity).animation_state().data().default_mix(),
+        0.8,
+    );
+}

@@ -312,7 +312,9 @@ pub(crate) fn encode_header_hash(hash: &str) -> i64 {
     if hash.is_empty() {
         return 0;
     }
-    if let Ok(parsed) = hash.parse::<i64>() {
+    let is_canonical_decimal = !hash.starts_with('+')
+        && !(hash.len() > 1 && (hash.starts_with('0') || hash.starts_with("-0")));
+    if is_canonical_decimal && let Ok(parsed) = hash.parse::<i64>() {
         return parsed;
     }
     if let Some(bytes) = decode_base64_8_bytes(hash) {

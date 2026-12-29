@@ -212,6 +212,7 @@ struct SkinWirePlan {
     named_skin_old_indices: Vec<usize>,
     old_to_wire: Vec<Option<usize>>,
     name_to_wire: HashMap<String, usize>,
+    wire_order_pos: HashMap<u32, usize>,
 }
 
 impl SkinWirePlan {
@@ -219,6 +220,13 @@ impl SkinWirePlan {
         let default_skin_old_idx = data.default_skin;
         let default_has_attachments = if let Some(def_idx) = default_skin_old_idx {
             let skin = &data.skins[def_idx];
+            if skin.name() != SkeletonData::DEFAULT_SKIN_NAME {
+                return Err(encode_err(format!(
+                    "default skin '{}' must be named '{}' in Spine 4.3 .skel",
+                    skin.name(),
+                    SkeletonData::DEFAULT_SKIN_NAME
+                )));
+            }
             if !skin.bones.is_empty() || !skin.constraints.is_empty() {
                 return Err(encode_err(format!(
                     "default skin '{}' cannot carry skin bones or constraints in Spine 4.3 .skel",
@@ -255,12 +263,38 @@ impl SkinWirePlan {
             next_wire += 1;
         }
 
+        let mut wire_order_pos = HashMap::new();
+        let mut ordinal = 0usize;
+        let mut record_skin = |skin: &SkinData| {
+            let mut slot_indices: Vec<usize> = skin.attachments.keys().copied().collect();
+            slot_indices.sort_unstable();
+            for slot_idx in slot_indices {
+                if let Some(bucket) = skin.attachments.get(&slot_idx) {
+                    for att in bucket.values() {
+                        if let AttachmentData::Mesh(m) = att.as_ref() {
+                            wire_order_pos.insert(m.attachment_id, ordinal);
+                            ordinal += 1;
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(def_idx) = default_skin_old_idx
+            && default_has_attachments
+        {
+            record_skin(&data.skins[def_idx]);
+        }
+        for &old_idx in &named_skin_old_indices {
+            record_skin(&data.skins[old_idx]);
+        }
+
         Ok(Self {
             default_skin_old_idx,
             default_has_attachments,
             named_skin_old_indices,
             old_to_wire,
             name_to_wire,
+            wire_order_pos,
         })
     }
 
@@ -268,21 +302,56 @@ impl SkinWirePlan {
         &self,
         data: &'a SkeletonData,
         mesh: &'a MeshAttachmentData,
-    ) -> Option<(usize, usize, &'a str, bool)> {
-        let src = data.linked_mesh_sources.get(&mesh.attachment_id)?;
-        let wire_skin_idx = *self.name_to_wire.get(src.skin_name.as_ref())?;
-        let old_skin_idx = data.find_skin_index(src.skin_name.as_ref())?;
-        if self.old_to_wire.get(old_skin_idx).copied().flatten() != Some(wire_skin_idx) {
-            return None;
+    ) -> Result<Option<(usize, usize, &'a str, bool)>, Error> {
+        let Some(first_src) = data.linked_mesh_sources.get(&mesh.attachment_id) else {
+            return Ok(None);
+        };
+        let mut cur_src = first_src;
+        let inherit = first_src.inherit_timelines;
+        let max_hops = data.linked_mesh_sources.len().saturating_add(1);
+        for _ in 0..max_hops {
+            let Some(wire_skin_idx) = self.old_to_wire.get(cur_src.skin_index).copied().flatten()
+            else {
+                return Ok(None);
+            };
+            let Some(AttachmentData::Mesh(target_mesh)) = data.skins[cur_src.skin_index]
+                .attachment(cur_src.slot_index, cur_src.placeholder.as_ref())
+            else {
+                return Ok(None);
+            };
+            if let Some(parent_src) = data.linked_mesh_sources.get(&target_mesh.attachment_id) {
+                if !inherit {
+                    // When not inheriting timelines, flatten chained linked meshes to their root
+                    // non-linked mesh so official single-pass Spine .skel decoders always observe
+                    // populated geometry regardless of skin emission order.
+                    cur_src = parent_src;
+                    continue;
+                }
+                // Official `SkeletonBinary.cpp` binds `timelineAttachment` to the direct source
+                // and resolves linked meshes in single-pass wire order. If the direct source is
+                // itself a linked mesh emitted AFTER `mesh`, official decoders copy empty geometry.
+                let self_pos = self.wire_order_pos.get(&mesh.attachment_id).copied();
+                let target_pos = self.wire_order_pos.get(&target_mesh.attachment_id).copied();
+                if let (Some(sp), Some(tp)) = (self_pos, target_pos)
+                    && tp > sp
+                {
+                    return Err(encode_err(format!(
+                        "linked mesh '{}' inherits timelines from linked mesh '{}' that appears later in .skel wire order",
+                        mesh.name, target_mesh.name
+                    )));
+                }
+            }
+            return Ok(Some((
+                wire_skin_idx,
+                cur_src.slot_index,
+                cur_src.placeholder.as_ref(),
+                inherit,
+            )));
         }
-        let target =
-            data.skins[old_skin_idx].attachment(src.slot_index, src.placeholder.as_ref())?;
-        matches!(target, AttachmentData::Mesh(_)).then_some((
-            wire_skin_idx,
-            src.slot_index,
-            src.placeholder.as_ref(),
-            src.inherit_timelines,
-        ))
+        Err(encode_err(format!(
+            "linked mesh '{}' has cyclic linked_mesh_sources metadata",
+            mesh.name
+        )))
     }
 }
 
@@ -291,7 +360,7 @@ fn intern_skin_strings<'a>(
     data: &'a SkeletonData,
     skin: &'a SkinData,
     skin_plan: &SkinWirePlan,
-) {
+) -> Result<(), Error> {
     for bucket in skin.attachments.values() {
         for (placeholder, att) in bucket {
             strings.intern(placeholder.as_str());
@@ -310,7 +379,7 @@ fn intern_skin_strings<'a>(
                         strings.intern(m.path.as_str());
                     }
                     if let Some((_, _, src_placeholder, _)) =
-                        skin_plan.resolve_linked_target(data, m)
+                        skin_plan.resolve_linked_target(data, m)?
                     {
                         strings.intern(src_placeholder);
                     }
@@ -322,6 +391,7 @@ fn intern_skin_strings<'a>(
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn encode_binary_skeleton(
@@ -402,10 +472,10 @@ pub(crate) fn encode_binary_skeleton(
     if let Some(def_idx) = skin_plan.default_skin_old_idx
         && skin_plan.default_has_attachments
     {
-        intern_skin_strings(&mut strings, data, &data.skins[def_idx], &skin_plan);
+        intern_skin_strings(&mut strings, data, &data.skins[def_idx], &skin_plan)?;
     }
     for &old_idx in &skin_plan.named_skin_old_indices {
-        intern_skin_strings(&mut strings, data, &data.skins[old_idx], &skin_plan);
+        intern_skin_strings(&mut strings, data, &data.skins[old_idx], &skin_plan)?;
     }
     for anim in &data.animations {
         for tl in anim.timelines() {
@@ -589,9 +659,9 @@ pub(crate) fn encode_binary_skeleton(
                 }
                 out.write_u8(flags);
                 for fp in &tc.properties {
-                    if fp.to.len() > u8::MAX as usize {
+                    if fp.to.len() > i8::MAX as usize {
                         return Err(encode_err(format!(
-                            "{ctx}: transform property to_count {} exceeds u8::MAX (255)",
+                            "{ctx}: transform property to_count {} exceeds signed byte limit (127)",
                             fp.to.len()
                         )));
                     }
@@ -716,11 +786,12 @@ pub(crate) fn encode_binary_skeleton(
                         }
                     }
                     ScaleYMode::Uniform => {
-                        if ph.scale_x > -1.0 && ph.scale_x <= 1.0 {
-                            Some(-1.0 - ph.scale_x)
+                        let raw = -1.0 - ph.scale_x;
+                        if ph.scale_x > -1.0 && ph.scale_x <= 1.0 && (-2.0..0.0).contains(&raw) {
+                            Some(raw)
                         } else {
                             return Err(encode_err(format!(
-                                "{ctx}: scale_x {} with ScaleYMode::Uniform is outside (-1.0, 1.0]",
+                                "{ctx}: scale_x {} with ScaleYMode::Uniform cannot be represented distinctly in .skel",
                                 ph.scale_x
                             )));
                         }
@@ -729,7 +800,15 @@ pub(crate) fn encode_binary_skeleton(
                         if ph.scale_x == 0.0 {
                             None
                         } else if ph.scale_x > 0.0 {
-                            Some(-2.0 - ph.scale_x)
+                            let raw = -2.0 - ph.scale_x;
+                            if raw < -2.0 {
+                                Some(raw)
+                            } else {
+                                return Err(encode_err(format!(
+                                    "{ctx}: tiny positive scale_x {} with ScaleYMode::Volume underflows -2.0 - scale_x in f32",
+                                    ph.scale_x
+                                )));
+                            }
                         } else {
                             return Err(encode_err(format!(
                                 "{ctx}: negative scale_x {} cannot be encoded with ScaleYMode::Volume",
@@ -1178,7 +1257,7 @@ fn write_attachment(
         }
         AttachmentData::Mesh(m) => {
             if let Some((src_wire_skin, src_slot_idx, src_placeholder, inherit_timelines)) =
-                skin_plan.resolve_linked_target(data, m)
+                skin_plan.resolve_linked_target(data, m)?
             {
                 let mut flags = ATTACHMENT_LINKEDMESH;
                 if has_custom_name {
@@ -1232,6 +1311,12 @@ fn write_attachment(
                 } else {
                     geom.hull_length >> 1
                 };
+                if hull_wire > vcount {
+                    return Err(encode_err(format!(
+                        "{ctx}: mesh hull_length {} exceeds vertex count {vcount} in .skel",
+                        hull_wire << 1
+                    )));
+                }
                 let expected_tris = world_len
                     .checked_sub(hull_wire)
                     .and_then(|v| v.checked_sub(2))
@@ -1623,6 +1708,32 @@ fn write_animation(
                         t.skin
                     ))
                 })?;
+                let old_skin_idx = data.find_skin_index(t.skin.as_ref()).ok_or_else(|| {
+                    encode_err(format!(
+                        "{anim_ctx}: deform timeline references unknown skin '{}'",
+                        t.skin
+                    ))
+                })?;
+                let target_att = data.skins[old_skin_idx]
+                    .attachment(t.slot_index, t.attachment.as_ref())
+                    .ok_or_else(|| {
+                        encode_err(format!(
+                            "{anim_ctx}: deform timeline references missing attachment '{}' in skin '{}' slot {}",
+                            t.attachment, t.skin, t.slot_index
+                        ))
+                    })?;
+                if !matches!(
+                    target_att,
+                    AttachmentData::Mesh(_)
+                        | AttachmentData::BoundingBox(_)
+                        | AttachmentData::Path(_)
+                        | AttachmentData::Clipping(_)
+                ) {
+                    return Err(encode_err(format!(
+                        "{anim_ctx}: deform timeline target '{}' in skin '{}' slot {} is not a vertex attachment",
+                        t.attachment, t.skin, t.slot_index
+                    )));
+                }
                 attachment_groups
                     .entry(wire_skin)
                     .or_default()
@@ -1638,6 +1749,29 @@ fn write_animation(
                         t.skin
                     ))
                 })?;
+                let old_skin_idx = data.find_skin_index(t.skin.as_ref()).ok_or_else(|| {
+                    encode_err(format!(
+                        "{anim_ctx}: sequence timeline references unknown skin '{}'",
+                        t.skin
+                    ))
+                })?;
+                let target_att = data.skins[old_skin_idx]
+                    .attachment(t.slot_index, t.attachment.as_ref())
+                    .ok_or_else(|| {
+                        encode_err(format!(
+                            "{anim_ctx}: sequence timeline references missing attachment '{}' in skin '{}' slot {}",
+                            t.attachment, t.skin, t.slot_index
+                        ))
+                    })?;
+                if !matches!(
+                    target_att,
+                    AttachmentData::Region(_) | AttachmentData::Mesh(_)
+                ) {
+                    return Err(encode_err(format!(
+                        "{anim_ctx}: sequence timeline target '{}' in skin '{}' slot {} does not support sequences",
+                        t.attachment, t.skin, t.slot_index
+                    )));
+                }
                 attachment_groups
                     .entry(wire_skin)
                     .or_default()

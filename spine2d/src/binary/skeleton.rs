@@ -228,9 +228,8 @@ pub(crate) fn load_binary_skeleton(
             (false, [0.0, 0.0, 0.0])
         };
         let attachment = input
-            .read_string_ref(&strings, "slot.attachment")?
-            .filter(|s| !s.is_empty())
-            .map(Arc::<str>::from);
+            .read_string_ref_arc(&strings, "slot.attachment")?
+            .filter(|s| !s.is_empty());
         let blend = decode_blend_mode(input.read_varint_u32("slot.blend")?, "slot.blend")?;
         let visible = if nonessential {
             input.read_bool("slot.visible")?
@@ -920,6 +919,10 @@ fn read_skin_body(
                 .ok_or_else(|| Error::BinaryParse {
                     message: format!("binary skin '{name}': null attachment placeholder"),
                 })?;
+            input.budget.charge_bytes(
+                std::mem::size_of::<AttachmentData>() + placeholder.len(),
+                &format!("binary skin '{name}' attachment"),
+            )?;
             let attachment = read_attachment(
                 input,
                 strings,

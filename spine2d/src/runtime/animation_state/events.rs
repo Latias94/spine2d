@@ -319,12 +319,18 @@ impl EventQueueGuard<'_> {
     }
 }
 
-struct DrainGuard<'a>(&'a mut AnimationState);
+struct DrainGuard<'a> {
+    state: &'a mut AnimationState,
+    state_id: u64,
+}
 impl Drop for DrainGuard<'_> {
     fn drop(&mut self) {
-        self.0.dispatching = false;
-        while let Some(id) = self.0.pending_manual_disposals.pop() {
-            self.0.free_entry(id);
+        if self.state.state_id != self.state_id {
+            return;
+        }
+        self.state.dispatching = false;
+        while let Some(id) = self.state.pending_manual_disposals.pop() {
+            self.state.free_entry(id);
         }
     }
 }
@@ -428,16 +434,22 @@ impl AnimationState {
         if self.dispatching || self.defer_depth != 0 || self.manual_queue_disabled {
             return;
         }
+        let origin_state_id = self.state_id;
         self.dispatching = true;
-        let guard = DrainGuard(self);
-        while let Some(QueuedEvent { entry: id, event }) = guard.0.event_queue.pop_front() {
+        let guard = DrainGuard {
+            state: self,
+            state_id: origin_state_id,
+        };
+        while guard.state.state_id == origin_state_id
+            && let Some(QueuedEvent { entry: id, event }) = guard.state.event_queue.pop_front()
+        {
             if matches!(
                 event,
                 AnimationStateEvent::End | AnimationStateEvent::Dispose
             ) {
-                let handle = guard.0.handle(id);
+                let handle = guard.state.handle(id);
                 let disposal = DisposalGuard {
-                    state: guard.0,
+                    state: guard.state,
                     handle,
                 };
                 if matches!(event, AnimationStateEvent::End) {
@@ -457,7 +469,7 @@ impl AnimationState {
                     out.as_deref_mut(),
                 );
             } else {
-                guard.0.dispatch_event(id, &event, out.as_deref_mut());
+                guard.state.dispatch_event(id, &event, out.as_deref_mut());
             }
         }
     }

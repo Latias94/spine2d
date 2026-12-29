@@ -791,3 +791,154 @@ fn both_clipping_paths_drop_degenerate_triangles_and_emit_the_same_fragments() {
         assert_eq!(positions, clipper.clipped_vertices());
     }
 }
+
+#[cfg(feature = "json")]
+#[test]
+fn replacing_animation_state_in_listener_stops_draining_and_isolates_replacement() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let rig = r#"{"bones":[{"name":"root"}],"animations":{"idle":{},"walk":{}}}"#;
+    let data1 = SkeletonData::from_json_str(rig).unwrap();
+    let data2 = SkeletonData::from_json_str(rig).unwrap();
+    let next_listener_calls = Arc::new(AtomicUsize::new(0));
+    let next_calls_clone = Arc::clone(&next_listener_calls);
+
+    let mut state = AnimationState::new(AnimationStateData::new(data1));
+    state.set_listener(
+        move |s: &mut AnimationState, _h: TrackEntryHandle, ev: &AnimationStateEvent| {
+            if matches!(ev, AnimationStateEvent::Start) {
+                let mut next = AnimationState::new(AnimationStateData::new(Arc::clone(&data2)));
+                next.disable_queue();
+                let calls = Arc::clone(&next_calls_clone);
+                next.set_listener(
+                    move |s2: &mut AnimationState,
+                          _h2: TrackEntryHandle,
+                          _ev2: &AnimationStateEvent| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        s2.disable_queue();
+                    },
+                );
+                next.set_animation(0, "walk", true).unwrap();
+                *s = next;
+            }
+        },
+    );
+
+    let mut captured = Vec::new();
+    state.capture_events(&mut captured, |s| {
+        s.set_animation(0, "idle", false).unwrap();
+    });
+
+    // Only the original Start event should have been captured; replacement's queue stayed disabled.
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].animation_name(), "idle");
+    assert_eq!(next_listener_calls.load(Ordering::SeqCst), 0);
+
+    // Explicitly re-enabling and flushing the replacement state dispatches its queued Start once.
+    state.enable_queue();
+    let mut after = Vec::new();
+    state.flush_events(&mut after);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].animation_name(), "walk");
+    assert_eq!(next_listener_calls.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn add_empty_animation_delay_ignores_default_mix_overflow() {
+    let rig = r#"{
+        "bones":[{"name":"root"}],
+        "animations":{"walk":{"bones":{"root":{"rotate":[{"time":0,"value":0},{"time":1,"value":10}]}}}}
+    }"#;
+    let data = SkeletonData::from_json_str(rig).unwrap();
+    let mut state_data = AnimationStateData::new(data);
+    state_data.set_default_mix(2.0).unwrap();
+    let mut state = AnimationState::new(state_data);
+    state.set_animation(0, "walk", false).unwrap();
+    let empty = state.add_empty_animation(0, 0.2, 0.0).unwrap();
+    let delay = empty.entry(&state).unwrap().delay();
+    assert!(
+        (delay - 0.8).abs() < 1e-5,
+        "expected delay 0.8, got {delay}"
+    );
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn draw_order_folder_respects_mix_draw_order_threshold() {
+    let rig = r#"{
+        "bones":[{"name":"root"}],
+        "slots":[
+            {"name":"s0","bone":"root"},
+            {"name":"s1","bone":"root"},
+            {"name":"s2","bone":"root"}
+        ],
+        "animations":{
+            "a":{
+                "drawOrderFolder":{
+                    "f":{
+                        "slots":["s1","s2"],
+                        "keys":[{"time":0,"offsets":[{"slot":"s1","offset":1}]}]
+                    }
+                }
+            },
+            "b":{}
+        }
+    }"#;
+    let data = SkeletonData::from_json_str(rig).unwrap();
+    let mut skeleton = Skeleton::new(Arc::clone(&data));
+    let mut state_data = AnimationStateData::new(data);
+    state_data.set_mix("a", "b", 1.0).unwrap();
+    let mut state = AnimationState::new(state_data);
+
+    let a = state.set_animation(0, "a", false).unwrap();
+    a.set_mix_draw_order_threshold(&mut state, 0.5);
+    state.set_animation(0, "b", false).unwrap();
+
+    state.update(0.4); // mix = 0.4 < 0.5 threshold -> folder order should still apply
+    assert!(state.apply(&mut skeleton));
+    assert_eq!(skeleton.draw_order(), &[0, 2, 1]);
+
+    state.update(0.2); // mix = 0.6 >= 0.5 threshold -> reset to setup order
+    assert!(state.apply(&mut skeleton));
+    assert_eq!(skeleton.draw_order(), &[0, 1, 2]);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn physics_constraint_timeline_ignores_nan_time_and_bounds_guard_overflow() {
+    let rig = r#"{
+        "bones":[{"name":"root"}],
+        "slots":[{"name":"box_slot","bone":"root","attachment":"bb"}],
+        "skins":{"default":{"box_slot":{"bb":{"type":"boundingbox","vertexCount":4,"vertices":[-2e38,0,2e38,0,0,1,-1,1]}}}},
+        "constraints":[{"type":"physics","name":"ph","bone":"root","strength":5}],
+        "animations":{"a":{"physics":{"ph":{"strength":[{"time":0,"value":9}]}}}}
+    }"#;
+    let data = SkeletonData::from_json_str(rig).unwrap();
+    let mut skeleton = Skeleton::new(Arc::clone(&data));
+    let anim = data.find_animation("a").unwrap();
+    anim.apply(
+        &mut skeleton,
+        0.0,
+        f32::NAN,
+        false,
+        None,
+        1.0,
+        spine2d::MixFrom::Setup,
+        false,
+        false,
+        false,
+    );
+    assert_eq!(skeleton.physics_constraints()[0].strength(), 5.0);
+
+    skeleton.update_world_transform(spine2d::Physics::None);
+    let mut bounds = spine2d::SkeletonBounds::new();
+    bounds.update(&skeleton, true);
+    assert_eq!(bounds.aabb(), None);
+
+    skeleton.bones_mut()[0].set_x(f32::NAN);
+    skeleton.update_world_transform(spine2d::Physics::None);
+    assert_eq!(skeleton.estimate_bounds(), None);
+    let mut clipper = SkeletonClipper::new();
+    assert_eq!(skeleton.render_bounds(None, &mut clipper), None);
+}

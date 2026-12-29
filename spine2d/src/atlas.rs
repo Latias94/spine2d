@@ -637,12 +637,16 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
                         pages[page_index].height = h;
                     }
                     "filter" => {
-                        let (min, mag) = parse_pair_str(value)
-                            .map(|(a, b)| (parse_filter(a), parse_filter(b)))
-                            .unwrap_or_else(|| {
-                                let f = parse_filter(value);
-                                (f, f)
-                            });
+                        let (min, mag) = if value.contains(',') {
+                            let (a, b) =
+                                parse_pair_str(value).ok_or_else(|| Error::AtlasParse {
+                                    message: format!("invalid page filter: {value}"),
+                                })?;
+                            (parse_filter(a), parse_filter(b))
+                        } else {
+                            let f = parse_filter(value);
+                            (f, f)
+                        };
                         pages[page_index].min_filter = min;
                         pages[page_index].mag_filter = mag;
                     }

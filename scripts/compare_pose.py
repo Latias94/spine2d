@@ -18,6 +18,18 @@ CONSTRAINTS = {
 }
 
 
+DISCRETE_FIELDS = frozenset(
+    {
+        "active",
+        "hasDark",
+        "attachment.name",
+        "attachment.type",
+        "sequenceIndex",
+        "reset",
+    }
+)
+
+
 def load_pose(path: Path) -> dict:
     root = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(root, dict):
@@ -25,8 +37,11 @@ def load_pose(path: Path) -> dict:
     for key in ("bones", "slots", *CONSTRAINTS):
         if key not in root:
             continue
+        items = root[key]
+        if not isinstance(items, list):
+            raise ValueError(f"Expected list at '{key}' in {path}: {items!r}")
         named = {}
-        for item in root[key] or []:
+        for item in items:
             name = item.get("name") if isinstance(item, dict) else None
             if not isinstance(name, str) or name in named:
                 raise ValueError(f"Invalid or duplicate {key} name in {path}: {name!r}")
@@ -62,6 +77,10 @@ def diff_one(r: dict, c: dict) -> dict:
     if not r_active or not c_active:
         return diffs
 
+    for label, sub in (("rust.world", rw), ("cpp.world", cw), ("rust.applied", ra), ("cpp.applied", ca)):
+        if not isinstance(sub, dict):
+            raise ValueError(f"Expected object at '{label}': {sub!r}")
+
     for k in ["a", "b", "c", "d", "x", "y"]:
         diffs[f"world.{k}"] = abs(get_float(rw, k) - get_float(cw, k))
     for k in ["x", "y", "rotation", "scaleX", "scaleY", "shearX", "shearY"]:
@@ -70,7 +89,7 @@ def diff_one(r: dict, c: dict) -> dict:
 
 
 def get_list4(obj, key: str, *, path: str = ""):
-    if key not in obj or obj[key] is None:
+    if key not in obj:
         return [0.0, 0.0, 0.0, 0.0]
     v = obj[key]
     if not isinstance(v, list) or len(v) != 4:
@@ -85,8 +104,12 @@ def get_list4(obj, key: str, *, path: str = ""):
 
 
 def get_str(obj: dict, key: str, default: str = "") -> str:
-    v = obj.get(key, default)
-    return v if isinstance(v, str) else default
+    if key not in obj:
+        return default
+    v = obj[key]
+    if not isinstance(v, str):
+        raise ValueError(f"Expected string at '{key}': {v!r}")
+    return v
 
 
 def diff_slot(r: dict, c: dict) -> dict:
@@ -201,7 +224,11 @@ def main() -> int:
                 failed = True
                 print(f"{label}.{name}: {error}")
                 continue
-            changed = {k: d for k, d in diffs.items() if d > 0 and d >= args.eps}
+            changed = {
+                k: d
+                for k, d in diffs.items()
+                if d > 0 and (k in DISCRETE_FIELDS or d >= args.eps)
+            }
             if changed:
                 failed = True
                 worst.append((max(changed.values()), name, max(changed, key=changed.get)))

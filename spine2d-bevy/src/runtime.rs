@@ -207,7 +207,7 @@ impl SpineRuntime {
         requested_animation: &mut Option<(Option<String>, bool)>,
         invalid_time_scale: &mut bool,
     ) {
-        if requested_mixes.as_ref() != config.mixes {
+        if !same_mix_config(requested_mixes.as_ref(), config.mixes) {
             let mut data = state.data_mut();
             data.clear();
             if let Some(mixes) = config.mixes {
@@ -414,6 +414,25 @@ impl SpineRuntime {
             (min.min(point), max.max(point))
         });
         SpineBounds::new(min, max)
+    }
+}
+
+fn same_mix_config(
+    a: Option<&SpineAnimationStateConfig>,
+    b: Option<&SpineAnimationStateConfig>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            a.default_mix().to_bits() == b.default_mix().to_bits()
+                && a.mixes().len() == b.mixes().len()
+                && a.mixes().iter().zip(b.mixes()).all(|(x, y)| {
+                    x.from() == y.from()
+                        && x.to() == y.to()
+                        && x.duration().to_bits() == y.duration().to_bits()
+                })
+        }
+        _ => false,
     }
 }
 

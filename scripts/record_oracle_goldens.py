@@ -619,6 +619,16 @@ def main() -> int:
         print(f"Conflicting upstream commits: {commits}", file=sys.stderr)
         return 2
     commit = next(iter(commits.values()))
+    if (
+        commit != UPSTREAM_BASELINE_COMMIT
+        and os.environ.get("SPINE2D_ORACLE_ALLOW_BASELINE_MISMATCH", "0") != "1"
+    ):
+        print(
+            f"Examples checkout commit mismatch: expected {UPSTREAM_BASELINE_COMMIT}, got {commit}. "
+            "Set SPINE2D_ORACLE_ALLOW_BASELINE_MISMATCH=1 only when intentionally overriding.",
+            file=sys.stderr,
+        )
+        return 2
 
     oracle_bin: Optional[Path] = None
     if not args.dry_run:

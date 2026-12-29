@@ -270,7 +270,7 @@ pub(super) fn apply_physics_constraint(
             applied_pose,
             ..
         } = ctx;
-        if frames.is_empty() {
+        if frames.is_empty() || !time.is_finite() {
             return;
         }
         let first_time = frames[0].time;

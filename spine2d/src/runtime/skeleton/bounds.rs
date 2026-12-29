@@ -75,7 +75,15 @@ impl Skeleton {
             }
         }
 
-        has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
+        if !has_vertices {
+            return None;
+        }
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        [min_x, min_y, width, height]
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some((min_x, min_y, width, height))
     }
 
     /// Returns the renderable geometry's `(min_x, min_y, width, height)` in world units,
@@ -236,6 +244,14 @@ impl Skeleton {
         }
 
         clipper.clip_end();
-        has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
+        if !has_vertices {
+            return None;
+        }
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        [min_x, min_y, width, height]
+            .into_iter()
+            .all(f32::is_finite)
+            .then_some((min_x, min_y, width, height))
     }
 }

@@ -306,7 +306,7 @@ impl RegionAttachmentData {
 #[cfg(feature = "binary")]
 #[derive(Clone, Debug)]
 pub(crate) struct LinkedMeshSource {
-    pub(crate) skin_name: Arc<str>,
+    pub(crate) skin_index: usize,
     pub(crate) slot_index: usize,
     pub(crate) placeholder: Arc<str>,
     pub(crate) inherit_timelines: bool,

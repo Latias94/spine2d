@@ -130,14 +130,18 @@ impl SkeletonBounds {
 
     /// Returns `(min_x, min_y, width, height)` in world units when a finite AABB was computed.
     pub fn aabb(&self) -> Option<(f32, f32, f32, f32)> {
-        if self.active_count == 0
-            || ![self.min_x, self.min_y, self.max_x, self.max_y]
-                .into_iter()
-                .all(f32::is_finite)
+        if self.active_count == 0 {
+            return None;
+        }
+        let width = self.width();
+        let height = self.height();
+        if ![self.min_x, self.min_y, width, height]
+            .into_iter()
+            .all(f32::is_finite)
         {
             return None;
         }
-        Some((self.min_x, self.min_y, self.width(), self.height()))
+        Some((self.min_x, self.min_y, width, height))
     }
 
     /// Returns the skeleton slot index for each entry in [`Self::polygons`].

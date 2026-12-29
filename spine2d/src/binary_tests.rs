@@ -1251,15 +1251,15 @@ fn skel_encoder_round_trips_rich_synthetic_json_and_options() {
             { "time": 0, "offsets": [{ "slot": "bg", "offset": 4 }, { "slot": "meta_slot", "offset": -3 }] },
             { "time": 0.5 }
           ],
-          "drawOrderFolders": [
-            {
+          "drawOrderFolder": {
+            "f0": {
               "slots": ["body", "linked_slot", "path_slot"],
               "keys": [
                 { "time": 0.25, "offsets": [{ "slot": "body", "offset": 2 }] },
                 { "time": 0.75 }
               ]
             }
-          ],
+          },
           "events": [
             { "time": 0.2, "name": "step" },
             { "time": 0.4, "name": "step", "int": -99, "float": 3.5, "string": "", "volume": 0.25, "balance": 0.5 }
@@ -1278,6 +1278,15 @@ fn skel_encoder_round_trips_rich_synthetic_json_and_options() {
     assert_eq!(from_full.fps(), 60.0);
     assert_eq!(from_full.images_path(), "./images/");
     assert_eq!(from_full.audio_path(), "./audio/");
+    assert!(
+        from_full
+            .find_animation("pose")
+            .expect("pose anim")
+            .timelines()
+            .iter()
+            .any(|tl| matches!(tl, crate::Timeline::DrawOrderFolder(_))),
+        "DrawOrderFolder timeline must survive JSON -> .skel -> decode round-trip"
+    );
     assert_eq!(from_full.bones()[0].icon(), "star");
     assert!(!from_full.bones()[0].visible());
     assert!(!from_full.slots()[0].visible());
@@ -1705,4 +1714,271 @@ fn skel_encoder_round_trips_all_official_spine_43_examples_with_pose_and_render_
             }
         }
     }
+}
+
+#[test]
+#[cfg(feature = "json")]
+fn skel_encoder_hardens_physics_hull_default_skin_hash_and_chained_linked_meshes() {
+    // 1. Physics ScaleYMode::Volume tiny positive scale_x underflow and Uniform -0.99999999.
+    let tiny_vol = r#"{
+        "skeleton": { "spine": "4.3.00" },
+        "bones": [{ "name": "root" }],
+        "constraints": [{
+            "type": "physics", "name": "ph", "bone": "root",
+            "scaleX": 1e-7, "scaleY": "volume"
+        }]
+    }"#;
+    let data = SkeletonData::from_json_str(tiny_vol).unwrap();
+    assert!(matches!(
+        data.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { .. })
+    ));
+
+    // 2. Mesh with omitted hull whose Euler formula infers hull_wire > vcount.
+    let bad_hull = r#"{
+        "skeleton": { "spine": "4.3.00" },
+        "bones": [{ "name": "root" }],
+        "slots": [{ "name": "s", "bone": "root", "attachment": "m" }],
+        "skins": [{
+            "name": "default",
+            "attachments": {
+                "s": {
+                    "m": {
+                        "type": "mesh",
+                        "uvs": [0,0, 1,0, 1,1, 0,1],
+                        "vertices": [0,0, 1,0, 1,1, 0,1],
+                        "triangles": [0, 1, 2]
+                    }
+                }
+            }
+        }]
+    }"#;
+    let data = SkeletonData::from_json_str(bad_hull).unwrap();
+    assert!(matches!(
+        data.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { .. })
+    ));
+
+    // 3. Non-"default" skin assigned as default_skin via public setter.
+    let skins_json = r#"{
+        "skeleton": { "spine": "4.3.00" },
+        "bones": [{ "name": "root" }],
+        "slots": [{ "name": "s", "bone": "root" }],
+        "skins": [
+            { "name": "default", "attachments": { "s": { "r": { "width": 2, "height": 2 } } } },
+            { "name": "hero", "attachments": { "s": { "r": { "width": 4, "height": 4 } } } }
+        ]
+    }"#;
+    let mut cloned = SkeletonData::from_json_str(skins_json)
+        .unwrap()
+        .as_ref()
+        .clone();
+    let hero = cloned.find_skin("hero").unwrap().clone();
+    cloned.set_default_skin(Some(&hero));
+    assert!(matches!(
+        cloned.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { .. })
+    ));
+
+    // 4. Base64 hashes starting with '+' or '0' must NOT be misparsed as decimal i64.
+    let mut hash_base = SkeletonData::from_json_str(
+        r#"{ "skeleton": { "spine": "4.3.00" }, "bones": [{ "name": "root" }] }"#,
+    )
+    .unwrap()
+    .as_ref()
+    .clone();
+    hash_base.set_hash("+0123456780");
+    let decoded_plus = SkeletonData::from_skel_bytes(&hash_base.to_skel_bytes().unwrap()).unwrap();
+    assert_eq!(decoded_plus.hash(), "-338483694442713139");
+
+    hash_base.set_hash("00000000000");
+    let decoded_zero = SkeletonData::from_skel_bytes(&hash_base.to_skel_bytes().unwrap()).unwrap();
+    assert_eq!(decoded_zero.hash(), "-3220860076361985203");
+
+    hash_base.set_hash("0");
+    assert_eq!(
+        SkeletonData::from_skel_bytes(&hash_base.to_skel_bytes().unwrap())
+            .unwrap()
+            .hash(),
+        ""
+    );
+    hash_base.set_hash("-42");
+    assert_eq!(
+        SkeletonData::from_skel_bytes(&hash_base.to_skel_bytes().unwrap())
+            .unwrap()
+            .hash(),
+        "-42"
+    );
+
+    // 5. Chained cross-slot linked meshes:
+    // - When C (skin 0) inherits timelines from linked mesh B (skin 1, emitted later), official
+    //   single-pass `SkeletonBinary.cpp` cannot preserve both direct parent timelines and populated
+    //   geometry -> encoder rejects cleanly.
+    let reverse_inherit_chain = r#"{
+        "skeleton": { "spine": "4.3.00" },
+        "bones": [{ "name": "root" }],
+        "slots": [
+            { "name": "s_a", "bone": "root", "attachment": "m_a" },
+            { "name": "s_b", "bone": "root" },
+            { "name": "s_c", "bone": "root" }
+        ],
+        "skins": [
+            {
+                "name": "default",
+                "attachments": {
+                    "s_c": { "m_c": { "type": "linkedmesh", "skin": "mid", "slot": "s_b", "parent": "m_b", "timelines": true } }
+                }
+            },
+            {
+                "name": "mid",
+                "attachments": {
+                    "s_b": { "m_b": { "type": "linkedmesh", "skin": "root_skin", "slot": "s_a", "parent": "m_a", "timelines": true } }
+                }
+            },
+            {
+                "name": "root_skin",
+                "attachments": {
+                    "s_a": {
+                        "m_a": {
+                            "type": "mesh",
+                            "uvs": [0,0, 1,0, 1,1, 0,1],
+                            "vertices": [0,0, 10,0, 10,10, 0,10],
+                            "triangles": [0,1,2, 2,3,0],
+                            "hull": 4
+                        }
+                    }
+                }
+            }
+        ]
+    }"#;
+    let rev_data = SkeletonData::from_json_str(reverse_inherit_chain).unwrap();
+    assert!(matches!(
+        rev_data.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { .. })
+    ));
+
+    // - When C (skin 0) does NOT inherit timelines (`timelines: false`), encoder flattens C -> A
+    //   so single-pass decoders always see populated geometry.
+    let reverse_no_inherit = reverse_inherit_chain.replace(
+        r#""parent": "m_b", "timelines": true"#,
+        r#""parent": "m_b", "timelines": false"#,
+    );
+    let flat_json = SkeletonData::from_json_str(&reverse_no_inherit).unwrap();
+    let flat_skel = SkeletonData::from_skel_bytes(&flat_json.to_skel_bytes().unwrap()).unwrap();
+    let flat_c = match flat_skel
+        .find_skin("default")
+        .unwrap()
+        .attachment(2, "m_c")
+        .unwrap()
+    {
+        crate::AttachmentData::Mesh(m) => m,
+        _ => panic!("expected mesh C"),
+    };
+    assert_eq!(flat_c.geometry.vertices.vertex_count(), 4);
+    assert_eq!(flat_c.timeline_attachment_id, flat_c.attachment_id);
+
+    // - When A (skin 0) -> B (skin 1) -> C (skin 2) are in forward wire order with `timelines: true`,
+    //   direct parent timeline_attachment_id and cross-slot timeline_slots round-trip cleanly.
+    let forward_chain = r#"{
+        "skeleton": { "spine": "4.3.00" },
+        "bones": [{ "name": "root" }],
+        "slots": [
+            { "name": "s_a", "bone": "root", "attachment": "m_a" },
+            { "name": "s_b", "bone": "root" },
+            { "name": "s_c", "bone": "root" }
+        ],
+        "skins": [
+            {
+                "name": "default",
+                "attachments": {
+                    "s_a": {
+                        "m_a": {
+                            "type": "mesh",
+                            "uvs": [0,0, 1,0, 1,1, 0,1],
+                            "vertices": [0,0, 10,0, 10,10, 0,10],
+                            "triangles": [0,1,2, 2,3,0],
+                            "hull": 4
+                        }
+                    }
+                }
+            },
+            {
+                "name": "mid",
+                "attachments": {
+                    "s_b": { "m_b": { "type": "linkedmesh", "skin": "default", "slot": "s_a", "parent": "m_a", "timelines": true } }
+                }
+            },
+            {
+                "name": "leaf",
+                "attachments": {
+                    "s_c": { "m_c": { "type": "linkedmesh", "skin": "mid", "slot": "s_b", "parent": "m_b", "timelines": true } }
+                }
+            }
+        ]
+    }"#;
+    let from_json = SkeletonData::from_json_str(forward_chain).unwrap();
+    let encoded = from_json.to_skel_bytes().unwrap();
+    let from_skel = SkeletonData::from_skel_bytes(&encoded).unwrap();
+    let b = match from_skel
+        .find_skin("mid")
+        .unwrap()
+        .attachment(1, "m_b")
+        .unwrap()
+    {
+        crate::AttachmentData::Mesh(m) => m,
+        _ => panic!("expected mesh B"),
+    };
+    let c = match from_skel
+        .find_skin("leaf")
+        .unwrap()
+        .attachment(2, "m_c")
+        .unwrap()
+    {
+        crate::AttachmentData::Mesh(m) => m,
+        _ => panic!("expected mesh C"),
+    };
+    assert_eq!(c.timeline_attachment_id, b.attachment_id);
+    assert!(b.timeline_slots.contains(&2));
+
+    // 6. TransformConstraint with 128 `to` properties exceeds signed readByte limit (127).
+    let mut big_tc = from_json.as_ref().clone();
+    let mut to_entries = Vec::with_capacity(128);
+    for _ in 0..128 {
+        to_entries.push(crate::TransformToProperty {
+            property: crate::TransformProperty::X,
+            offset: 0.0,
+            max: 1.0,
+            scale: 1.0,
+        });
+    }
+    big_tc
+        .transform_constraints
+        .push(crate::TransformConstraintData {
+            name: "too_many_to".to_owned(),
+            order: 0,
+            skin_required: false,
+            bones: vec![0],
+            source: 0,
+            local_source: false,
+            local_target: false,
+            additive: false,
+            clamp: false,
+            offsets: [0.0; 6],
+            mix_rotate: 1.0,
+            mix_x: 1.0,
+            mix_y: 1.0,
+            mix_scale_x: 0.0,
+            mix_scale_y: 0.0,
+            mix_shear_y: 0.0,
+            properties: vec![crate::TransformFromProperty {
+                property: crate::TransformProperty::X,
+                offset: 0.0,
+                to: to_entries,
+            }],
+        });
+    big_tc.rebuild_indices();
+    assert!(matches!(
+        big_tc.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { .. })
+    ));
 }

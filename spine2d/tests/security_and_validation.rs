@@ -628,6 +628,67 @@ mod binary {
             Err(Error::Validation { message }) if message.contains("mass_inverse")
         ));
     }
+
+    #[test]
+    fn binary_string_table_repeated_attachment_refs_respect_decoded_bytes_budget() {
+        let mut bytes = Vec::new();
+        bytes.extend([0u8; 8]);
+        wire_string(&mut bytes, "4.3.00");
+        floats(&mut bytes, &[0.0, 0.0, 2.0, 2.0, 100.0]);
+        bytes.push(0); // nonessential = false
+
+        // String table with 1 large string (16 KiB).
+        bytes.push(1);
+        let big = "A".repeat(16 * 1024);
+        let mut len = (big.len() + 1) as u32;
+        while len >= 0x80 {
+            bytes.push(((len & 0x7f) as u8) | 0x80);
+            len >>= 7;
+        }
+        bytes.push(len as u8);
+        bytes.extend_from_slice(big.as_bytes());
+
+        // 1 bone.
+        bytes.push(1);
+        bone(&mut bytes, "root", None, 0);
+
+        // 64 slots each referencing string[0] (1-based ref = 1) as setup attachment (shared Arc).
+        let slot_count = 64u8;
+        bytes.push(slot_count);
+        for i in 0..slot_count {
+            wire_string(&mut bytes, &format!("s{i}"));
+            bytes.push(0); // bone 0
+            bytes.extend([0xff; 8]);
+            bytes.extend([1, 0]); // string ref 1, blend normal
+        }
+
+        // 0 constraints.
+        bytes.push(0);
+
+        // Default skin: 64 slot buckets, each with 1 region attachment referencing string[0] as
+        // placeholder/name/path (each materializes 3x 16 KiB owned Strings -> ~3 MiB total).
+        bytes.push(slot_count);
+        for i in 0..slot_count {
+            bytes.push(i); // slot_idx
+            bytes.push(1); // 1 attachment in slot
+            bytes.push(1); // placeholder = string ref 1
+            bytes.push(0); // flags = ATTACHMENT_REGION (name = placeholder, path = name)
+            floats(&mut bytes, &[0.0, 0.0, 1.0, 1.0, 10.0, 10.0]);
+        }
+        bytes.extend([0, 0, 0]); // named skins, events, animations
+
+        assert_limit(
+            SkeletonData::from_skel_bytes_with_limits(
+                &bytes,
+                1.0,
+                LoadLimits {
+                    max_decoded_bytes: 512 * 1024,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_decoded_bytes",
+        );
+    }
 }
 
 #[cfg(feature = "json")]
@@ -682,24 +743,36 @@ fn atlas_handles_utf8_bom_strict_tuples_and_filter_ssot() {
         Err(Error::AtlasParse { .. })
     ));
 
+    let extra_filter =
+        "page.png\nsize: 16, 16\nfilter: Linear, Linear, Extra\nreg\nbounds: 0, 0, 8, 8\n";
+    assert!(matches!(
+        Atlas::parse(extra_filter),
+        Err(Error::AtlasParse { .. })
+    ));
+
     // Verify OpenGL / Spine filter SSOT across all variants.
     assert!(!AtlasFilter::Nearest.mag_is_linear());
     assert!(!AtlasFilter::Nearest.min_is_linear());
     assert!(!AtlasFilter::Nearest.mipmap_is_linear());
+    assert!(!AtlasFilter::Nearest.uses_mipmaps());
 
     assert!(AtlasFilter::Linear.mag_is_linear());
     assert!(AtlasFilter::Linear.min_is_linear());
     assert!(!AtlasFilter::Linear.mipmap_is_linear());
+    assert!(!AtlasFilter::Linear.uses_mipmaps());
 
     assert!(AtlasFilter::MipMapLinearNearest.mag_is_linear());
     assert!(AtlasFilter::MipMapLinearNearest.min_is_linear());
     assert!(!AtlasFilter::MipMapLinearNearest.mipmap_is_linear());
+    assert!(AtlasFilter::MipMapLinearNearest.uses_mipmaps());
 
     assert!(!AtlasFilter::MipMapNearestLinear.mag_is_linear());
     assert!(!AtlasFilter::MipMapNearestLinear.min_is_linear());
     assert!(AtlasFilter::MipMapNearestLinear.mipmap_is_linear());
+    assert!(AtlasFilter::MipMapNearestLinear.uses_mipmaps());
 
     assert!(AtlasFilter::MipMapLinearLinear.mag_is_linear());
     assert!(AtlasFilter::MipMapLinearLinear.min_is_linear());
     assert!(AtlasFilter::MipMapLinearLinear.mipmap_is_linear());
+    assert!(AtlasFilter::MipMapLinearLinear.uses_mipmaps());
 }

@@ -145,27 +145,25 @@ pub(crate) fn read_attachment(
 ) -> Result<AttachmentData, Error> {
     let ctx = format!("skin '{skin_name}', slot {slot_index}, attachment '{placeholder}'");
     let flags = input.read_u8(&ctx)?;
-    let name = if (flags & 8) != 0 {
-        input
-            .read_string_ref(strings, &ctx)?
-            .unwrap_or("")
-            .to_owned()
+    let name_ref = if (flags & 8) != 0 {
+        input.read_string_ref(strings, &ctx)?.unwrap_or("")
     } else {
-        placeholder.to_owned()
+        placeholder
     };
+    input.budget.charge_bytes(name_ref.len(), &ctx)?;
+    let name = name_ref.to_owned();
     let att_type = flags & 0x7;
     let att_id = id_alloc.next_attachment_id();
 
     match att_type {
         ATTACHMENT_REGION => {
-            let path = if (flags & 16) != 0 {
-                input
-                    .read_string_ref(strings, &ctx)?
-                    .unwrap_or("")
-                    .to_owned()
+            let path_ref = if (flags & 16) != 0 {
+                input.read_string_ref(strings, &ctx)?.unwrap_or("")
             } else {
-                name.clone()
+                name.as_str()
             };
+            input.budget.charge_bytes(path_ref.len(), &ctx)?;
+            let path = path_ref.to_owned();
             let color = if (flags & 32) != 0 {
                 rgba8888_to_color(input.read_u32_be(&ctx)?)
             } else {
@@ -219,14 +217,13 @@ pub(crate) fn read_attachment(
             }))
         }
         ATTACHMENT_MESH => {
-            let path = if (flags & 16) != 0 {
-                input
-                    .read_string_ref(strings, &ctx)?
-                    .unwrap_or("")
-                    .to_owned()
+            let path_ref = if (flags & 16) != 0 {
+                input.read_string_ref(strings, &ctx)?.unwrap_or("")
             } else {
-                name.clone()
+                name.as_str()
             };
+            input.budget.charge_bytes(path_ref.len(), &ctx)?;
+            let path = path_ref.to_owned();
             let color = if (flags & 32) != 0 {
                 rgba8888_to_color(input.read_u32_be(&ctx)?)
             } else {
@@ -292,14 +289,13 @@ pub(crate) fn read_attachment(
             }))
         }
         ATTACHMENT_LINKEDMESH => {
-            let path = if (flags & 16) != 0 {
-                input
-                    .read_string_ref(strings, &ctx)?
-                    .unwrap_or("")
-                    .to_owned()
+            let path_ref = if (flags & 16) != 0 {
+                input.read_string_ref(strings, &ctx)?.unwrap_or("")
             } else {
-                name.clone()
+                name.as_str()
             };
+            input.budget.charge_bytes(path_ref.len(), &ctx)?;
+            let path = path_ref.to_owned();
             let color = if (flags & 32) != 0 {
                 rgba8888_to_color(input.read_u32_be(&ctx)?)
             } else {
@@ -309,12 +305,16 @@ pub(crate) fn read_attachment(
             let inherit_timelines = (flags & 128) != 0;
             let source_slot_index = input.read_index(slot_count, &ctx)?;
             let source_skin_index = input.read_count(0, &ctx)?;
-            let source_name = input
-                .read_string_ref(strings, &ctx)?
-                .ok_or_else(|| Error::BinaryParse {
-                    message: format!("{ctx}: linked mesh missing source name"),
-                })?
-                .to_owned();
+            let source_name_ref =
+                input
+                    .read_string_ref(strings, &ctx)?
+                    .ok_or_else(|| Error::BinaryParse {
+                        message: format!("{ctx}: linked mesh missing source name"),
+                    })?;
+            input
+                .budget
+                .charge_bytes(placeholder.len() + source_name_ref.len(), &ctx)?;
+            let source_name = source_name_ref.to_owned();
             let (width, height) = if nonessential {
                 (
                     input.read_f32_be(&ctx)? * scale,

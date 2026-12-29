@@ -809,20 +809,20 @@ pub(crate) fn read_animation(
             let slot_index = input.read_index(slot_count, &anim_ctx)?;
             let att_count = input.read_count(3, &anim_ctx)?;
             for _ in 0..att_count {
-                let att_name = input.read_string_ref(strings, &anim_ctx)?.ok_or_else(|| {
-                    Error::BinaryParse {
+                let att_arc = input
+                    .read_string_ref_arc(strings, &anim_ctx)?
+                    .ok_or_else(|| Error::BinaryParse {
                         message: format!("{anim_ctx}: attachment timeline missing attachment name"),
-                    }
-                })?;
-                let attachment = skin.attachment(slot_index, att_name).ok_or_else(|| {
+                    })?;
+                let attachment = skin.attachment(slot_index, att_arc.as_ref()).ok_or_else(|| {
                     Error::BinaryParse {
                         message: format!(
-                            "{anim_ctx}: timeline attachment '{att_name}' not found in skin '{}' slot {slot_index}",
+                            "{anim_ctx}: timeline attachment '{}' not found in skin '{}' slot {slot_index}",
+                            att_arc,
                             skin.name()
                         ),
                     }
                 })?;
-                let att_arc: Arc<str> = Arc::from(att_name);
                 let tl_type = input.read_u8(&anim_ctx)?;
                 let frame_count = input.read_count(4, &anim_ctx)?;
                 check_timeline_budget(input, &timelines, &name)?;
@@ -921,7 +921,7 @@ pub(crate) fn read_animation(
                     ATTACHMENT_SEQUENCE => {
                         let seq_id = attachment.sequence_id().ok_or_else(|| Error::BinaryParse {
                             message: format!(
-                                "{anim_ctx}: sequence timeline targets attachment '{att_name}' without sequence"
+                                "{anim_ctx}: sequence timeline targets attachment '{att_arc}' without sequence"
                             ),
                         })?;
                         check_frame_budget::<SequenceFrame>(input, frame_count, &anim_ctx)?;

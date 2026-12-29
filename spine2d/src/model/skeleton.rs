@@ -490,7 +490,12 @@ impl SkeletonData {
     }
 
     pub(crate) fn ordered_constraint_entries(&self) -> std::borrow::Cow<'_, [SkinConstraintEntry]> {
-        if self.indices_built {
+        let total = self.ik_constraints.len()
+            + self.transform_constraints.len()
+            + self.path_constraints.len()
+            + self.physics_constraints.len()
+            + self.slider_constraints.len();
+        if self.indices_built && self.ordered_constraints.len() == total {
             std::borrow::Cow::Borrowed(&self.ordered_constraints)
         } else {
             std::borrow::Cow::Owned(self.compute_ordered_constraints())

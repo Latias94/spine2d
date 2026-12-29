@@ -345,8 +345,6 @@ pub(crate) fn resolve_linked_meshes<P>(
         for (step, &p_idx) in chain.iter().rev().enumerate() {
             let item = &items[p_idx];
             let (src_skin_idx, src_key) = resolve_source(skins, &pending[p_idx])?;
-            #[cfg(feature = "binary")]
-            let src_skin_name = Arc::clone(skins[src_skin_idx].name_arc());
 
             let (geometry, width, height, src_object_id) = {
                 let src_att = skins[src_skin_idx]
@@ -374,7 +372,7 @@ pub(crate) fn resolve_linked_meshes<P>(
             };
 
             // Named deviation U5 (spine-libgdx f83b75ea9): record cross-slot linked mesh slots
-            // on the timeline source mesh.
+            // on the direct timeline source mesh (matching SkeletonJson.cpp:569-581).
             if item.inherit_timelines
                 && item.slot_index != item.source_slot_index
                 && let Some(slot_map) = skins[src_skin_idx]
@@ -404,7 +402,7 @@ pub(crate) fn resolve_linked_meshes<P>(
                     linked_sources.insert(
                         dst_mesh.attachment_id,
                         LinkedMeshSource {
-                            skin_name: src_skin_name,
+                            skin_index: src_skin_idx,
                             slot_index: item.source_slot_index,
                             placeholder: Arc::from(src_key.as_str()),
                             inherit_timelines: item.inherit_timelines,
