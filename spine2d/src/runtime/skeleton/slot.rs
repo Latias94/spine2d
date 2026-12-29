@@ -7,7 +7,7 @@ use super::{Bone, Skeleton};
 
 /// Attachment selection, tint, sequence frame, and vertex deformation for a slot pose.
 /// The resolved attachment is shared with the skin through an `Arc`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct SlotPose {
     pub(crate) attachment: Option<Arc<AttachmentData>>,
     pub(crate) attachment_name: Option<Arc<str>>,
@@ -19,6 +19,30 @@ pub struct SlotPose {
     pub(crate) dark_color: [f32; 3],
 }
 
+impl Clone for SlotPose {
+    fn clone(&self) -> Self {
+        Self {
+            attachment: self.attachment.clone(),
+            attachment_name: self.attachment_name.clone(),
+            attachment_skin: self.attachment_skin.clone(),
+            sequence_index: self.sequence_index,
+            deform: self.deform.clone(),
+            color: self.color,
+            has_dark: self.has_dark,
+            dark_color: self.dark_color,
+        }
+    }
+    fn clone_from(&mut self, other: &Self) {
+        self.attachment = other.attachment.clone();
+        self.attachment_name = other.attachment_name.clone();
+        self.attachment_skin = other.attachment_skin.clone();
+        self.sequence_index = other.sequence_index;
+        self.deform.clone_from(&other.deform);
+        self.color = other.color;
+        self.has_dark = other.has_dark;
+        self.dark_color = other.dark_color;
+    }
+}
 impl SlotPose {
     pub(crate) fn from_data(data: &SlotData) -> Self {
         Self {
@@ -31,17 +55,6 @@ impl SlotPose {
             has_dark: data.setup_pose.has_dark,
             dark_color: data.setup_pose.dark_color,
         }
-    }
-
-    pub(crate) fn copy_from_in_place(&mut self, other: &Self) {
-        self.attachment = other.attachment.clone();
-        self.attachment_name = other.attachment_name.clone();
-        self.attachment_skin = other.attachment_skin.clone();
-        self.sequence_index = other.sequence_index;
-        self.deform.clone_from(&other.deform);
-        self.color = other.color;
-        self.has_dark = other.has_dark;
-        self.dark_color = other.dark_color;
     }
 
     /// Returns the selected skin placeholder name, if any.
@@ -111,7 +124,7 @@ impl SlotPose {
     }
 
     /// Assigns an attachment to this pose following upstream `SlotPose::setAttachment`:
-    /// - If the exact same attachment (`attachment_id`) is already set, this is a no-op and
+    /// - If the same shared attachment is already set, this is a no-op and
     ///   preserves `sequence_index` and `deform`.
     /// - Clears `deform` unless both old and new attachments are vertex attachments sharing the
     ///   same `timeline_attachment_id`.
@@ -124,9 +137,7 @@ impl SlotPose {
     ) {
         let same_attachment = match (&self.attachment, &new_attachment) {
             (None, None) => true,
-            (Some(old), Some(new)) => {
-                Arc::ptr_eq(old, new) && old.attachment_id() == new.attachment_id()
-            }
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
             _ => false,
         };
         if same_attachment {
@@ -235,9 +246,7 @@ impl Slot {
     }
 
     pub(crate) fn reset_constrained_pose(&mut self) {
-        if let Some(applied) = &mut self.pose.applied {
-            applied.copy_from_in_place(&self.pose.pose);
-        }
+        self.pose.reset_constrained();
     }
 
     // Ergonomic shortcuts

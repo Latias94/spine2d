@@ -778,11 +778,15 @@ fn triangles_from_doc(doc: &RenderDoc) -> Vec<Triangle> {
 }
 
 fn clamp_u8_from_f32(v: f32) -> u8 {
-    if !v.is_finite() {
-        return 0;
-    }
+    assert!(v.is_finite(), "non-finite vertex color channel: {v}");
     let x = (v.clamp(0.0, 1.0) * 255.0) as i32;
     x.clamp(0, 255) as u8
+}
+
+#[test]
+#[should_panic(expected = "non-finite vertex color channel")]
+fn packing_rejects_nonfinite_color_channels() {
+    pack_aarrggbb([1.0, 1.0, f32::NAN, 0.0]);
 }
 
 fn pack_aarrggbb(rgba: [f32; 4]) -> u32 {

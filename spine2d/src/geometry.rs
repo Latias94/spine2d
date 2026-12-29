@@ -37,9 +37,7 @@ impl Triangulator {
         );
 
         let needed = vertex_count.saturating_sub(2) * 3;
-        if self.triangles.capacity() < needed {
-            self.triangles.reserve(needed - self.triangles.capacity());
-        }
+        self.triangles.reserve(needed);
 
         while vertex_count > 3 {
             let mut previous = vertex_count - 1;
@@ -471,266 +469,96 @@ impl SkeletonClipper {
         uvs: &[f32],
         stride: usize,
     ) -> bool {
+        self.clip_triangles_inner(vertices, triangles, Some(uvs), stride)
+    }
+
+    /// Clips tightly packed positions using the same masks and triangles as [Self::clip_triangles].
+    pub fn clip_triangles_positions(&mut self, vertices: &[f32], triangles: &[u32]) -> bool {
+        self.clip_triangles_inner(vertices, triangles, None, 2)
+    }
+
+    fn clip_triangles_inner(
+        &mut self,
+        vertices: &[f32],
+        triangles: &[u32],
+        uvs: Option<&[f32]>,
+        stride: usize,
+    ) -> bool {
         self.clipped_vertices.clear();
         self.clipped_uvs.clear();
         self.clipped_triangles.clear();
-
         if !self.clipping || stride < 2 {
             return false;
         }
-
-        let mut index: u32 = 0;
-        let (tri_chunks, _) = triangles.as_chunks::<3>();
-
-        if self.active_polygons == 0 {
-            if !self.inverse {
-                // Degenerate normal clip mask has zero area: clip away all geometry.
-                return true;
-            }
-            // Degenerate inverse clip mask removes zero area: preserve all valid triangles.
-            for &[t0, t1, t2] in tri_chunks {
-                let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
-                    read_vertex_checked(vertices, uvs, t0, stride),
-                    read_vertex_checked(vertices, uvs, t1, stride),
-                    read_vertex_checked(vertices, uvs, t2, stride),
-                ) else {
-                    continue;
-                };
-                self.clipped_vertices
-                    .extend_from_slice(&[x1, y1, x2, y2, x3, y3]);
-                self.clipped_uvs
-                    .extend_from_slice(&[u1, v1, u2, v2, u3, v3]);
-                self.clipped_triangles.push(index);
-                self.clipped_triangles.push(index + 1);
-                self.clipped_triangles.push(index + 2);
-                index += 3;
-            }
+        if self.active_polygons == 0 && !self.inverse {
             return true;
         }
 
-        if self.inverse {
-            for &[t0, t1, t2] in tri_chunks {
-                let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
-                    read_vertex_checked(vertices, uvs, t0, stride),
-                    read_vertex_checked(vertices, uvs, t1, stride),
-                    read_vertex_checked(vertices, uvs, t2, stride),
-                ) else {
-                    continue;
-                };
-
-                let d0 = y2 - y3;
-                let d1 = x3 - x2;
-                let d2 = x1 - x3;
-                let d4 = y3 - y1;
-                let denom = d0 * d2 - d1 * d4;
-                if !denom.is_finite() || denom.abs() <= 1e-12 {
-                    continue;
-                }
-                let d = 1.0 / denom;
-
-                clip_inverse(
-                    &mut self.inverse_vertices,
-                    &mut self.clip_output,
-                    &mut self.scratch,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x3,
-                    y3,
-                    &self.clipping_polygons[0],
-                );
-                if self.inverse_vertices.is_empty() {
-                    continue;
-                }
-
-                let mut offset = 0usize;
-                while offset < self.inverse_vertices.len() {
-                    let polygon_size = self.inverse_vertices[offset] as usize;
-                    offset += 1;
-                    let vertex_count = polygon_size / 2;
-
-                    let s = self.clipped_vertices.len();
-                    self.clipped_vertices.resize(s + polygon_size, 0.0);
-                    self.clipped_uvs.resize(s + polygon_size, 0.0);
-
-                    let fragment = &self.inverse_vertices[offset..offset + polygon_size];
-                    let (frag_pts, _) = fragment.as_chunks::<2>();
-                    for (ii, &[x, y]) in frag_pts.iter().enumerate() {
-                        let write = s + ii * 2;
-                        self.clipped_vertices[write] = x;
-                        self.clipped_vertices[write + 1] = y;
-
-                        let c0 = x - x3;
-                        let c1 = y - y3;
-                        let a = (d0 * c0 + d1 * c1) * d;
-                        let b = (d4 * c0 + d2 * c1) * d;
-                        let c = 1.0 - a - b;
-                        self.clipped_uvs[write] = u1 * a + u2 * b + u3 * c;
-                        self.clipped_uvs[write + 1] = v1 * a + v2 * b + v3 * c;
-                    }
-
-                    let tris_needed = 3 * vertex_count.saturating_sub(2);
-                    self.clipped_triangles.reserve(tris_needed);
-                    for ii in 1..vertex_count.saturating_sub(1) {
-                        self.clipped_triangles.push(index);
-                        self.clipped_triangles.push(index + ii as u32);
-                        self.clipped_triangles.push(index + ii as u32 + 1);
-                    }
-                    index += vertex_count as u32;
-                    offset += polygon_size;
-                }
-            }
-            return true;
-        }
-
-        let mut any_clipped = false;
-        let polygons_count = self.active_polygons;
-        'outer: for &[t0, t1, t2] in tri_chunks {
-            let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) = (
-                read_vertex_checked(vertices, uvs, t0, stride),
-                read_vertex_checked(vertices, uvs, t1, stride),
-                read_vertex_checked(vertices, uvs, t2, stride),
-            ) else {
+        let read = |vertex: u32| {
+            let offset = (vertex as usize).checked_mul(stride)?;
+            let x = *vertices.get(offset)?;
+            let y = *vertices.get(offset.checked_add(1)?)?;
+            let (u, v) = if let Some(uvs) = uvs {
+                let uv = (vertex as usize).checked_mul(2)?;
+                (*uvs.get(uv)?, *uvs.get(uv.checked_add(1)?)?)
+            } else {
+                (0.0, 0.0)
+            };
+            Some((x, y, u, v))
+        };
+        let mut any_clipped = self.inverse;
+        for &[t0, t1, t2] in triangles.as_chunks::<3>().0 {
+            let (Some((x1, y1, u1, v1)), Some((x2, y2, u2, v2)), Some((x3, y3, u3, v3))) =
+                (read(t0), read(t1), read(t2))
+            else {
                 continue;
             };
-            let (mut d0, mut d1, mut d2, mut d4, mut d) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
-
-            for p in 0..polygons_count {
-                let s = self.clipped_vertices.len();
-                let was_clipped = clip_triangle(
-                    &mut self.clip_output,
-                    &mut self.scratch,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x3,
-                    y3,
-                    &self.clipping_polygons[p],
-                );
-
-                if was_clipped {
-                    any_clipped = true;
-                    if self.clip_output.is_empty() {
-                        continue;
-                    }
-
-                    if d == 0.0 {
-                        d0 = y2 - y3;
-                        d1 = x3 - x2;
-                        d2 = x1 - x3;
-                        d4 = y3 - y1;
-                        let denom = d0 * d2 - d1 * d4;
-                        if !denom.is_finite() || denom.abs() <= 1e-12 {
-                            continue 'outer;
+            let d0 = y2 - y3;
+            let d1 = x3 - x2;
+            let d2 = x1 - x3;
+            let d4 = y3 - y1;
+            let denom = d0 * d2 - d1 * d4;
+            if !denom.is_finite() || denom.abs() <= 1e-12 {
+                any_clipped = true;
+                continue;
+            }
+            let d = denom.recip();
+            let original = [x1, y1, x2, y2, x3, y3];
+            let mut emit = |fragment: &[f32], unchanged: bool| {
+                let index = (self.clipped_vertices.len() / 2) as u32;
+                self.clipped_vertices.extend_from_slice(fragment);
+                let points = fragment.as_chunks::<2>().0;
+                if uvs.is_some() {
+                    if unchanged {
+                        self.clipped_uvs
+                            .extend_from_slice(&[u1, v1, u2, v2, u3, v3]);
+                    } else {
+                        self.clipped_uvs.reserve(fragment.len());
+                        for &[x, y] in points {
+                            let c0 = x - x3;
+                            let c1 = y - y3;
+                            let a = (d0 * c0 + d1 * c1) * d;
+                            let b = (d4 * c0 + d2 * c1) * d;
+                            let c = 1.0 - a - b;
+                            self.clipped_uvs.push(u1 * a + u2 * b + u3 * c);
+                            self.clipped_uvs.push(v1 * a + v2 * b + v3 * c);
                         }
-                        d = 1.0 / denom;
                     }
-
-                    let clip_output_count = self.clip_output.len() / 2;
-                    self.clipped_vertices.resize(s + clip_output_count * 2, 0.0);
-                    self.clipped_uvs.resize(s + clip_output_count * 2, 0.0);
-
-                    let mut write = s;
-                    let (out_pts, _) = self.clip_output.as_chunks::<2>();
-                    for &[x, y] in out_pts {
-                        self.clipped_vertices[write] = x;
-                        self.clipped_vertices[write + 1] = y;
-
-                        let c0 = x - x3;
-                        let c1 = y - y3;
-                        let a = (d0 * c0 + d1 * c1) * d;
-                        let b = (d4 * c0 + d2 * c1) * d;
-                        let c = 1.0 - a - b;
-                        self.clipped_uvs[write] = u1 * a + u2 * b + u3 * c;
-                        self.clipped_uvs[write + 1] = v1 * a + v2 * b + v3 * c;
-                        write += 2;
-                    }
-
-                    let clip_output_count_minus1 = clip_output_count - 1;
-                    self.clipped_triangles
-                        .reserve(3 * clip_output_count_minus1.saturating_sub(1));
-                    for ii in 1..clip_output_count_minus1 {
-                        self.clipped_triangles.push(index);
-                        self.clipped_triangles.push(index + ii as u32);
-                        self.clipped_triangles.push(index + ii as u32 + 1);
-                    }
-                    index += clip_output_count as u32;
-                } else {
-                    self.clipped_vertices.resize(s + 6, 0.0);
-                    self.clipped_uvs.resize(s + 6, 0.0);
-
-                    self.clipped_vertices[s] = x1;
-                    self.clipped_vertices[s + 1] = y1;
-                    self.clipped_vertices[s + 2] = x2;
-                    self.clipped_vertices[s + 3] = y2;
-                    self.clipped_vertices[s + 4] = x3;
-                    self.clipped_vertices[s + 5] = y3;
-
-                    self.clipped_uvs[s] = u1;
-                    self.clipped_uvs[s + 1] = v1;
-                    self.clipped_uvs[s + 2] = u2;
-                    self.clipped_uvs[s + 3] = v2;
-                    self.clipped_uvs[s + 4] = u3;
-                    self.clipped_uvs[s + 5] = v3;
-
-                    self.clipped_triangles.push(index);
-                    self.clipped_triangles.push(index + 1);
-                    self.clipped_triangles.push(index + 2);
-                    index += 3;
-                    continue 'outer;
                 }
-            }
-        }
-
-        any_clipped
-    }
-
-    /// Clips triangles without UVs (used for bounds computation) into `clipped_vertices()`.
-    pub fn clip_triangles_positions(&mut self, vertices: &[f32], triangles: &[u32]) -> bool {
-        self.clipped_vertices.clear();
-        self.clipped_triangles.clear();
-
-        if !self.clipping {
-            return false;
-        }
-
-        let mut index: u32 = 0;
-        let (tri_chunks, _) = triangles.as_chunks::<3>();
-
-        if self.active_polygons == 0 {
-            if !self.inverse {
-                return true;
-            }
-            for &[t0, t1, t2] in tri_chunks {
-                let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
-                    read_pos_checked(vertices, t0),
-                    read_pos_checked(vertices, t1),
-                    read_pos_checked(vertices, t2),
-                ) else {
-                    continue;
-                };
-                self.clipped_vertices
-                    .extend_from_slice(&[x1, y1, x2, y2, x3, y3]);
-                self.clipped_triangles.push(index);
-                self.clipped_triangles.push(index + 1);
-                self.clipped_triangles.push(index + 2);
-                index += 3;
-            }
-            return true;
-        }
-
-        if self.inverse {
-            for &[t0, t1, t2] in tri_chunks {
-                let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
-                    read_pos_checked(vertices, t0),
-                    read_pos_checked(vertices, t1),
-                    read_pos_checked(vertices, t2),
-                ) else {
-                    continue;
-                };
-
+                self.clipped_triangles
+                    .reserve(3 * points.len().saturating_sub(2));
+                for i in 1..points.len().saturating_sub(1) {
+                    self.clipped_triangles.extend_from_slice(&[
+                        index,
+                        index + i as u32,
+                        index + i as u32 + 1,
+                    ]);
+                }
+            };
+            if self.active_polygons == 0 {
+                // An empty inverse mask removes nothing.
+                emit(&original, true);
+            } else if self.inverse {
                 clip_inverse(
                     &mut self.inverse_vertices,
                     &mut self.clip_output,
@@ -743,96 +571,37 @@ impl SkeletonClipper {
                     y3,
                     &self.clipping_polygons[0],
                 );
-                let mut offset = 0usize;
-                while offset < self.inverse_vertices.len() {
-                    let polygon_size = self.inverse_vertices[offset] as usize;
-                    offset += 1;
-                    let vertex_count = polygon_size / 2;
-                    self.clipped_vertices
-                        .extend_from_slice(&self.inverse_vertices[offset..offset + polygon_size]);
-                    for ii in 1..vertex_count.saturating_sub(1) {
-                        self.clipped_triangles.push(index);
-                        self.clipped_triangles.push(index + ii as u32);
-                        self.clipped_triangles.push(index + ii as u32 + 1);
-                    }
-                    index += vertex_count as u32;
-                    offset += polygon_size;
+                let mut fragments = self.inverse_vertices.as_slice();
+                while let Some((&size, rest)) = fragments.split_first() {
+                    let (fragment, next) = rest.split_at(size as usize);
+                    emit(fragment, false);
+                    fragments = next;
                 }
-            }
-            return true;
-        }
-
-        let mut any_clipped = false;
-        let polygons_count = self.active_polygons;
-        'outer: for &[t0, t1, t2] in tri_chunks {
-            let (Some((x1, y1)), Some((x2, y2)), Some((x3, y3))) = (
-                read_pos_checked(vertices, t0),
-                read_pos_checked(vertices, t1),
-                read_pos_checked(vertices, t2),
-            ) else {
-                continue;
-            };
-
-            for p in 0..polygons_count {
-                let was_clipped = clip_triangle(
-                    &mut self.clip_output,
-                    &mut self.scratch,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x3,
-                    y3,
-                    &self.clipping_polygons[p],
-                );
-                if was_clipped {
+            } else {
+                for polygon in &self.clipping_polygons[..self.active_polygons] {
+                    if !clip_triangle(
+                        &mut self.clip_output,
+                        &mut self.scratch,
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        x3,
+                        y3,
+                        polygon,
+                    ) {
+                        emit(&original, true);
+                        break;
+                    }
                     any_clipped = true;
-                    if self.clip_output.is_empty() {
-                        continue;
+                    if !self.clip_output.is_empty() {
+                        emit(&self.clip_output, false);
                     }
-                    let count = self.clip_output.len() / 2;
-                    self.clipped_vertices.extend_from_slice(&self.clip_output);
-                    for ii in 1..count.saturating_sub(1) {
-                        self.clipped_triangles.push(index);
-                        self.clipped_triangles.push(index + ii as u32);
-                        self.clipped_triangles.push(index + ii as u32 + 1);
-                    }
-                    index += count as u32;
-                } else {
-                    self.clipped_vertices
-                        .extend_from_slice(&[x1, y1, x2, y2, x3, y3]);
-                    self.clipped_triangles.push(index);
-                    self.clipped_triangles.push(index + 1);
-                    self.clipped_triangles.push(index + 2);
-                    index += 3;
-                    continue 'outer;
                 }
             }
         }
         any_clipped
     }
-}
-
-#[inline]
-fn read_vertex_checked(
-    vertices: &[f32],
-    uvs: &[f32],
-    vertex: u32,
-    stride: usize,
-) -> Option<(f32, f32, f32, f32)> {
-    let v_off = (vertex as usize).checked_mul(stride)?;
-    let uv_off = (vertex as usize).checked_mul(2)?;
-    let x = *vertices.get(v_off)?;
-    let y = *vertices.get(v_off.checked_add(1)?)?;
-    let u = *uvs.get(uv_off)?;
-    let v = *uvs.get(uv_off.checked_add(1)?)?;
-    Some((x, y, u, v))
-}
-
-#[inline]
-fn read_pos_checked(vertices: &[f32], vertex: u32) -> Option<(f32, f32)> {
-    let p = (vertex as usize).checked_mul(2)?;
-    Some((*vertices.get(p)?, *vertices.get(p.checked_add(1)?)?))
 }
 
 /// Ensures `polygon` is wound clockwise and returns whether it is convex (including `#3206`
@@ -1112,10 +881,7 @@ fn clip_inverse(
     if polygon.len() < 4 {
         return;
     }
-    let reserve_needed = polygon.len() * 3;
-    if inverse_vertices.capacity() < reserve_needed {
-        inverse_vertices.reserve(reserve_needed - inverse_vertices.capacity());
-    }
+    inverse_vertices.reserve(polygon.len() * 3);
 
     let (mut input, mut output): (&mut Vec<f32>, &mut Vec<f32>) = if polygon.len() % 4 >= 2 {
         (clip_output, scratch)

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::geometry::SkeletonClipper;
@@ -77,11 +78,12 @@ impl DrawList {
 /// Configuration controlling draw-call batching inside [`SkeletonRenderer`].
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct DrawListOptions {
-    /// When `true`, splits batches whenever adjacent slots differ in light/dark vertex tint or
-    /// would exceed `u16::MAX` indices (matching upstream `spine-cpp` `SkeletonRenderer` command
-    /// grouping for render-oracle diagnostics). Defaults to `false` for optimal GPU batching.
+    /// Splits batches when adjacent slots differ in light or dark vertex tint.
     pub batch_by_color: bool,
     /// Optional per-draw index count ceiling (`None` uses full `u32` range).
+    /// Rounded down to a multiple of three with a minimum of three to preserve triangles.
+    /// Merges may reach the limit, except for the exact [Self::oracle_compatible] settings,
+    /// which require a combined count strictly below 65,535.
     pub max_indices_per_draw: Option<usize>,
 }
 
@@ -104,6 +106,8 @@ pub struct SkeletonRenderer {
     world_positions: Vec<f32>,
     uvs_scratch: Vec<f32>,
     path_buf: String,
+    fallback_asset: Option<crate::SkeletonDataId>,
+    fallback_paths: HashSet<Arc<str>>,
 }
 
 impl Default for SkeletonRenderer {
@@ -126,6 +130,8 @@ impl SkeletonRenderer {
             world_positions: Vec::new(),
             uvs_scratch: Vec::new(),
             path_buf: String::new(),
+            fallback_asset: None,
+            fallback_paths: HashSet::new(),
         }
     }
 
@@ -147,6 +153,10 @@ impl SkeletonRenderer {
 
     /// Appends draw calls for `skeleton` into `out` without clearing existing vertices/draws.
     pub fn append(&mut self, skeleton: &Skeleton, atlas: Option<&Atlas>, out: &mut DrawList) {
+        if self.fallback_asset != Some(skeleton.data().id()) {
+            self.fallback_paths.clear();
+            self.fallback_asset = Some(skeleton.data().id());
+        }
         let v_flipped = atlas.is_some_and(Atlas::is_v_flipped);
         self.clipper.clip_end();
         let mut clip_end_slot: Option<usize> = None;
@@ -208,7 +218,12 @@ impl SkeletonRenderer {
                             texture_path,
                             uvs,
                             premultiplied_alpha,
-                        } = resolve_region_material(atlas, atlas_region_opt, attachment_path);
+                        } = resolve_region_material(
+                            &mut self.fallback_paths,
+                            atlas,
+                            atlas_region_opt,
+                            attachment_path,
+                        );
 
                         let light_unpma = multiply_rgba(
                             multiply_rgba(skeleton.color(), slot_color),
@@ -356,7 +371,7 @@ impl SkeletonRenderer {
                             texture_path,
                             region_and_page: atlas_region_and_page,
                             premultiplied_alpha: pma,
-                        } = resolve_mesh_material(atlas, attachment_path);
+                        } = resolve_mesh_material(&mut self.fallback_paths, atlas, attachment_path);
 
                         let light_unpma =
                             multiply_rgba(multiply_rgba(skeleton.color(), slot_color), mesh.color);
@@ -484,6 +499,15 @@ pub fn append_draw_list_with_atlas(out: &mut DrawList, skeleton: &Skeleton, atla
     renderer.append(skeleton, Some(atlas), out);
 }
 
+fn shared_path(paths: &mut HashSet<Arc<str>>, path: &str) -> Arc<str> {
+    if let Some(shared) = paths.get(path) {
+        return Arc::clone(shared);
+    }
+    let shared: Arc<str> = Arc::from(path);
+    paths.insert(Arc::clone(&shared));
+    shared
+}
+
 struct RegionMaterial {
     atlas_id: Option<AtlasId>,
     page_index: Option<usize>,
@@ -502,6 +526,7 @@ struct MeshMaterial<'a> {
 
 #[inline]
 fn resolve_region_material(
+    paths: &mut HashSet<Arc<str>>,
     atlas: Option<&Atlas>,
     atlas_region_opt: Option<&AtlasRegion>,
     fallback_path: &str,
@@ -516,7 +541,7 @@ fn resolve_region_material(
             let path = atlas
                 .page_path_arc(page_idx)
                 .cloned()
-                .unwrap_or_else(|| Arc::<str>::from(page.texture_path.as_str()));
+                .unwrap_or_else(|| shared_path(paths, page.texture_path.as_str()));
             return RegionMaterial {
                 atlas_id: Some(atlas.id()),
                 page_index: Some(page_idx),
@@ -529,14 +554,18 @@ fn resolve_region_material(
     RegionMaterial {
         atlas_id: None,
         page_index: None,
-        texture_path: Arc::<str>::from(fallback_path),
+        texture_path: shared_path(paths, fallback_path),
         uvs: FALLBACK_UVS,
         premultiplied_alpha: false,
     }
 }
 
 #[inline]
-fn resolve_mesh_material<'a>(atlas: Option<&'a Atlas>, attachment_path: &str) -> MeshMaterial<'a> {
+fn resolve_mesh_material<'a>(
+    paths: &mut HashSet<Arc<str>>,
+    atlas: Option<&'a Atlas>,
+    attachment_path: &str,
+) -> MeshMaterial<'a> {
     if let Some(atlas) = atlas
         && let Some(atlas_region) = atlas.find_region(attachment_path)
     {
@@ -548,7 +577,7 @@ fn resolve_mesh_material<'a>(atlas: Option<&'a Atlas>, attachment_path: &str) ->
             let path = atlas
                 .page_path_arc(page_idx)
                 .cloned()
-                .unwrap_or_else(|| Arc::<str>::from(page.texture_path.as_str()));
+                .unwrap_or_else(|| shared_path(paths, page.texture_path.as_str()));
             return MeshMaterial {
                 atlas_id: Some(atlas.id()),
                 page_index: Some(page_idx),
@@ -561,7 +590,7 @@ fn resolve_mesh_material<'a>(atlas: Option<&'a Atlas>, attachment_path: &str) ->
     MeshMaterial {
         atlas_id: None,
         page_index: None,
-        texture_path: Arc::<str>::from(attachment_path),
+        texture_path: shared_path(paths, attachment_path),
         region_and_page: None,
         premultiplied_alpha: false,
     }
@@ -666,9 +695,7 @@ fn append_indices_and_draw(
         return;
     }
 
-    let chunk_limit = options
-        .max_indices_per_draw
-        .map(|max| if max >= 3 { (max / 3) * 3 } else { max.max(1) });
+    let chunk_limit = options.max_indices_per_draw.map(|max| (max.max(3) / 3) * 3);
     let mut offset = 0usize;
     while offset < indices.len() {
         let take = match chunk_limit {
@@ -687,9 +714,12 @@ fn append_indices_and_draw(
         let mut merged = false;
         if let Some(last) = out.draws.last_mut() {
             let expected = last.first_index + last.index_count;
-            let within_index_limit = options
-                .max_indices_per_draw
-                .is_none_or(|max| last.index_count + slice.len() <= max);
+            let combined = last.index_count + slice.len();
+            let within_index_limit = if *options == DrawListOptions::oracle_compatible() {
+                combined < 0xffff
+            } else {
+                chunk_limit.is_none_or(|max| combined <= max)
+            };
             let colors_match = if options.batch_by_color {
                 let last_first = out.indices[last.first_index] as usize;
                 let first_new = out.indices[first_index] as usize;
@@ -840,5 +870,78 @@ fn slot_dark_color_rgba(
         ]
     } else {
         [dc[0], dc[1], dc[2], 0.0]
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn draw_limits_preserve_triangles_and_only_oracle_merges_are_strict() {
+        let mut out = DrawList::new();
+        let mut append = |options: DrawListOptions, first: usize, second: usize| {
+            out.clear();
+            out.vertices.push(Vertex {
+                position: [0.0; 2],
+                uv: [0.0; 2],
+                color: [1.0; 4],
+                dark_color: [0.0; 4],
+            });
+            for count in [first, second] {
+                append_indices_and_draw(
+                    &mut out,
+                    &options,
+                    0,
+                    None,
+                    None,
+                    Arc::from("a"),
+                    BlendMode::Normal,
+                    false,
+                    &vec![0; count],
+                );
+            }
+            out.draws
+                .iter()
+                .map(|draw| draw.index_count)
+                .collect::<Vec<_>>()
+        };
+        for max in 0..6 {
+            assert_eq!(
+                append(
+                    DrawListOptions {
+                        batch_by_color: false,
+                        max_indices_per_draw: Some(max)
+                    },
+                    6,
+                    3
+                ),
+                [3, 3, 3]
+            );
+        }
+        let oracle = DrawListOptions::oracle_compatible();
+        assert_eq!(append(oracle, 65532, 3), [65532, 3]);
+        assert_eq!(
+            append(
+                DrawListOptions {
+                    batch_by_color: false,
+                    ..oracle
+                },
+                65532,
+                3
+            ),
+            [65535]
+        );
+        assert_eq!(
+            append(
+                DrawListOptions {
+                    batch_by_color: true,
+                    max_indices_per_draw: Some(6)
+                },
+                3,
+                3
+            ),
+            [6]
+        );
     }
 }

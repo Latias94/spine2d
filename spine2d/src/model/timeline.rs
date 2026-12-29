@@ -103,6 +103,12 @@ pub const fn event_property_id() -> u64 {
     property_id(PropertyKind::Event, 0)
 }
 
+/// Returns the shared property ID for all physics reset timelines.
+#[inline]
+pub const fn physics_reset_property_id() -> u64 {
+    property_id(PropertyKind::PhysicsConstraintReset, 0)
+}
+
 /// Encodes a deform property using the low 26 bits of the slot index and the full vertex ID.
 #[inline]
 pub const fn deform_property_id(slot_index: usize, vertex_attachment_id: u32) -> u64 {
@@ -951,10 +957,7 @@ impl Timeline {
                     t.constraint_index,
                 )),
             },
-            Self::PhysicsReset(t) => TimelinePropertyIds::one(signed_property_id(
-                PropertyKind::PhysicsConstraintReset,
-                t.constraint_index,
-            )),
+            Self::PhysicsReset(_) => TimelinePropertyIds::one(physics_reset_property_id()),
             Self::SliderTime(t) => TimelinePropertyIds::one(property_id(
                 PropertyKind::SliderTime,
                 t.constraint_index as u32,

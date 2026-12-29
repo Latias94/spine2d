@@ -1101,6 +1101,12 @@ fn physics_reset_timelines_share_one_property_slot() {
         Vec::new(),
         Some(skeleton_data.id()),
     ));
+    for timeline in animation.timelines() {
+        assert_eq!(
+            timeline.property_ids().as_slice(),
+            &[crate::physics_reset_property_id()]
+        );
+    }
     skeleton_data.animations = vec![animation];
     skeleton_data.rebuild_indices();
     let state_data = AnimationStateData::new(data.clone());

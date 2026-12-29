@@ -184,3 +184,27 @@ fn sequence_timeline_applies_to_cross_slot_linked_mesh_timeline_slots() {
     assert_eq!(skeleton.slots[0].sequence_index(), -1);
     assert_eq!(skeleton.slots[1].sequence_index(), -1);
 }
+
+#[test]
+fn sequence_at_thirty_fps_uses_cpp_float_quotient_before_epsilon() {
+    let rig = CROSS_SLOT_LINKED_MESH_SEQUENCE.replace(
+        r#""time": 0.25, "mode": "hold", "index": 2, "delay": 0.1"#,
+        r#""time": 0, "mode": "loop", "index": 0, "delay": 0.033333335"#,
+    );
+    let data = SkeletonData::from_json_str(&rig).unwrap();
+    let mut skeleton = Skeleton::new(data.clone());
+    data.find_animation("sequence").unwrap().apply(
+        &mut skeleton,
+        0.0,
+        32.1,
+        false,
+        None,
+        1.0,
+        MixFrom::Setup,
+        false,
+        false,
+        false,
+    );
+    // The f32 quotient is 962.9998779. Widening before division would select step 963.
+    assert_eq!(skeleton.slots[0].sequence_index(), 962 % 3);
+}

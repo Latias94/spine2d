@@ -111,7 +111,7 @@ fn animation_state_hardening_guards_listeners_unwind_tracks_delay_and_deep_mix_c
     h.set_delay(&mut state, f32::NAN);
     assert!(!h.entry(&state).unwrap().delay().is_nan());
 
-    // 5. Caught panic inside a listener must not permanently wedge drain_disabled.
+    // 5. Caught panic inside a listener must not permanently block dispatch.
     let mut panic_state = AnimationState::new(AnimationStateData::new(Arc::clone(&data)));
     panic_state.set_listener(
         |_: &mut AnimationState, _: TrackEntryHandle, ev: &AnimationStateEvent| {
@@ -577,5 +577,217 @@ mod json_hardening {
         skel.set_attachment("bb", Some("other")).unwrap();
         skel.update_world_transform(Physics::None);
         assert!(bounds.contains_point(&skel, 5.0, 5.0).is_none());
+    }
+}
+
+#[test]
+fn scoped_event_capture_preserves_fifo_across_nested_commands_and_unwind() {
+    let mut state = AnimationState::new(AnimationStateData::new(Arc::default()));
+    let animation = Arc::new(Animation::new("a"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    state.set_listener(
+        move |s: &mut AnimationState, _: TrackEntryHandle, _: &AnimationStateEvent| {
+            if observed.fetch_add(1, Ordering::Relaxed) == 0 {
+                s.enable_queue();
+                s.set_animation(1, Animation::new("b"), false).unwrap();
+                let mut nested = Vec::new();
+                s.flush_events(&mut nested);
+                assert!(nested.is_empty());
+            }
+        },
+    );
+    let mut records = Vec::new();
+    let mut inner = Vec::new();
+    let h = state.capture_events(&mut records, |s| {
+        let h = s.capture_events(&mut inner, |s| {
+            s.set_animation(0, &animation, false).unwrap()
+        });
+        assert!(inner.is_empty());
+        let mut guard: spine2d::EventQueueGuard<'_> = s.defer_events();
+        guard.clear_track(0);
+        guard.flush_events(&mut inner);
+        assert!(inner.is_empty());
+        h
+    });
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0].entry, h);
+    assert!(matches!(records[0].event, AnimationStateEvent::Start));
+    assert!(matches!(records[1].event, AnimationStateEvent::End));
+    assert!(matches!(records[2].event, AnimationStateEvent::Dispose));
+    assert_eq!(records[3].animation_name(), "b");
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| state.capture_events(
+            &mut records,
+            |s| {
+                s.clear_tracks();
+                panic!("abort command batch");
+            }
+        )))
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    state.disable_queue();
+    state.capture_events(&mut records, |s| {
+        s.set_animation(0, &animation, false).unwrap()
+    });
+    assert_eq!(records.len(), 4);
+    state.enable_queue();
+    state.flush_events(&mut records);
+    assert_eq!(records.len(), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 7);
+}
+
+#[test]
+fn panicking_listeners_are_restored_unless_explicitly_replaced_or_removed() {
+    let mut state = AnimationState::new(AnimationStateData::new(Arc::default()));
+    let mut scope = state.defer_events();
+    let handle = scope.set_animation(0, Animation::new("a"), false).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    handle.set_listener(
+        &mut scope,
+        move |_: &mut AnimationState, _: TrackEntryHandle, _: &AnimationStateEvent| {
+            if observed.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("entry");
+            }
+        },
+    );
+    assert!(catch_unwind(AssertUnwindSafe(|| scope.flush_events(&mut Vec::new()))).is_err());
+    let replaced = Arc::new(AtomicUsize::new(0));
+    let counter = replaced.clone();
+    state.set_listener(
+        move |s: &mut AnimationState, h: TrackEntryHandle, _: &AnimationStateEvent| {
+            h.clear_listener(s);
+            let counter = counter.clone();
+            s.set_listener(
+                move |_: &mut AnimationState, _: TrackEntryHandle, _: &AnimationStateEvent| {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+            panic!("state");
+        },
+    );
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| state.set_animation(
+            0,
+            Animation::new("b"),
+            false
+        )))
+        .is_err()
+    );
+    state.clear_tracks();
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert_eq!(replaced.load(Ordering::Relaxed), 5);
+}
+
+#[test]
+fn lifecycle_panics_restore_state_listener_and_allow_entry_reclamation() {
+    for manual in [false, true] {
+        for on_end in [false, true] {
+            let mut state = AnimationState::new(AnimationStateData::new(Arc::default()));
+            state.set_manual_track_entry_disposal(manual);
+            let animation = Arc::new(Animation::new("a"));
+            let h = state.set_animation(0, &animation, false).unwrap();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let observed = calls.clone();
+            state.set_listener(
+                move |_: &mut AnimationState, _: TrackEntryHandle, ev: &AnimationStateEvent| {
+                    if matches!(ev, AnimationStateEvent::Start) {
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if matches!(
+                        (ev, on_end),
+                        (AnimationStateEvent::End, true) | (AnimationStateEvent::Dispose, false)
+                    ) {
+                        panic!("lifecycle");
+                    }
+                },
+            );
+            assert!(catch_unwind(AssertUnwindSafe(|| state.clear_track(0))).is_err());
+            assert_eq!(h.entry(&state).is_some(), manual);
+            if manual {
+                state.dispose_track_entry(h);
+            }
+            assert!(h.entry(&state).is_none());
+            assert_eq!(Arc::strong_count(&animation), 1);
+            state.set_animation(0, &animation, false).unwrap();
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+        }
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn rebind_dispatches_old_lifecycle_only_after_installing_the_new_asset() {
+    let rig = r#"{"bones":[{"name":"root"}],"animations":{"idle":{}}}"#;
+    let old = SkeletonData::from_json_str(rig).unwrap();
+    let new = SkeletonData::from_json_str(rig).unwrap();
+    let mut state = AnimationState::new(AnimationStateData::new(old));
+    state.set_animation(0, "idle", false).unwrap();
+    state.set_listener(
+        |s: &mut AnimationState, h: TrackEntryHandle, event: &AnimationStateEvent| {
+            if matches!(event, AnimationStateEvent::End) {
+                let stale = h.entry(s).unwrap().animation_arc().clone();
+                assert!(matches!(
+                    s.add_animation(0, stale, false, 0.0),
+                    Err(Error::SkeletonDataMismatch { .. })
+                ));
+                s.set_animation(0, "idle", false).unwrap();
+            }
+        },
+    );
+    state.rebind_data(AnimationStateData::new(new.clone()));
+    let current = state.track(0).unwrap().entry(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        current.animation_arc(),
+        new.find_animation("idle").unwrap()
+    ));
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn bounds_reject_matching_slot_and_attachment_ids_from_another_asset() {
+    let load = || {
+        let data = SkeletonData::from_json_str(r#"{"bones":[{"name":"root"}],"slots":[{"name":"s","bone":"root","attachment":"box"}],"skins":{"default":{"s":{"box":{"type":"boundingbox","vertexCount":4,"vertices":[0,0,10,0,10,10,0,10]}}}}}"#).unwrap();
+        let mut skeleton = Skeleton::new(data);
+        skeleton.update_world_transform(spine2d::Physics::None);
+        skeleton
+    };
+    let (first, second) = (load(), load());
+    let mut bounds = spine2d::SkeletonBounds::new();
+    bounds.update(&first, true);
+    assert!(bounds.contains_point(&first, 5.0, 5.0).is_some());
+    assert!(
+        bounds
+            .intersects_segment(&first, -1.0, 5.0, 11.0, 5.0)
+            .is_some()
+    );
+    assert!(bounds.contains_point(&second, 5.0, 5.0).is_none());
+    assert!(
+        bounds
+            .intersects_segment(&second, -1.0, 5.0, 11.0, 5.0)
+            .is_none()
+    );
+}
+
+#[test]
+fn both_clipping_paths_drop_degenerate_triangles_and_emit_the_same_fragments() {
+    let vertices = [-1.0, 1.0, 1.0, 1.0, 3.0, 1.0, 1.0, 3.0];
+    for inverse in [false, true] {
+        let mut clipper = SkeletonClipper::new();
+        assert!(clipper.clip_start(&[0.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.0, 2.0], true, inverse));
+        let triangles = [0, 1, 2, 0, 2, 3];
+        clipper.clip_triangles(&vertices, &triangles, &vertices, 2);
+        let positions = clipper.clipped_vertices().to_vec();
+        let indices = clipper.clipped_triangles().to_vec();
+        assert!(!indices.is_empty());
+        clipper.clip_triangles_positions(&vertices, &triangles);
+        assert_eq!(positions, clipper.clipped_vertices());
+        assert_eq!(indices, clipper.clipped_triangles());
+        assert!(clipper.clipped_uvs().is_empty());
+        clipper.clip_triangles_positions(&vertices, &triangles[3..]);
+        assert_eq!(positions, clipper.clipped_vertices());
     }
 }

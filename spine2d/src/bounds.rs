@@ -1,5 +1,5 @@
 use crate::runtime::compute_attachment_world_vertices;
-use crate::{AttachmentData, BoundingBoxAttachmentData, Skeleton};
+use crate::{AttachmentData, BoundingBoxAttachmentData, Skeleton, SkeletonDataId};
 
 /// Hit-testing and AABB queries over a [`Skeleton`]'s active [`BoundingBoxAttachmentData`]s.
 ///
@@ -7,6 +7,7 @@ use crate::{AttachmentData, BoundingBoxAttachmentData, Skeleton};
 /// applied slot pose) and reuses polygon storage across frames for zero steady-state allocations.
 #[derive(Clone, Debug, Default)]
 pub struct SkeletonBounds {
+    data_id: Option<SkeletonDataId>,
     slot_indices: Vec<usize>,
     attachment_ids: Vec<u32>,
     polygons: Vec<Vec<f32>>,
@@ -28,6 +29,7 @@ impl SkeletonBounds {
     /// When `update_aabb` is `true`, updates [`Self::min_x`], [`Self::min_y`], [`Self::max_x`],
     /// and [`Self::max_y`] for fast AABB rejection before exact polygon tests.
     pub fn update(&mut self, skeleton: &Skeleton, update_aabb: bool) {
+        self.data_id = Some(skeleton.data().id());
         self.slot_indices.clear();
         self.attachment_ids.clear();
         self.active_count = 0;
@@ -128,7 +130,11 @@ impl SkeletonBounds {
 
     /// Returns `(min_x, min_y, width, height)` in world units when a finite AABB was computed.
     pub fn aabb(&self) -> Option<(f32, f32, f32, f32)> {
-        if self.active_count == 0 || !self.min_x.is_finite() || !self.max_x.is_finite() {
+        if self.active_count == 0
+            || ![self.min_x, self.min_y, self.max_x, self.max_y]
+                .into_iter()
+                .all(f32::is_finite)
+        {
             return None;
         }
         Some((self.min_x, self.min_y, self.width(), self.height()))
@@ -215,6 +221,9 @@ impl SkeletonBounds {
         x: f32,
         y: f32,
     ) -> Option<&'a BoundingBoxAttachmentData> {
+        if self.data_id != Some(skeleton.data().id()) {
+            return None;
+        }
         for (i, poly) in self.polygons[..self.active_count].iter().enumerate() {
             if polygon_contains_point(poly, x, y) {
                 let slot_idx = self.slot_indices[i];
@@ -247,6 +256,9 @@ impl SkeletonBounds {
         x2: f32,
         y2: f32,
     ) -> Option<&'a BoundingBoxAttachmentData> {
+        if self.data_id != Some(skeleton.data().id()) {
+            return None;
+        }
         for (i, poly) in self.polygons[..self.active_count].iter().enumerate() {
             if polygon_intersects_segment(poly, x1, y1, x2, y2) {
                 let slot_idx = self.slot_indices[i];

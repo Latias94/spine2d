@@ -270,18 +270,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
 
         // Match upstream `Slider.cpp:118-124`:
         // - Looped uses signed remainder `duration + (t % duration)` (so `-0.25 % 1.0 + 1.0 = 0.75`).
-        // - Zero duration clamps looped time cleanly to `0.0` instead of `NaN`.
-        // - Writes computed time back to `applied().time` so callers & oracles observe it.
+        // - Zero-duration animations follow the non-looping clamp (50a35875f).
         time_to_apply = offset + (property_value - property_offset) * scale;
-        if looped {
-            if animation_duration > 0.0 {
-                time_to_apply = animation_duration + (time_to_apply % animation_duration);
-            } else {
-                time_to_apply = 0.0;
-            }
-        } else if time_to_apply < 0.0 {
-            time_to_apply = 0.0;
-        }
+        time_to_apply = if looped && animation_duration > 0.0 {
+            animation_duration + (time_to_apply % animation_duration)
+        } else {
+            time_to_apply.max(0.0)
+        };
         skeleton.slider_constraints[constraint_index]
             .applied_mut()
             .time = time_to_apply;

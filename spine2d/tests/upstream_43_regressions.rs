@@ -663,6 +663,9 @@ mod json {
         assert_eq!(skeleton.slider_constraints()[0].applied_time(), 0.75);
         assert_eq!(skeleton.slider_constraints()[1].applied_time(), 0.0);
         assert_eq!(skeleton.find_bone("sample").unwrap().world_y(), 6.0);
+        skeleton.bones_mut()[0].set_x(0.25);
+        skeleton.update_world_transform(Physics::None);
+        assert_eq!(skeleton.slider_constraints()[1].applied_time(), 0.25);
     }
 
     #[test]

@@ -1,9 +1,11 @@
 mod bone;
+mod bounds;
 mod cache;
 mod ik;
 mod path;
 mod physics;
 mod posed;
+mod skin;
 mod slider;
 mod slot;
 mod transform;
@@ -14,32 +16,19 @@ pub use cache::UpdateCacheItem;
 pub use ik::{IkConstraint, IkConstraintPose};
 pub use path::{PathConstraint, PathConstraintPose};
 pub use physics::{Physics, PhysicsConstraint, PhysicsConstraintPose};
+pub use skin::ActiveSkin;
 pub use slider::{SliderConstraint, SliderConstraintPose};
 pub use slot::{Slot, SlotPose};
 pub use transform::{TransformConstraint, TransformConstraintPose};
 
 use std::sync::Arc;
 
-use crate::geometry::SkeletonClipper;
 use crate::{
-    Atlas, AttachmentData, ConstraintDataRef, Error, SkeletonData, SkinConstraintEntry,
-    SkinConstraintKind, SkinData,
+    AttachmentData, ConstraintDataRef, SkeletonData, SkinConstraintEntry, SkinConstraintKind,
+    SkinData,
 };
 use path::{PathConstraintScratch, estimate_path_attachment_scratch_capacities};
 use posed::Posed;
-
-/// Active skin attached to a [`Skeleton`], supporting both named skins from [`SkeletonData`]
-/// and runtime mix-and-match custom skins via [`Arc<SkinData>`].
-#[derive(Clone, Debug, Default)]
-pub enum ActiveSkin {
-    /// No explicitly selected skin. Attachment lookup can still use the default skin.
-    #[default]
-    None,
-    /// Skin selected by its index in [`SkeletonData::skins`].
-    Named(usize),
-    /// Shared runtime skin, such as one assembled from multiple asset skins.
-    Custom(Arc<SkinData>),
-}
 
 /// Borrowed runtime constraint of any supported kind.
 #[derive(Copy, Clone, Debug)]
@@ -269,24 +258,6 @@ impl AttachmentData {
     }
 }
 
-fn include_flat_vertices_in_bounds(
-    vertices: &[f32],
-    min_x: &mut f32,
-    min_y: &mut f32,
-    max_x: &mut f32,
-    max_y: &mut f32,
-    has_vertices: &mut bool,
-) {
-    let (pts, _) = vertices.as_chunks::<2>();
-    for &[x, y] in pts {
-        *has_vertices = true;
-        *min_x = (*min_x).min(x);
-        *min_y = (*min_y).min(y);
-        *max_x = (*max_x).max(x);
-        *max_y = (*max_y).max(y);
-    }
-}
-
 /// Mutable pose and constraint state for one instance of shared [`SkeletonData`].
 ///
 /// Each frame, apply the animation pose, call [`Self::update`] to advance physics time, then call
@@ -505,31 +476,6 @@ impl Skeleton {
 
     pub(crate) fn draw_order_target_mut(&mut self, applied_pose: bool) -> &mut Vec<usize> {
         self.draw_order.get_mut(applied_pose)
-    }
-
-    pub(crate) fn active_skin_ref(&self) -> Option<&SkinData> {
-        match &self.active_skin {
-            ActiveSkin::None => None,
-            ActiveSkin::Named(idx) => self.data.skins.get(*idx),
-            ActiveSkin::Custom(skin) => Some(skin.as_ref()),
-        }
-    }
-
-    pub(crate) fn fallback_default_skin_ref(&self) -> Option<&SkinData> {
-        match &self.active_skin {
-            ActiveSkin::Named(idx) if Some(*idx) == self.data.default_skin => None,
-            _ => self.data.default_skin(),
-        }
-    }
-
-    /// Borrows the explicitly selected skin, if any.
-    pub fn skin(&self) -> Option<&SkinData> {
-        self.active_skin_ref()
-    }
-
-    /// Returns the skin selection as an asset index, custom skin, or empty selection.
-    pub fn active_skin(&self) -> &ActiveSkin {
-        &self.active_skin
     }
 
     /// Returns the RGBA tint multiplier applied across the skeleton's draw batches.
@@ -965,126 +911,6 @@ impl Skeleton {
         &self.update_cache
     }
 
-    /// Sets the active skin by name from [`SkeletonData::skins`] and refreshes the update order.
-    /// Returns [`Error::UnknownSkin`] if the name is absent.
-    pub fn set_skin(&mut self, skin_name: &str) -> Result<(), Error> {
-        let Some(new_idx) = self.data.find_skin_index(skin_name) else {
-            return Err(Error::UnknownSkin {
-                name: skin_name.to_string(),
-            });
-        };
-        if matches!(self.active_skin, ActiveSkin::Named(idx) if idx == new_idx) {
-            return Ok(());
-        }
-        self.apply_skin_transition(ActiveSkin::Named(new_idx));
-        Ok(())
-    }
-
-    /// Clears the active skin (falling back to the default skin for attachment lookups).
-    pub fn clear_skin(&mut self) {
-        if matches!(self.active_skin, ActiveSkin::None) {
-            return;
-        }
-        self.apply_skin_transition(ActiveSkin::None);
-    }
-
-    /// Activates a shared runtime skin assembled with methods such as [`SkinData::add_skin`].
-    ///
-    /// Rejects skins bound to a different [`crate::SkeletonDataId`].
-    pub fn set_custom_skin(&mut self, skin: Arc<SkinData>) -> Result<(), Error> {
-        if let Some(id) = skin.skeleton_data_id()
-            && id != self.data.id()
-        {
-            return Err(Error::SkeletonDataMismatch {
-                context: "Skeleton::set_custom_skin",
-            });
-        }
-        if matches!(&self.active_skin, ActiveSkin::Custom(cur) if Arc::ptr_eq(cur, &skin)) {
-            return Ok(());
-        }
-        self.apply_skin_transition(ActiveSkin::Custom(skin));
-        Ok(())
-    }
-
-    fn apply_skin_transition(&mut self, new_active: ActiveSkin) {
-        let old_active = std::mem::replace(&mut self.active_skin, new_active);
-
-        let new_skin_opt: Option<(Arc<str>, &SkinData)> = match &self.active_skin {
-            ActiveSkin::None => None,
-            ActiveSkin::Named(idx) => self
-                .data
-                .skins
-                .get(*idx)
-                .map(|s| (Arc::clone(s.name_arc()), s)),
-            ActiveSkin::Custom(s) => Some((Arc::clone(s.name_arc()), s.as_ref())),
-        };
-
-        match old_active {
-            ActiveSkin::None => {
-                // Switching from no skin to a skin: apply setup attachment names from the new skin.
-                if let Some((new_skin_name, new_skin)) = new_skin_opt {
-                    let data = Arc::clone(&self.data);
-                    for slot_index in 0..self.slots.len() {
-                        let Some(setup_name) = data
-                            .slots
-                            .get(slot_index)
-                            .and_then(|s| s.attachment_name_arc())
-                        else {
-                            continue;
-                        };
-                        if let Some(att) = new_skin.attachment_arc(slot_index, setup_name) {
-                            let att = Arc::clone(att);
-                            self.slots[slot_index].pose_mut().set_attachment_resolved(
-                                Some(att),
-                                Some(Arc::clone(setup_name)),
-                                Some(Arc::clone(&new_skin_name)),
-                            );
-                        }
-                    }
-                }
-            }
-            old_skin_state => {
-                // Switching skin -> skin: upstream `Skin::attachAll` replaces attachments that
-                // came from the old skin with same-placeholder attachments from the new skin.
-                let old_skin_ref: Option<&SkinData> = match &old_skin_state {
-                    ActiveSkin::None => None,
-                    ActiveSkin::Named(idx) => self.data.skins.get(*idx),
-                    ActiveSkin::Custom(s) => Some(s.as_ref()),
-                };
-                if let (Some(old_skin), Some((new_skin_name, new_skin))) =
-                    (old_skin_ref, new_skin_opt)
-                {
-                    for entry in old_skin.attachments() {
-                        let slot_index = entry.slot_index();
-                        if slot_index >= self.slots.len() {
-                            continue;
-                        }
-                        let matches_old =
-                            self.slots[slot_index].pose().attachment().is_some_and(|a| {
-                                a.attachment_id() == entry.attachment().attachment_id()
-                            });
-                        if !matches_old {
-                            continue;
-                        }
-                        if let Some(new_att) =
-                            new_skin.attachment_arc(slot_index, entry.placeholder())
-                        {
-                            let new_att = Arc::clone(new_att);
-                            let key = Arc::<str>::from(entry.placeholder());
-                            self.slots[slot_index].pose_mut().set_attachment_resolved(
-                                Some(new_att),
-                                Some(key),
-                                Some(Arc::clone(&new_skin_name)),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        self.update_cache();
-    }
-
     /// Restores bone, constraint, and slot pose values and draw order to the setup pose.
     pub fn setup_pose(&mut self) {
         self.setup_pose_bones();
@@ -1218,325 +1044,6 @@ impl Skeleton {
         self.draw_order.reset_constrained();
     }
 
-    /// Resolves an attachment for `slot_index` and `attachment_name` from the active skin
-    /// (falling back to the default skin).
-    pub fn attachment(&self, slot_index: usize, attachment_name: &str) -> Option<&AttachmentData> {
-        if attachment_name.is_empty() {
-            return None;
-        }
-        if let Some(skin) = self.active_skin_ref()
-            && let Some(att) = skin.attachment(slot_index, attachment_name)
-        {
-            return Some(att);
-        }
-        if let Some(def) = self.fallback_default_skin_ref()
-            && let Some(att) = def.attachment(slot_index, attachment_name)
-        {
-            return Some(att);
-        }
-        None
-    }
-
-    pub(crate) fn resolve_attachment_arc(
-        &self,
-        slot_index: usize,
-        attachment_name: &str,
-    ) -> Option<(Arc<AttachmentData>, Arc<str>)> {
-        if attachment_name.is_empty() {
-            return None;
-        }
-        if let Some(skin) = self.active_skin_ref()
-            && let Some(att) = skin.attachment_arc(slot_index, attachment_name)
-        {
-            return Some((Arc::clone(att), Arc::clone(skin.name_arc())));
-        }
-        if let Some(def) = self.fallback_default_skin_ref()
-            && let Some(att) = def.attachment_arc(slot_index, attachment_name)
-        {
-            return Some((Arc::clone(att), Arc::clone(def.name_arc())));
-        }
-        None
-    }
-
-    /// Resolves an attachment by slot name and placeholder, checking the active skin then the
-    /// default.
-    pub fn attachment_by_slot_name(
-        &self,
-        slot_name: &str,
-        attachment_name: &str,
-    ) -> Option<&AttachmentData> {
-        let slot_index = self.data.find_slot_index(slot_name)?;
-        self.attachment(slot_index, attachment_name)
-    }
-
-    /// Resolves a placeholder against the active and default skins and sets it on the named slot.
-    ///
-    /// `None`, an empty name, or an unresolved placeholder clears the slot. Returns
-    /// [`Error::UnknownSlot`] if `slot_name` does not exist.
-    pub fn set_attachment(
-        &mut self,
-        slot_name: &str,
-        attachment_name: Option<&str>,
-    ) -> Result<(), Error> {
-        let Some(slot_index) = self.data.find_slot_index(slot_name) else {
-            return Err(Error::UnknownSlot {
-                name: slot_name.to_string(),
-            });
-        };
-        let key = attachment_name.filter(|s| !s.is_empty());
-        self.set_slot_attachment_by_index(slot_index, key.map(Arc::<str>::from), false);
-        Ok(())
-    }
-
-    /// Zero-allocation internal attachment setter used by `AttachmentTimeline` & `AnimationState`.
-    pub(crate) fn set_slot_attachment_by_index(
-        &mut self,
-        slot_index: usize,
-        attachment_name: Option<Arc<str>>,
-        applied_pose: bool,
-    ) {
-        if slot_index >= self.slots.len() {
-            return;
-        }
-        let Some(name) = attachment_name else {
-            self.slots[slot_index]
-                .pose_mut_for(applied_pose)
-                .set_attachment_resolved(None, None, None);
-            return;
-        };
-        if let Some((att, skin_name)) = self.resolve_attachment_arc(slot_index, &name) {
-            self.slots[slot_index]
-                .pose_mut_for(applied_pose)
-                .set_attachment_resolved(Some(att), Some(name), Some(skin_name));
-        } else {
-            // Matching spine-cpp: resolving a missing attachment name yields NULL.
-            self.slots[slot_index]
-                .pose_mut_for(applied_pose)
-                .set_attachment_resolved(None, None, None);
-        }
-    }
-
-    /// Fast unclipped, no-atlas AABB estimate over active region and mesh attachments.
-    pub fn estimate_bounds(&self) -> Option<(f32, f32, f32, f32)> {
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        let mut has_vertices = false;
-        let mut scratch = Vec::new();
-
-        for &slot_index in self.draw_order() {
-            let Some(slot) = self.slots.get(slot_index) else {
-                continue;
-            };
-            let Some(bone) = self.bones.get(slot.bone) else {
-                continue;
-            };
-            if !bone.active {
-                continue;
-            }
-            match slot.applied_attachment() {
-                Some(AttachmentData::Region(region)) => {
-                    let verts = vertices::region_world_vertices(region, bone, None);
-                    include_flat_vertices_in_bounds(
-                        &verts,
-                        &mut min_x,
-                        &mut min_y,
-                        &mut max_x,
-                        &mut max_y,
-                        &mut has_vertices,
-                    );
-                }
-                Some(AttachmentData::Mesh(mesh)) => {
-                    let len = mesh.geometry.vertices.world_vertices_len();
-                    scratch.resize(len, 0.0);
-                    vertices::compute_attachment_world_vertices(
-                        self,
-                        slot_index,
-                        &mesh.geometry.vertices,
-                        0,
-                        len,
-                        &mut scratch,
-                        0,
-                        2,
-                    );
-                    include_flat_vertices_in_bounds(
-                        &scratch[..len],
-                        &mut min_x,
-                        &mut min_y,
-                        &mut max_x,
-                        &mut max_y,
-                        &mut has_vertices,
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
-    }
-
-    /// Returns the renderable geometry's `(min_x, min_y, width, height)` in world units,
-    /// accounting for atlas trim and clipping. Call after computing world transforms.
-    /// Returns `None` when no vertices contribute to the bounds.
-    pub fn render_bounds(
-        &self,
-        atlas: Option<&Atlas>,
-        clipper: &mut SkeletonClipper,
-    ) -> Option<(f32, f32, f32, f32)> {
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        let mut has_vertices = false;
-        let mut clip_end_slot: Option<usize> = None;
-        let mut scratch = Vec::new();
-        let mut path_buf = String::new();
-        clipper.clip_end();
-
-        for &slot_index in self.draw_order() {
-            let mut call_clip_end = true;
-
-            'slot_body: {
-                let Some(slot) = self.slots.get(slot_index) else {
-                    break 'slot_body;
-                };
-                let Some(bone) = self.bones.get(slot.bone) else {
-                    break 'slot_body;
-                };
-                if !bone.active {
-                    break 'slot_body;
-                }
-                let Some(attachment) = slot.applied_attachment() else {
-                    break 'slot_body;
-                };
-
-                match attachment {
-                    AttachmentData::Region(region) => {
-                        let slot_color = slot.applied_color();
-                        if slot_color[3] <= 0.0 || region.color[3] <= 0.0 {
-                            break 'slot_body;
-                        }
-                        let path = region.sequence.resolve_path(
-                            region.path.as_str(),
-                            slot.applied_sequence_index(),
-                            &mut path_buf,
-                        );
-                        let atlas_region = atlas.and_then(|a| a.find_region(path));
-                        let verts = vertices::region_world_vertices(region, bone, atlas_region);
-                        if clipper.is_clipping() {
-                            clipper.clip_triangles_positions(&verts, &[0, 1, 2, 2, 3, 0]);
-                            include_flat_vertices_in_bounds(
-                                clipper.clipped_vertices(),
-                                &mut min_x,
-                                &mut min_y,
-                                &mut max_x,
-                                &mut max_y,
-                                &mut has_vertices,
-                            );
-                        } else {
-                            include_flat_vertices_in_bounds(
-                                &verts,
-                                &mut min_x,
-                                &mut min_y,
-                                &mut max_x,
-                                &mut max_y,
-                                &mut has_vertices,
-                            );
-                        }
-                    }
-                    AttachmentData::Mesh(mesh) => {
-                        let slot_color = slot.applied_color();
-                        if slot_color[3] <= 0.0 || mesh.color[3] <= 0.0 {
-                            break 'slot_body;
-                        }
-                        let len = mesh.geometry.vertices.world_vertices_len();
-                        if len == 0 {
-                            break 'slot_body;
-                        }
-                        scratch.resize(len, 0.0);
-                        vertices::compute_attachment_world_vertices(
-                            self,
-                            slot_index,
-                            &mesh.geometry.vertices,
-                            0,
-                            len,
-                            &mut scratch,
-                            0,
-                            2,
-                        );
-                        if clipper.is_clipping() {
-                            clipper.clip_triangles_positions(
-                                &scratch[..len],
-                                &mesh.geometry.triangles,
-                            );
-                            include_flat_vertices_in_bounds(
-                                clipper.clipped_vertices(),
-                                &mut min_x,
-                                &mut min_y,
-                                &mut max_x,
-                                &mut max_y,
-                                &mut has_vertices,
-                            );
-                        } else {
-                            for &tri_idx in &mesh.geometry.triangles {
-                                let off = (tri_idx as usize) * 2;
-                                if let (Some(&x), Some(&y)) =
-                                    (scratch.get(off), scratch.get(off + 1))
-                                {
-                                    has_vertices = true;
-                                    min_x = min_x.min(x);
-                                    min_y = min_y.min(y);
-                                    max_x = max_x.max(x);
-                                    max_y = max_y.max(y);
-                                }
-                            }
-                        }
-                    }
-                    AttachmentData::Clipping(clip) => {
-                        if clipper.is_clipping() {
-                            if clip_end_slot == Some(slot_index) {
-                                clipper.clip_end();
-                                clip_end_slot = None;
-                            } else {
-                                call_clip_end = false;
-                                break 'slot_body;
-                            }
-                        }
-                        call_clip_end = false;
-                        let len = clip.vertices.world_vertices_len();
-                        if len < 6 {
-                            break 'slot_body;
-                        }
-                        scratch.resize(len, 0.0);
-                        vertices::compute_attachment_world_vertices(
-                            self,
-                            slot_index,
-                            &clip.vertices,
-                            0,
-                            len,
-                            &mut scratch,
-                            0,
-                            2,
-                        );
-                        if clipper.clip_start(&scratch[..len], clip.convex, clip.inverse) {
-                            clip_end_slot = clip.end_slot;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            if call_clip_end && clipper.is_clipping() && clip_end_slot == Some(slot_index) {
-                clipper.clip_end();
-                clip_end_slot = None;
-            }
-        }
-
-        clipper.clip_end();
-        has_vertices.then_some((min_x, min_y, max_x - min_x, max_y - min_y))
-    }
-
     /// Refreshes applied poses from their raw values and updates world transforms in cache order.
     /// The [`Physics`] mode controls how stateful simulations are applied.
     pub fn update_world_transform(&mut self, physics: Physics) {
@@ -1578,19 +1085,29 @@ impl Skeleton {
             match item {
                 UpdateCacheItem::Bone(idx) => bone::update_world_transform(self, idx),
                 UpdateCacheItem::Ik(idx) => {
-                    ik::apply(self, idx);
+                    if self.ik_constraints[idx].is_active() {
+                        ik::apply(self, idx);
+                    }
                 }
                 UpdateCacheItem::Transform(idx) => {
-                    transform::apply(self, idx);
+                    if self.transform_constraints[idx].is_active() {
+                        transform::apply(self, idx);
+                    }
                 }
                 UpdateCacheItem::Path(idx) => {
-                    path::apply(self, idx);
+                    if self.path_constraints[idx].is_active() {
+                        path::apply(self, idx);
+                    }
                 }
                 UpdateCacheItem::Physics(idx) => {
-                    physics::apply(self, idx, physics);
+                    if self.physics_constraints[idx].is_active() {
+                        physics::apply(self, idx, physics);
+                    }
                 }
                 UpdateCacheItem::Slider(idx) => {
-                    slider::apply(self, idx);
+                    if self.slider_constraints[idx].is_active() {
+                        slider::apply(self, idx);
+                    }
                 }
             }
         }

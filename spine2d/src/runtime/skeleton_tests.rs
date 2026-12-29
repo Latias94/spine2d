@@ -2383,3 +2383,44 @@ fn update_world_transform_parent_rotation_affects_child_translation() {
     assert_approx(child.world_x, 0.0);
     assert_approx(child.world_y, 1.0);
 }
+
+#[cfg(feature = "json")]
+#[test]
+fn cached_solvers_respect_runtime_activation_without_rebuilding_the_cache() {
+    use crate::Physics;
+    let data = SkeletonData::from_json_str(r#"{
+        "bones":[{"name":"root"},{"name":"target","parent":"root","y":3},
+                 {"name":"aim","parent":"root","length":1},{"name":"copy","parent":"root"},
+                 {"name":"follow","parent":"root"},{"name":"spring","parent":"root"},
+                 {"name":"slide","parent":"root"}],
+        "slots":[{"name":"pathSlot","bone":"root","attachment":"p"}],
+        "skins":{"default":{"pathSlot":{"p":{"type":"path","vertexCount":6,
+          "vertices":[0,0,0,0,3.3333333,0,6.6666665,0,10,0,10,0],"lengths":[10]}}}},
+        "constraints":[
+          {"type":"ik","name":"aim","bones":["aim"],"target":"target"},
+          {"type":"transform","name":"copy","source":"target","bones":["copy"],"mixY":1,"properties":{"y":{"to":{"y":{}}}}},
+          {"type":"path","name":"follow","bones":["follow"],"target":"pathSlot","positionMode":"fixed","position":5},
+          {"type":"physics","name":"spring","bone":"spring","x":1},
+          {"type":"slider","name":"slide","animation":"push"}
+        ],
+        "animations":{"push":{"bones":{"slide":{"translatey":[{"value":2}]}}}}
+    }"#).unwrap();
+    let mut skeleton = Skeleton::new(data);
+    skeleton.physics_constraints[0].reset = true;
+    for active in [false, true] {
+        skeleton.ik_constraints_mut()[0].set_active(active);
+        skeleton.transform_constraints_mut()[0].set_active(active);
+        skeleton.path_constraints_mut()[0].set_active(active);
+        skeleton.physics_constraints_mut()[0].set_active(active);
+        skeleton.slider_constraints_mut()[0].set_active(active);
+        skeleton.update_world_transform(Physics::Update);
+        assert_eq!(skeleton.find_bone("aim").unwrap().c().abs() > 0.9, active);
+        assert_eq!(skeleton.find_bone("copy").unwrap().world_y() > 2.9, active);
+        assert_eq!(
+            skeleton.find_bone("follow").unwrap().world_x() > 4.9,
+            active
+        );
+        assert_eq!(!skeleton.physics_constraints[0].reset, active);
+        assert_eq!(skeleton.find_bone("slide").unwrap().world_y() > 1.9, active);
+    }
+}

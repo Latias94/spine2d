@@ -267,3 +267,46 @@ fn alternating_atlases_and_string_events_are_allocation_free() {
         "alternating atlases and string events allocated {allocations} times across {MEASURED_FRAMES} frames"
     );
 }
+
+#[test]
+fn command_capture_recycles_entry_buffers_and_fallback_paths() {
+    let data = SkeletonData::from_json_str(SYNTHETIC_RIG).unwrap();
+    let mut skeleton = Skeleton::new(data.clone());
+    let mut state = AnimationState::new(AnimationStateData::new(data));
+    let mut renderer = SkeletonRenderer::new();
+    let mut draws = DrawList::new();
+    let mut events = Vec::new();
+    let missing = Atlas::parse("page.png\nsize: 32,32\nother\nbounds: 0,0,8,8\n").unwrap();
+    state.set_manual_track_entry_disposal(true);
+    state.set_listener(
+        |state: &mut AnimationState,
+         entry: spine2d::TrackEntryHandle,
+         event: &spine2d::AnimationStateEvent| {
+            if matches!(event, spine2d::AnimationStateEvent::Dispose) {
+                state.dispose_track_entry(entry);
+            }
+        },
+    );
+    let mut step = |atlas| {
+        events.clear();
+        state.capture_events(&mut events, |state| {
+            state.set_animation(1, "sway", true).unwrap();
+            state.update(DELTA);
+            assert!(state.apply(&mut skeleton));
+            state.clear_track(1);
+        });
+        assert_eq!(events.len(), 3);
+        skeleton.update_world_transform(Physics::None);
+        renderer.render(&skeleton, atlas, &mut draws);
+        assert_eq!(draws.draws.len(), 2);
+        assert!(draws.draws.iter().all(|d| d.atlas_id.is_none()));
+    };
+    step(None);
+    step(Some(&missing));
+    ALLOCATIONS.set(Some(0));
+    for _ in 0..MEASURED_FRAMES {
+        step(None);
+        step(Some(&missing));
+    }
+    assert_eq!(ALLOCATIONS.replace(None), Some(0));
+}

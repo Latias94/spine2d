@@ -1,3 +1,4 @@
+use crate::runtime::animation::ApplyContext;
 use std::sync::Arc;
 
 use super::animation::{apply_rotate_mixed, apply_timeline};
@@ -825,14 +826,16 @@ fn rotate_timeline_before_first_frame_distinguishes_current_and_first() {
     apply_timeline(
         &wrapped,
         &mut skeleton,
-        0.0,
-        0.0,
+        ApplyContext {
+            last_time: 0.0,
+            time: 0.0,
+            alpha: 0.5,
+            from: MixFrom::Current,
+            add: false,
+            out: false,
+            applied_pose: false,
+        },
         None,
-        0.5,
-        MixFrom::Current,
-        false,
-        false,
-        false,
     );
     assert_approx(skeleton.bones[0].rotation(), 20.0);
 
@@ -840,14 +843,16 @@ fn rotate_timeline_before_first_frame_distinguishes_current_and_first() {
     apply_timeline(
         &wrapped,
         &mut skeleton,
-        0.0,
-        0.0,
+        ApplyContext {
+            last_time: 0.0,
+            time: 0.0,
+            alpha: 0.5,
+            from: MixFrom::First,
+            add: false,
+            out: false,
+            applied_pose: false,
+        },
         None,
-        0.5,
-        MixFrom::First,
-        false,
-        false,
-        false,
     );
     assert_approx(skeleton.bones[0].rotation(), 10.0);
 
@@ -953,14 +958,16 @@ fn inherit_timeline_out_restores_setup_for_first_and_setup_blends() {
     apply_timeline(
         &timeline,
         &mut skeleton,
-        0.0,
-        0.5,
+        ApplyContext {
+            last_time: 0.0,
+            time: 0.5,
+            alpha: 1.0,
+            from: MixFrom::First,
+            add: false,
+            out: true,
+            applied_pose: false,
+        },
         None,
-        1.0,
-        MixFrom::First,
-        false,
-        true,
-        false,
     );
     assert_eq!(skeleton.bones[0].inherit(), Inherit::Normal);
 
@@ -968,14 +975,16 @@ fn inherit_timeline_out_restores_setup_for_first_and_setup_blends() {
     apply_timeline(
         &timeline,
         &mut skeleton,
-        0.0,
-        0.5,
+        ApplyContext {
+            last_time: 0.0,
+            time: 0.5,
+            alpha: 1.0,
+            from: MixFrom::Setup,
+            add: false,
+            out: true,
+            applied_pose: false,
+        },
         None,
-        1.0,
-        MixFrom::Setup,
-        false,
-        true,
-        false,
     );
     assert_eq!(skeleton.bones[0].inherit(), Inherit::Normal);
 }
@@ -1359,4 +1368,54 @@ fn animation_from_timelines_preserves_order_and_computes_indices() {
     ));
     assert!(animation.has_draw_order());
     assert_eq!(animation.bones(), &[0]);
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn physics_timelines_ignore_nonfinite_intervals_and_invalid_mass_reciprocals() {
+    let data = SkeletonData::from_json_str(r#"{"bones":[{"name":"root"}],"constraints":[{"type":"physics","name":"spring","bone":"root","x":1}]}"#).unwrap();
+    let mut skeleton = Skeleton::new(data);
+    let reset = Timeline::PhysicsReset(crate::PhysicsConstraintResetTimeline {
+        constraint_index: 0,
+        frames: vec![0.2, 0.8],
+    });
+    let ctx = ApplyContext {
+        last_time: 0.7,
+        time: 0.1,
+        alpha: 1.0,
+        from: MixFrom::Setup,
+        add: false,
+        out: false,
+        applied_pose: false,
+    };
+    skeleton.physics_constraints[0].reset = false;
+    for last_time in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        apply_timeline(
+            &reset,
+            &mut skeleton,
+            ApplyContext { last_time, ..ctx },
+            None,
+        );
+        assert!(!skeleton.physics_constraints[0].reset);
+    }
+    apply_timeline(&reset, &mut skeleton, ctx, None);
+    assert!(skeleton.physics_constraints[0].reset);
+    skeleton.physics_constraints[0].pose_mut().mass_inverse = 0.5;
+    for value in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::from_bits(1), 4.0] {
+        let timeline = Timeline::PhysicsConstraint(crate::PhysicsConstraintTimeline::Mass(
+            crate::PhysicsConstraintFloatTimeline {
+                constraint_index: 0,
+                frames: vec![crate::FloatFrame {
+                    time: 0.0,
+                    value,
+                    curve: Curve::Linear,
+                }],
+            },
+        ));
+        apply_timeline(&timeline, &mut skeleton, ctx, None);
+        assert_eq!(
+            skeleton.physics_constraints[0].pose().mass_inverse,
+            if value == 4.0 { 0.25 } else { 0.5 }
+        );
+    }
 }
