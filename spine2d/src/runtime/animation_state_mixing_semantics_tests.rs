@@ -96,7 +96,7 @@ fn additive_path_physics_json() -> String {
     {
       "name": "pc",
       "bones": ["b"],
-      "target": "pathSlot",
+      "slot": "pathSlot",
       "positionMode": "percent",
       "spacingMode": "length",
       "rotateMode": "tangent",

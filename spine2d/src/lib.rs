@@ -13,7 +13,7 @@
 //! | Feature | Adds |
 //! | --- | --- |
 //! | `json` | Loading Spine 4.3 `.json` skeletons with `SkeletonData::from_json_str`. |
-//! | `binary` | Loading Spine 4.3 `.skel` skeletons with `SkeletonData::from_skel_bytes`. |
+//! | `binary` | Loading and encoding Spine 4.3 `.skel` skeletons with `SkeletonData::from_skel_bytes` and `SkeletonData::to_skel_bytes`. |
 //! | `bytemuck` | `bytemuck::Pod` and `bytemuck::Zeroable` on [`Vertex`] for byte casts. |
 //!
 //! # Runtime workflow

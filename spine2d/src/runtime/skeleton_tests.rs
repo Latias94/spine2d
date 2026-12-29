@@ -2399,7 +2399,7 @@ fn cached_solvers_respect_runtime_activation_without_rebuilding_the_cache() {
         "constraints":[
           {"type":"ik","name":"aim","bones":["aim"],"target":"target"},
           {"type":"transform","name":"copy","source":"target","bones":["copy"],"mixY":1,"properties":{"y":{"to":{"y":{}}}}},
-          {"type":"path","name":"follow","bones":["follow"],"target":"pathSlot","positionMode":"fixed","position":5},
+          {"type":"path","name":"follow","bones":["follow"],"slot":"pathSlot","positionMode":"fixed","position":5},
           {"type":"physics","name":"spring","bone":"spring","x":1},
           {"type":"slider","name":"slide","animation":"push"}
         ],

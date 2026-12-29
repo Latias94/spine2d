@@ -61,14 +61,13 @@ impl From<&AtlasPage> for SpineSamplerKey {
 impl SpineSamplerKey {
     /// Converts atlas sampling settings to a GPU sampler descriptor.
     pub fn descriptor(&self) -> SamplerDescriptor<'static> {
-        let (min_filter, mipmap_filter) = atlas_filter(self.min_filter);
         let mut descriptor = SamplerDescriptor {
             label: Some("spine atlas sampler"),
             address_mode_u: atlas_wrap(self.wrap_u),
             address_mode_v: atlas_wrap(self.wrap_v),
-            mag_filter: atlas_filter(self.mag_filter).0,
-            min_filter,
-            mipmap_filter,
+            mag_filter: filter_mode(self.mag_filter.mag_is_linear()),
+            min_filter: filter_mode(self.min_filter.min_is_linear()),
+            mipmap_filter: mipmap_filter_mode(self.min_filter.mipmap_is_linear()),
             ..default()
         };
         if !self.uses_mipmaps() {
@@ -78,22 +77,23 @@ impl SpineSamplerKey {
     }
 
     fn uses_mipmaps(&self) -> bool {
-        !matches!(
-            self.min_filter,
-            AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::Linear
-        )
+        self.min_filter.uses_mipmaps()
     }
 }
 
-fn atlas_filter(filter: AtlasFilter) -> (FilterMode, MipmapFilterMode) {
-    use AtlasFilter::*;
-    match filter {
-        Unknown | Nearest | MipMapNearestNearest => {
-            (FilterMode::Nearest, MipmapFilterMode::Nearest)
-        }
-        Linear | MipMapLinearNearest => (FilterMode::Linear, MipmapFilterMode::Nearest),
-        MipMapNearestLinear => (FilterMode::Nearest, MipmapFilterMode::Linear),
-        MipMap | MipMapLinearLinear => (FilterMode::Linear, MipmapFilterMode::Linear),
+fn filter_mode(linear: bool) -> FilterMode {
+    if linear {
+        FilterMode::Linear
+    } else {
+        FilterMode::Nearest
+    }
+}
+
+fn mipmap_filter_mode(linear: bool) -> MipmapFilterMode {
+    if linear {
+        MipmapFilterMode::Linear
+    } else {
+        MipmapFilterMode::Nearest
     }
 }
 

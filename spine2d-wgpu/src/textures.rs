@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use spine2d::{AtlasFilter, AtlasId, AtlasPage, AtlasWrap, Draw};
+use spine2d::{AtlasId, AtlasPage, AtlasWrap, Draw};
 use wgpu::util::DeviceExt;
 
 use crate::SpineRenderer;
@@ -140,11 +140,13 @@ pub fn create_texture_bind_group(
 
 /// Creates a sampler from the atlas page's filtering, mipmap, and wrapping settings.
 pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) -> wgpu::Sampler {
-    let (min_filter, mipmap_filter) = filters(page.min_filter);
-    let (mag_filter, _) = filters(page.mag_filter);
-    let lod_max_clamp = match page.min_filter {
-        AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::Linear => 0.0,
-        _ => wgpu::SamplerDescriptor::default().lod_max_clamp,
+    let min_filter = filter_mode(page.min_filter.min_is_linear());
+    let mag_filter = filter_mode(page.mag_filter.mag_is_linear());
+    let mipmap_filter = mipmap_filter_mode(page.min_filter.mipmap_is_linear());
+    let lod_max_clamp = if page.min_filter.uses_mipmaps() {
+        wgpu::SamplerDescriptor::default().lod_max_clamp
+    } else {
+        0.0
     };
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("spine2d atlas sampler"),
@@ -158,16 +160,19 @@ pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) ->
     })
 }
 
-fn filters(filter: AtlasFilter) -> (wgpu::FilterMode, wgpu::MipmapFilterMode) {
-    use wgpu::{FilterMode as Filter, MipmapFilterMode as Mipmap};
+fn filter_mode(linear: bool) -> wgpu::FilterMode {
+    if linear {
+        wgpu::FilterMode::Linear
+    } else {
+        wgpu::FilterMode::Nearest
+    }
+}
 
-    match filter {
-        AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::MipMapNearestNearest => {
-            (Filter::Nearest, Mipmap::Nearest)
-        }
-        AtlasFilter::Linear | AtlasFilter::MipMapLinearNearest => (Filter::Linear, Mipmap::Nearest),
-        AtlasFilter::MipMapNearestLinear => (Filter::Nearest, Mipmap::Linear),
-        AtlasFilter::MipMap | AtlasFilter::MipMapLinearLinear => (Filter::Linear, Mipmap::Linear),
+fn mipmap_filter_mode(linear: bool) -> wgpu::MipmapFilterMode {
+    if linear {
+        wgpu::MipmapFilterMode::Linear
+    } else {
+        wgpu::MipmapFilterMode::Nearest
     }
 }
 
@@ -181,7 +186,7 @@ fn address_mode(wrap: AtlasWrap) -> wgpu::AddressMode {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use spine2d::Atlas;
+    use spine2d::{Atlas, AtlasFilter};
 
     use super::*;
 
@@ -198,7 +203,7 @@ mod tests {
             (AtlasFilter::MipMapLinearNearest, Linear),
             (AtlasFilter::MipMapLinearLinear, Linear),
         ] {
-            assert_eq!(filters(filter).0, expected, "{filter:?}");
+            assert_eq!(filter_mode(filter.mag_is_linear()), expected, "{filter:?}");
         }
     }
 

@@ -61,28 +61,6 @@ impl ConstraintRef<'_> {
         }
     }
 
-    fn order(&self, data: &SkeletonData) -> i32 {
-        match self {
-            Self::Ik(c) => data.ik_constraints.get(c.data_index).map_or(0, |d| d.order),
-            Self::Transform(c) => data
-                .transform_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order),
-            Self::Path(c) => data
-                .path_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order),
-            Self::Physics(c) => data
-                .physics_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order),
-            Self::Slider(c) => data
-                .slider_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order),
-        }
-    }
-
     /// Returns whether the referenced constraint is active.
     pub fn is_active(&self) -> bool {
         match self {
@@ -705,23 +683,37 @@ impl Skeleton {
 
     /// Collects borrowed constraints of all kinds, sorted by evaluation order.
     pub fn constraints(&self) -> Vec<ConstraintRef<'_>> {
-        let mut constraints = Vec::with_capacity(
-            self.ik_constraints.len()
-                + self.transform_constraints.len()
-                + self.path_constraints.len()
-                + self.physics_constraints.len()
-                + self.slider_constraints.len(),
-        );
-        constraints.extend(self.ik_constraints.iter().map(ConstraintRef::Ik));
-        constraints.extend(
-            self.transform_constraints
-                .iter()
-                .map(ConstraintRef::Transform),
-        );
-        constraints.extend(self.path_constraints.iter().map(ConstraintRef::Path));
-        constraints.extend(self.physics_constraints.iter().map(ConstraintRef::Physics));
-        constraints.extend(self.slider_constraints.iter().map(ConstraintRef::Slider));
-        constraints.sort_by_key(|c| c.order(self.data.as_ref()));
+        let ordered = self.data.ordered_constraint_entries();
+        let mut constraints = Vec::with_capacity(ordered.len());
+        for entry in ordered.iter().copied() {
+            match entry.kind {
+                SkinConstraintKind::Ik => {
+                    if let Some(c) = self.ik_constraints.get(entry.index) {
+                        constraints.push(ConstraintRef::Ik(c));
+                    }
+                }
+                SkinConstraintKind::Transform => {
+                    if let Some(c) = self.transform_constraints.get(entry.index) {
+                        constraints.push(ConstraintRef::Transform(c));
+                    }
+                }
+                SkinConstraintKind::Path => {
+                    if let Some(c) = self.path_constraints.get(entry.index) {
+                        constraints.push(ConstraintRef::Path(c));
+                    }
+                }
+                SkinConstraintKind::Physics => {
+                    if let Some(c) = self.physics_constraints.get(entry.index) {
+                        constraints.push(ConstraintRef::Physics(c));
+                    }
+                }
+                SkinConstraintKind::Slider => {
+                    if let Some(c) = self.slider_constraints.get(entry.index) {
+                        constraints.push(ConstraintRef::Slider(c));
+                    }
+                }
+            }
+        }
         constraints
     }
 

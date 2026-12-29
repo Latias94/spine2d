@@ -43,6 +43,7 @@ pub struct SpineRuntime {
 }
 
 /// Configuration borrowed from the owning entity for one simulation step.
+#[derive(Clone, Copy)]
 pub(crate) struct RuntimeConfig<'a> {
     pub spine: &'a Spine,
     pub animation: Option<&'a SpineAnimation>,
@@ -117,7 +118,45 @@ impl SpineRuntime {
         self.movement.as_ref()
     }
 
-    pub(crate) fn apply_config(&mut self, entity: Entity, config: RuntimeConfig<'_>) {
+    pub(crate) fn step_frame(
+        &mut self,
+        entity: Entity,
+        config: RuntimeConfig<'_>,
+        pending: &mut SpinePendingCommands,
+        delta: f32,
+        host: Option<GlobalTransform>,
+    ) {
+        self.apply_skeleton_config(entity, config);
+        self.apply_skeleton_commands(pending);
+
+        // Defer command-phase Start/Interrupt/Dispose events via a panic-safe RAII guard so
+        // update_with_events and apply_with_events capture them alongside playback events.
+        {
+            let mut state = self.state.defer_events();
+            Self::apply_animation_config(
+                &mut state,
+                entity,
+                config,
+                &mut self.requested_mixes,
+                &mut self.requested_animation,
+                &mut self.invalid_time_scale,
+            );
+            Self::apply_animation_commands(&mut state, entity, pending);
+        }
+
+        self.state
+            .update_with_events(delta, &mut self.event_scratch);
+        self.state
+            .apply_with_events(&mut self.skeleton, &mut self.event_scratch);
+        self.skeleton.update(delta * self.state.time_scale());
+
+        self.sync_host_movement(host);
+        self.skeleton.update_world_transform(self.control.physics());
+        self.renderer
+            .render(&self.skeleton, Some(&self.atlas), &mut self.draw_list);
+    }
+
+    fn apply_skeleton_config(&mut self, entity: Entity, config: RuntimeConfig<'_>) {
         // Commands may override configuration. Compare against the last requested values so
         // unchanged components do not overwrite an imperative command on the next frame.
         let skin = config
@@ -134,18 +173,6 @@ impl SpineRuntime {
                 }
             }
             self.requested_skin = skin.map(str::to_owned);
-        }
-
-        if self.requested_mixes.as_ref() != config.mixes {
-            let mut data = self.state.data_mut();
-            data.clear();
-            if let Some(mixes) = config.mixes {
-                warn_on_error(entity, data.set_default_mix(mixes.default_mix()));
-                for mix in mixes.mixes() {
-                    warn_on_error(entity, data.set_mix(mix.from(), mix.to(), mix.duration()));
-                }
-            }
-            self.requested_mixes = config.mixes.cloned();
         }
 
         let control = config.control.copied().unwrap_or_default();
@@ -170,6 +197,27 @@ impl SpineRuntime {
         }
         self.flip_y = flip_y;
         self.requested_movement = config.movement.copied();
+    }
+
+    fn apply_animation_config(
+        state: &mut AnimationState,
+        entity: Entity,
+        config: RuntimeConfig<'_>,
+        requested_mixes: &mut Option<SpineAnimationStateConfig>,
+        requested_animation: &mut Option<(Option<String>, bool)>,
+        invalid_time_scale: &mut bool,
+    ) {
+        if requested_mixes.as_ref() != config.mixes {
+            let mut data = state.data_mut();
+            data.clear();
+            if let Some(mixes) = config.mixes {
+                warn_on_error(entity, data.set_default_mix(mixes.default_mix()));
+                for mix in mixes.mixes() {
+                    warn_on_error(entity, data.set_mix(mix.from(), mix.to(), mix.duration()));
+                }
+            }
+            *requested_mixes = config.mixes.cloned();
+        }
 
         let (name, looped, time_scale) = config.animation.map_or_else(
             || {
@@ -182,38 +230,38 @@ impl SpineRuntime {
             |animation| (animation.name(), animation.looped(), animation.time_scale()),
         );
         if time_scale.is_finite() {
-            self.state.set_time_scale(time_scale);
-            self.invalid_time_scale = false;
-        } else if !self.invalid_time_scale {
+            state.set_time_scale(time_scale);
+            *invalid_time_scale = false;
+        } else if !*invalid_time_scale {
             bevy::log::warn!(
                 "Spine entity {entity:?}: ignoring non-finite time scale {time_scale}"
             );
-            self.invalid_time_scale = true;
+            *invalid_time_scale = true;
         }
-        let previous = self.requested_animation.as_ref();
+        let previous = requested_animation.as_ref();
         let name_changed = previous.is_none_or(|(old_name, _)| old_name.as_deref() != name);
         let loop_changed = previous.is_none_or(|(_, old_loop)| *old_loop != looped);
         if name_changed {
             match name {
                 Some(name) => {
-                    let current = self.state.track(0);
+                    let current = state.track(0);
                     if let Some(entry) = current
                         && entry
-                            .entry(&self.state)
+                            .entry(state)
                             .is_some_and(|entry| entry.animation().name() == name)
                     {
-                        entry.set_loop(&mut self.state, looped);
+                        entry.set_loop(state, looped);
                     } else {
-                        warn_on_error(entity, self.state.set_animation(0, name, looped));
+                        warn_on_error(entity, state.set_animation(0, name, looped));
                     }
                 }
-                None => self.state.clear_track(0),
+                None => state.clear_track(0),
             }
-        } else if loop_changed && let Some(entry) = self.state.track(0) {
-            entry.set_loop(&mut self.state, looped);
+        } else if loop_changed && let Some(entry) = state.track(0) {
+            entry.set_loop(state, looped);
         }
         if name_changed || loop_changed {
-            self.requested_animation = Some((name.map(str::to_owned), looped));
+            *requested_animation = Some((name.map(str::to_owned), looped));
         }
     }
 
@@ -236,7 +284,7 @@ impl SpineRuntime {
         }
     }
 
-    pub(crate) fn apply_commands(&mut self, entity: Entity, pending: &mut SpinePendingCommands) {
+    fn apply_skeleton_commands(&mut self, pending: &mut SpinePendingCommands) {
         pending.overflowed = false;
         for command in pending.skeleton.drain(..) {
             match command {
@@ -259,16 +307,22 @@ impl SpineRuntime {
                 SpineSkeletonCommandKind::SetupPose => self.skeleton.setup_pose(),
             }
         }
+    }
+
+    fn apply_animation_commands(
+        state: &mut AnimationState,
+        entity: Entity,
+        pending: &mut SpinePendingCommands,
+    ) {
         for command in pending.animation.drain(..) {
-            warn_on_error(entity, self.apply_animation_command(command));
+            warn_on_error(entity, Self::apply_animation_command(state, command));
         }
     }
 
     fn apply_animation_command(
-        &mut self,
+        state: &mut AnimationState,
         command: SpineAnimationCommandKind,
     ) -> Result<(), spine2d::Error> {
-        let state = &mut self.state;
         match command {
             SpineAnimationCommandKind::SetAnimation {
                 track_index,
@@ -328,22 +382,6 @@ impl SpineRuntime {
         Ok(())
     }
 
-    pub(crate) fn step(&mut self, delta: f32, host: Option<GlobalTransform>) {
-        // Commands enqueue Start/Interrupt/Dispose while the queue is disabled. Capturing both
-        // update and apply events preserves those events and transitions from queued animations.
-        self.state.enable_queue();
-        self.state
-            .update_with_events(delta, &mut self.event_scratch);
-        self.state
-            .apply_with_events(&mut self.skeleton, &mut self.event_scratch);
-        self.skeleton.update(delta * self.state.time_scale());
-
-        self.sync_host_movement(host);
-        self.skeleton.update_world_transform(self.control.physics());
-        self.renderer
-            .render(&self.skeleton, Some(&self.atlas), &mut self.draw_list);
-    }
-
     fn sync_host_movement(&mut self, host: Option<GlobalTransform>) {
         let Some(config) = self.requested_movement else {
             self.movement = None;
@@ -364,10 +402,6 @@ impl SpineRuntime {
         movement.set_position_inheritance(x, y, &host);
         movement.set_rotation_inheritance(rotation, &host);
         movement.apply_transform_movement(&mut self.skeleton, &host);
-    }
-
-    pub(crate) fn begin_frame(&mut self) {
-        self.state.disable_queue();
     }
 
     pub(crate) fn bounds(&self) -> SpineBounds {

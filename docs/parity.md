@@ -10,7 +10,7 @@ All three host integrations use the same `spine2d` JSON, binary, atlas, animatio
 
 | Feature | JSON | Binary `.skel` | Core runtime / atlas | Evidence and status |
 | --- | --- | --- | --- | --- |
-| Spine 4.3 version and skeleton metadata | `json` | `binary` | Ordered header, bones, slots, skins, events and animations | **Verified** — `version_tests`, `binary_tests`, `model_lookup_tests`. |
+| Spine 4.3 version and skeleton metadata | `json` | `binary` (decode & encode) | Ordered header, bones, slots, skins, events and animations | **Verified** — `version_tests`, `binary_tests` (synthetic + 16 official `.skel` encode/decode/pose roundtrips), `model_lookup_tests`. |
 | Parse scaling | Yes | Yes | Geometry, bone translations, constraint distances and paths are expressed in skeleton units | **Verified** — `json_scale_tests`, binary loader and physics-demo tests. |
 | Declaration order, first-match lookup and asset ownership | Yes | Yes | Indexed named lookups, shared `Arc` data, per-load identities | **Verified / Extension** — `model_lookup_tests`, skin and concurrency tests. |
 | Resource limits and validation | Yes | Yes | `LoadLimits` for loaders and `SkeletonData::validate()` | **Verified** — `security_and_validation.rs` covers configured resource limits, strict 32-bit varint decoding, invalid references and structured errors. |
@@ -33,7 +33,7 @@ All three host integrations use the same `spine2d` JSON, binary, atlas, animatio
 | Rotation accumulators, zero-difference full-turn normalization, shortest-rotation mode and unkeyed bones | **Verified (U2)** | Rotation and 64-bone unkeyed-animation regressions. |
 | Reverse playback and multiple event timelines | **Verified** | `upstream_event_timeline_tests` and reverse/multiple-event regression. |
 | Event order, looping/completion, audio defaults and full event payload | **Verified** | Animation-state, JSON event, binary and event-timeline tests. |
-| Re-entrant listeners, generational handles, manual disposal, event snapshots | **Verified / Extension** | AnimationState behavioral tests and `runtime_ergonomics_and_concurrency.rs`. |
+| Re-entrant listeners, generational handles, manual disposal, scoped event capture & snapshots | **Verified / Extension** | AnimationState behavioral tests, `EventQueueGuard` / `defer_events` / `capture_events` tests, and `runtime_ergonomics_and_concurrency.rs`. |
 | Per-skeleton local attachment/sequence IDs and full-width property keys | **Verified / Extension (U7)** | `upstream_43_regressions.rs` verifies lossless property IDs. Mixing uses the ordered timeline property metadata. |
 | All possible multi-track, timeline and interruption combinations | **Partial** | The regression suite exercises representative combinations and edge cases. The combinatorial space remains open for new reproductions. |
 

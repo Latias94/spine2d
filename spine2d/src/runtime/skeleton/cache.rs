@@ -1,6 +1,6 @@
 use crate::{
-    AttachmentData, MeshVertices, PathConstraintTimeline, PhysicsConstraintTimeline, SkinData,
-    Timeline,
+    AttachmentData, MeshVertices, PathConstraintTimeline, PhysicsConstraintTimeline,
+    SkinConstraintKind, SkinData, Timeline,
 };
 
 use super::Skeleton;
@@ -20,22 +20,6 @@ pub enum UpdateCacheItem {
     Physics(usize),
     /// Evaluates a slider constraint by its index in [`Skeleton::slider_constraints`].
     Slider(usize),
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum ConstraintKind {
-    Ik,
-    Transform,
-    Path,
-    Physics,
-    Slider,
-}
-
-#[derive(Copy, Clone, Debug)]
-struct OrderedConstraint {
-    order: i32,
-    kind: ConstraintKind,
-    index: usize,
 }
 
 pub(super) struct CacheBuildResult {
@@ -71,96 +55,21 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
     let current_skin = skeleton.active_skin_ref();
     let default_skin = skeleton.fallback_default_skin_ref();
 
-    let mut ordered = Vec::<OrderedConstraint>::with_capacity(
-        skeleton.ik_constraints.len()
-            + skeleton.transform_constraints.len()
-            + skeleton.path_constraints.len()
-            + skeleton.physics_constraints.len()
-            + skeleton.slider_constraints.len(),
-    );
-
-    for (index, c) in skeleton.ik_constraints.iter().enumerate() {
-        if c.active {
-            let order = skeleton
-                .data
-                .ik_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order);
-            ordered.push(OrderedConstraint {
-                order,
-                kind: ConstraintKind::Ik,
-                index,
-            });
-        }
-    }
-    for (index, c) in skeleton.transform_constraints.iter().enumerate() {
-        if c.active {
-            let order = skeleton
-                .data
-                .transform_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order);
-            ordered.push(OrderedConstraint {
-                order,
-                kind: ConstraintKind::Transform,
-                index,
-            });
-        }
-    }
-    for (index, c) in skeleton.path_constraints.iter().enumerate() {
-        if c.active {
-            let order = skeleton
-                .data
-                .path_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order);
-            ordered.push(OrderedConstraint {
-                order,
-                kind: ConstraintKind::Path,
-                index,
-            });
-        }
-    }
-    for (index, c) in skeleton.physics_constraints.iter().enumerate() {
-        if c.active {
-            let order = skeleton
-                .data
-                .physics_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order);
-            ordered.push(OrderedConstraint {
-                order,
-                kind: ConstraintKind::Physics,
-                index,
-            });
-        }
-    }
-    for (index, c) in skeleton.slider_constraints.iter().enumerate() {
-        if c.active {
-            let order = skeleton
-                .data
-                .slider_constraints
-                .get(c.data_index)
-                .map_or(0, |d| d.order);
-            ordered.push(OrderedConstraint {
-                order,
-                kind: ConstraintKind::Slider,
-                index,
-            });
-        }
-    }
-    ordered.sort_by_key(|c| c.order);
+    let ordered = skeleton.data.ordered_constraint_entries();
 
     let mut stack = Vec::<usize>::new();
     let mut in_stack = vec![false; bone_count];
     let mut reset_stack = Vec::<usize>::new();
 
-    for item in ordered {
+    for item in ordered.iter().copied() {
         match item.kind {
-            ConstraintKind::Ik => {
+            SkinConstraintKind::Ik => {
                 let Some(ik) = skeleton.ik_constraints.get(item.index) else {
                     continue;
                 };
+                if !ik.active {
+                    continue;
+                }
                 sort_bone(
                     skeleton,
                     ik.target,
@@ -191,10 +100,13 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     }
                 }
             }
-            ConstraintKind::Transform => {
+            SkinConstraintKind::Transform => {
                 let Some(c) = skeleton.transform_constraints.get(item.index) else {
                     continue;
                 };
+                if !c.active {
+                    continue;
+                }
                 let Some(data) = skeleton.data.transform_constraints.get(c.data_index) else {
                     continue;
                 };
@@ -234,10 +146,13 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     }
                 }
             }
-            ConstraintKind::Path => {
+            SkinConstraintKind::Path => {
                 let Some(c) = skeleton.path_constraints.get(item.index) else {
                     continue;
                 };
+                if !c.active {
+                    continue;
+                }
                 let Some(slot) = skeleton.slots.get(c.target) else {
                     continue;
                 };
@@ -302,10 +217,13 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     }
                 }
             }
-            ConstraintKind::Physics => {
+            SkinConstraintKind::Physics => {
                 let Some(c) = skeleton.physics_constraints.get(item.index) else {
                     continue;
                 };
+                if !c.active {
+                    continue;
+                }
                 sort_bone(
                     skeleton,
                     c.bone,
@@ -320,10 +238,13 @@ pub(super) fn rebuild_update_cache(skeleton: &Skeleton) -> CacheBuildResult {
                     *flag = true;
                 }
             }
-            ConstraintKind::Slider => {
+            SkinConstraintKind::Slider => {
                 let Some(c) = skeleton.slider_constraints.get(item.index) else {
                     continue;
                 };
+                if !c.active {
+                    continue;
+                }
                 let Some(data) = skeleton.data.slider_constraints.get(c.data_index) else {
                     continue;
                 };

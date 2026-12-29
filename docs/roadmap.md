@@ -15,7 +15,6 @@ The [parity matrix](parity.md), [architecture decisions](decisions.md), and [ups
 ## Follow-up priorities (v0.6.x / v0.7)
 
 - **Upstream tracking**: Periodically review new Spine 4.3 upstream commits against the pinned `spine-cpp` / `spine-libgdx` / `spine-ts` baseline, updating `spine-upstream.toml`, `scripts/upstream_baseline.json`, and affected goldens atomically.
-- **Cross-format pose diagnostics**: Audit and resolve the two retained historical JSON-versus-binary cross-format pose comparisons in optional upstream tests.
 - **Rendering & browser matrix**: Expand automated pixel-readback and browser smoke coverage across additional render-target formats, MSAA sample counts, sampler wrap/filter modes, and WebGPU/WebGL2 device-lost recovery flows.
 - **Performance & fuzzing**: Preserve the zero-allocation steady-state gate and minimal dependency tree while adding continuous fuzz targets for JSON, `.skel`, and `.atlas` decoders.
 - **Future Spine major/minor exports**: Support for future Spine export versions (beyond 4.3) and engine-specific editor tooling remain separate design milestones.

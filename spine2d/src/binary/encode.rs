@@ -504,7 +504,7 @@ pub(crate) fn encode_binary_skeleton(
     // 5. Constraints in unified order.
     out.write_count(unified_constraints.len(), "constraints")?;
     let mut slider_anim_indices: Vec<usize> = Vec::with_capacity(data.slider_constraints.len());
-    for &entry in &unified_constraints {
+    for &entry in unified_constraints.iter() {
         match entry.kind {
             SkinConstraintKind::Ik => {
                 let ik = &data.ik_constraints[entry.index];

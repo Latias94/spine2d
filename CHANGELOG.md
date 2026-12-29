@@ -3,6 +3,21 @@
 This project follows a pragmatic changelog format during early development.
 Version numbers follow SemVer, but the public API is expected to change rapidly until `1.0`.
 
+## [Unreleased]
+
+### Added
+
+- **Spine 4.3 `.skel` binary encoder (`binary` feature)**: Added `SkeletonData::to_skel_bytes()`, `SkeletonData::to_skel_bytes_with_options(SkelEncodeOptions)`, `SkelEncodeOptions` (re-exported at crate root), and `Error::BinaryEncode` for zero-extra-dependency, `#![forbid(unsafe_code)]` offline JSON-to-`.skel` asset cooking (including Base64 header hash encoding, sparse linked-mesh metadata retention, and LIS minimal draw-order offsets).
+- **RAII command-phase event capture on `AnimationState`**: Added `EventQueueGuard`, `AnimationState::defer_events()`, `AnimationState::capture_events()`, and `AnimationState::flush_events()` so hosts can batch `set_animation` / `add_animation` / `clear_track*` calls and capture `Start` / `Interrupt` / `End` / `Dispose` records alongside `update_with_events` / `apply_with_events` without error-prone manual `disable_queue()` / `enable_queue()` pairs. `spine2d-bevy` now uses `defer_events()` internally.
+- **`AtlasFilter` sampling helpers**: Added `AtlasFilter::{is_texel_linear, mag_is_linear, min_is_linear, mipmap_is_linear, uses_mipmaps}` as a single source of truth shared by `spine2d-wgpu` and `spine2d-bevy`.
+- **Bounded Bevy pending command queue**: Added `Spine::with_pending_command_limit()` (default 256 per entity) and self-contained demo assets in `spine2d-bevy/assets/demo/`.
+
+### Changed & Hardened
+
+- **Codec unification & stricter validation**: Extracted shared JSON/binary loader logic into `spine2d/src/codec.rs`, enforced `LoadLimits::max_decoded_bytes` pre-allocation element charging across both loaders, expanded `SkeletonData::validate()` finiteness checks across header/bones/slots/attachments/constraints/timelines, replaced allocation-heavy `to_string().powf()` curve parsing, and dropped pre-4.3 legacy serde field aliases (`PathConstraintDef` now uses official Spine 4.3 `"slot"`).
+- **Runtime, rendering & solver hardening**: Split large runtime modules (`animation_state/`, `animation/`, `skeleton/{skin,bounds}`), reused pre-sorted `SkeletonData::ordered_constraint_entries()` in `Skeleton::constraints()` and `rebuild_update_cache()`, hardened `AnimationState` listener unwind safety and `rebind_data` atomicity, fixed `PhysicsResetTimeline` INF recursion, zero-mass physics reciprocal guard, 5-constraint `set_active` runtime symmetry, upstream zero-duration slider alignment (`50a35875f`), `SequenceTimeline` f32 rounding parity, `DrawListOptions::max_indices_per_draw < 3` / oracle `< 0xffff` batching, `SkeletonBounds` asset identity & finite AABB checks, and unified `SkeletonClipper` UV/position clipping.
+- **Host crates & CI**: Fixed `spine2d-bevy` shared PNG `is_srgb` pollution, `mix_duration` override delay/track_end handling, finite-float validation, and `Disabled` entity mesh visibility; fixed `spine2d-wgpu` `MipMapLinearNearest`/`MipMapNearestLinear` mag-filter mapping and shared GPU test device; fixed `spine2d-web` fault mutex poison recovery and partial multi-page atlas error reporting; added `.config/nextest.toml` GPU serialization and expanded CI checks.
+
 ## [0.6.0]
 
 Version 0.6.0 rebuilds the core around Spine 4.3@`75a8048c`, shared immutable asset data, independently mutable runtime instances, and reusable rendering buffers. Upgrade the runtime and renderer crates together. Source compatibility with v0.5 requires the following migrations.

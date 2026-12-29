@@ -121,7 +121,6 @@ pub(crate) struct PathConstraintDef {
     #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
-    #[serde(alias = "target")]
     pub slot: String,
     #[serde(default, rename = "positionMode")]
     pub position_mode: Option<String>,

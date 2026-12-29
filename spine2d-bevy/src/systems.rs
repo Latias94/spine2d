@@ -559,15 +559,13 @@ fn update_runtimes(
             flip_y: item.flip_y,
             movement: item.movement,
         };
-        item.runtime.begin_frame();
-        item.runtime.apply_config(item.entity, config);
-        item.runtime.apply_commands(item.entity, &mut item.pending);
         let host = if item.movement.is_some() {
             transforms.compute_global_transform(item.entity).ok()
         } else {
             None
         };
-        item.runtime.step(delta, host);
+        item.runtime
+            .step_frame(item.entity, config, &mut item.pending, delta, host);
         let bounds = item.runtime.bounds();
         item.bounds.set_if_neq(bounds);
         item.snapshot.sync(&item.runtime, bounds);

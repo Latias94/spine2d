@@ -268,7 +268,7 @@ mod json {
     #[test]
     fn world_constraints_preserve_already_updated_child_transforms_before_moving_parent() {
         let path = json!({"type":"path", "name":"move-parent", "bones":["parent"],
-            "target":"path-slot", "positionMode":"fixed", "mixRotate":0});
+            "slot":"path-slot", "positionMode":"fixed", "mixRotate":0});
         let physics = json!({"type":"physics", "name":"move-parent", "bone":"parent",
             "x":1, "y":1, "inertia":1, "strength":0, "damping":1, "wind":0, "gravity":0});
         for (constraint, mode, dx, dy) in [
@@ -446,7 +446,7 @@ mod json {
                 {"type":"ik","name":"aim","target":"aim","bones":["upper","lower"]},
                 {"type":"transform","name":"copy","source":"aim","bones":["copy"],
                     "properties":{"rotate":{"to":{"rotate":{}}},"y":{"to":{"y":{}}}}},
-                {"type":"path","name":"ride","target":"path","bones":["rider"],
+                {"type":"path","name":"ride","slot":"path","bones":["rider"],
                     "positionMode":"percent","position":0.5},
                 {"type":"physics","name":"spring","bone":"spring","rotate":1,"y":1,"gravity":1},
                 {"type":"slider","name":"slider","animation":"slide","bone":"aim",

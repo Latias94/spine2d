@@ -18,7 +18,7 @@ Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoft
 
 | Crate | Links | Purpose |
 | --- | --- | --- |
-| **`spine2d`** | [crates.io](https://crates.io/crates/spine2d) · [docs.rs](https://docs.rs/spine2d) | Renderer-agnostic Spine 4.3 core: JSON & `.skel` loaders, atlas parser, `AnimationState`, all 5 constraint solvers (IK, Transform, Path, Physics, Slider), clipping, `SkeletonBounds`, and reusable `DrawList`. |
+| **`spine2d`** | [crates.io](https://crates.io/crates/spine2d) · [docs.rs](https://docs.rs/spine2d) | Renderer-agnostic Spine 4.3 core: JSON & `.skel` loaders + `.skel` binary encoder, atlas parser, `AnimationState` with scoped event capture, all 5 constraint solvers (IK, Transform, Path, Physics, Slider), clipping, `SkeletonBounds`, and reusable `DrawList`. |
 | **`spine2d-wgpu`** | [crates.io](https://crates.io/crates/spine2d-wgpu) · [docs.rs](https://docs.rs/spine2d-wgpu) | Pure **wgpu 31** renderer with direct 48-byte `Vertex` uploads, `u32` indices, frame-local offset-allocated `PreparedDraw`, multi-atlas page identity, two-color tint, MSAA, depth testing, and optional `webgl`. |
 | **`spine2d-bevy`** | [crates.io](https://crates.io/crates/spine2d-bevy) · [docs.rs](https://docs.rs/spine2d-bevy) | **Bevy 0.20** integration with native `Send + Sync` per-entity `SpineRuntime` components, parallel ECS stepping, asset hot-reload, gameplay commands/messages, `SpinePhysicsMovement`, and a specialized 2D `SpineMaterial`. |
 | **`spine2d-web`** | [live demo](https://latias94.github.io/spine2d/) · [source](https://github.com/Latias94/spine2d/tree/main/spine2d-web) | Browser viewer (`wasm32-unknown-unknown` + Trunk + wgpu 31) with automatic WebGPU → WebGL2 fallback (unpublished workspace demo). |
@@ -48,7 +48,7 @@ Measured on official Spine 4.3 JSON exports over 500 steady-state frames (`updat
 | --- | --- |
 | `spine2d` (default / `--no-default-features`) | Runtime model, `Atlas` parser, `AnimationState`, all 5 constraints, clipping, `SkeletonBounds`, `SkeletonRenderer`, `DrawList`. |
 | `spine2d/json` | Spine 4.3 JSON loader (`serde`, `serde_json`, `indexmap/serde`). |
-| `spine2d/binary` | Spine 4.3 `.skel` loader using pure stdlib big-endian decoding (independent of `json`). |
+| `spine2d/binary` | Spine 4.3 `.skel` decoder and encoder (`from_skel_bytes` / `to_skel_bytes`) using pure stdlib big-endian I/O (independent of `json`). |
 | `spine2d/bytemuck` | `Pod` + `Zeroable` for the 48-byte `#[repr(C)]` `Vertex`. |
 | `spine2d-wgpu/{json,binary,webgl}` | Forwards core loaders and enables `wgpu/webgl` for WebGL2. Automatically enables `spine2d/bytemuck` and re-exports `spine2d_wgpu::wgpu`. |
 
@@ -101,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-For binary exports, call `SkeletonData::from_skel_bytes(&bytes)` or `from_skel_bytes_with_limits(...)`. Use `SkeletonRenderer::append` to batch multiple skeletons into one `DrawList`, `SkeletonBounds` for bounding-box hit testing, and `Skeleton::render_bounds` for clipping- and trim-aware visible bounds.
+For binary exports, call `SkeletonData::from_skel_bytes(&bytes)` or `from_skel_bytes_with_limits(...)`, and cook loaded skeletons back into compact `.skel` bytes offline with `SkeletonData::to_skel_bytes()` / `to_skel_bytes_with_options(SkelEncodeOptions)`. To capture command-phase `Start`/`Interrupt`/`Dispose` events safely without manual queue toggling, use `AnimationState::capture_events` or `AnimationState::defer_events()` (RAII `EventQueueGuard`). Use `SkeletonRenderer::append` to batch multiple skeletons into one `DrawList`, `SkeletonBounds` for bounding-box hit testing, and `Skeleton::render_bounds` for clipping- and trim-aware visible bounds.
 
 ### 2. Native / WebGPU Renderer (`spine2d-wgpu`)
 

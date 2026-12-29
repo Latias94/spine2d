@@ -216,6 +216,11 @@ impl AtlasFilter {
             Self::MipMap | Self::MipMapNearestLinear | Self::MipMapLinearLinear
         )
     }
+
+    /// Returns whether this filter mode selects from a mipmap chain.
+    pub const fn uses_mipmaps(self) -> bool {
+        !matches!(self, Self::Unknown | Self::Nearest | Self::Linear)
+    }
 }
 
 /// Pixel format metadata declared for an atlas page.

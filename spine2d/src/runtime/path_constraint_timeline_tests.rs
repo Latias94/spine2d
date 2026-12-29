@@ -31,7 +31,7 @@ const SKELETON_WITH_PATH_CONSTRAINT_AND_TIMELINES: &str = r#"
     {
       "name": "pc",
       "bones": ["b"],
-      "target": "pathSlot",
+      "slot": "pathSlot",
       "positionMode": "percent",
       "spacingMode": "length",
       "rotateMode": "tangent",

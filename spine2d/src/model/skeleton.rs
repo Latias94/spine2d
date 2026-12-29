@@ -489,12 +489,11 @@ impl SkeletonData {
         }
     }
 
-    #[cfg(feature = "binary")]
-    pub(crate) fn ordered_constraint_entries(&self) -> Vec<SkinConstraintEntry> {
+    pub(crate) fn ordered_constraint_entries(&self) -> std::borrow::Cow<'_, [SkinConstraintEntry]> {
         if self.indices_built {
-            self.ordered_constraints.clone()
+            std::borrow::Cow::Borrowed(&self.ordered_constraints)
         } else {
-            self.compute_ordered_constraints()
+            std::borrow::Cow::Owned(self.compute_ordered_constraints())
         }
     }
 
@@ -811,16 +810,9 @@ impl SkeletonData {
 
     /// Returns all constraints sorted by `order` (matching upstream `SkeletonData::getConstraints`).
     pub fn constraints(&self) -> Vec<ConstraintDataRef<'_>> {
-        if self.indices_built {
-            return self
-                .ordered_constraints
-                .iter()
-                .map(|&entry| self.constraint_ref(entry))
-                .collect();
-        }
-        self.compute_ordered_constraints()
-            .into_iter()
-            .map(|entry| self.constraint_ref(entry))
+        self.ordered_constraint_entries()
+            .iter()
+            .map(|&entry| self.constraint_ref(entry))
             .collect()
     }
 

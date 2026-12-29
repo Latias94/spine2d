@@ -51,13 +51,13 @@ The internal generic `Posed<T>` represents the raw animation pose and the constr
 
 `AnimationStateData` retains its `Arc<SkeletonData>` and mix configuration. `set_animation`, `add_animation`, mix setters and custom skin binding return errors for invalid inputs or known data identity mismatches. `try_apply` exposes the state/skeleton identity error to callers. Mix durations must be finite and non-negative.
 
-Animation dispatch retains the upstream update/apply time model, mixing and event ordering. State and entry listeners are synchronous and re-entrant, with `Send + Sync` bounds. Gameplay hosts can instead collect owned `AnimationEventRecord` snapshots during `update_with_events` and `apply_with_events` (or `try_apply_with_events`). Records retain the animation reference, track index, entry handle and event even when a disposal has already invalidated the handle.
+Animation dispatch retains the upstream update/apply time model, mixing and event ordering. State and entry listeners are synchronous and re-entrant, with `Send + Sync` bounds and unwind-safe dispatch/disposal restoration. Gameplay hosts can collect owned `AnimationEventRecord` snapshots during `update_with_events` and `apply_with_events` (or `try_apply_with_events`), and defer/capture command-phase lifecycle events panic-safely via `AnimationState::defer_events()` (`EventQueueGuard`), `capture_events()`, and `flush_events()`. Records retain the animation reference, track index, entry handle and event even when a disposal has already invalidated the handle.
 
 All primary core data and runtime types are compile-time checked for `Send + Sync`. Share immutable data through `Arc` and keep a separate mutable skeleton, animation state and renderer for each concurrent instance. Event handling and per-instance pose mutation use ordinary Rust ownership and borrows.
 
 ## 5. Bounded loading and validation
 
-The atlas parser is always available. The optional `json` feature enables `serde`, `serde_json` and `indexmap/serde`. The `binary` feature uses standard-library big-endian decoding. The default library dependency tree excludes `serde`, `serde_core` and `byteorder` on normal and build edges.
+The atlas parser is always available. The optional `json` feature enables `serde`, `serde_json` and `indexmap/serde`. The `binary` feature uses standard-library big-endian I/O for both `.skel` decoding and `.skel` encoding (`SkeletonData::to_skel_bytes` / `SkelEncodeOptions`). The default library dependency tree excludes `serde`, `serde_core` and `byteorder` on normal and build edges.
 
 JSON, binary and atlas loaders share `LoadLimits`. The defaults bound raw input to 64 MiB and the cumulative decoded payload budget to 256 MiB, with independent limits for tables, geometry, timelines, sequences, linked mesh depth and JSON nesting. Applications can choose smaller budgets at their own asset boundary. The decoded budget accounts for modeled payloads during loading.
 
