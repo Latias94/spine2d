@@ -818,12 +818,14 @@ pub(crate) fn load_binary_skeleton(
         data.events.push(Arc::new(EventData::with_setup_pose(
             EventDataId(i as u32),
             name,
-            int_value,
-            float_value,
-            string,
             audio_path,
-            volume,
-            balance,
+            crate::EventSetupPose {
+                int_value,
+                float_value,
+                string: Arc::from(string),
+                volume,
+                balance,
+            },
         )));
     }
 

@@ -343,12 +343,14 @@ pub(crate) fn load_json_skeleton(
         data.events.push(Arc::new(EventData::with_setup_pose(
             EventDataId(i as u32),
             ev_name,
-            ev.int_value,
-            ev.float_value,
-            ev.string.unwrap_or_default(),
             audio,
-            volume,
-            balance,
+            crate::EventSetupPose {
+                int_value: ev.int_value,
+                float_value: ev.float_value,
+                string: Arc::from(ev.string.unwrap_or_default()),
+                volume,
+                balance,
+            },
         )));
     }
 

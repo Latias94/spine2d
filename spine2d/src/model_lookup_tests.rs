@@ -40,12 +40,14 @@ fn skeleton_data_named_lookup_helpers_match_cpp_surface() {
     data.events.push(Arc::new(EventData::with_setup_pose(
         EventDataId(0),
         "event",
-        1,
-        2.0,
-        "payload",
         "",
-        1.0,
-        0.0,
+        crate::EventSetupPose {
+            int_value: 1,
+            float_value: 2.0,
+            string: Arc::from("payload"),
+            volume: 1.0,
+            balance: 0.0,
+        },
     )));
     data.animations.push(Arc::new(Animation::new("animation")));
     data.ik_constraints.push(IkConstraintData {
@@ -1012,12 +1014,14 @@ fn skeleton_data_skins_and_events_preserve_cpp_array_order() {
         data.events.push(Arc::new(EventData::with_setup_pose(
             EventDataId(idx as u32),
             event_name,
-            0,
-            0.0,
             "",
-            "",
-            1.0,
-            0.0,
+            crate::EventSetupPose {
+                int_value: 0,
+                float_value: 0.0,
+                string: Arc::from(""),
+                volume: 1.0,
+                balance: 0.0,
+            },
         )));
     }
 

@@ -10,11 +10,11 @@ pub struct EventDataId(
 /// Default event payload for keys that omit values in an export.
 #[derive(Clone, Debug)]
 pub struct EventSetupPose {
-    int_value: i32,
-    float_value: f32,
-    string: Arc<str>,
-    volume: f32,
-    balance: f32,
+    pub(crate) int_value: i32,
+    pub(crate) float_value: f32,
+    pub(crate) string: Arc<str>,
+    pub(crate) volume: f32,
+    pub(crate) balance: f32,
 }
 
 impl Default for EventSetupPose {
@@ -107,28 +107,17 @@ impl EventData {
     }
 
     #[cfg(any(test, feature = "json", feature = "binary"))]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_setup_pose(
         id: EventDataId,
         name: impl Into<String>,
-        int_value: i32,
-        float_value: f32,
-        string: impl Into<Arc<str>>,
         audio_path: impl Into<Arc<str>>,
-        volume: f32,
-        balance: f32,
+        setup_pose: EventSetupPose,
     ) -> Self {
         Self {
             id,
             name: name.into(),
             audio_path: audio_path.into(),
-            setup_pose: EventSetupPose {
-                int_value,
-                float_value,
-                string: string.into(),
-                volume,
-                balance,
-            },
+            setup_pose,
         }
     }
 
