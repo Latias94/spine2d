@@ -1,7 +1,7 @@
 use bevy::{asset::AssetPlugin, prelude::*, window::WindowPlugin};
 use spine2d_bevy::Spine2dPlugin;
 
-pub(super) const DEMO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../spine2d-web/assets");
+pub(super) const DEMO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/demo");
 
 pub(super) fn create(asset_root: impl Into<String>, title: &str, size: (u32, u32)) -> App {
     let mut app = App::new();

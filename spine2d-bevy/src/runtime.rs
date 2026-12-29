@@ -36,6 +36,8 @@ pub struct SpineRuntime {
     requested_skin: Option<String>,
     requested_mixes: Option<SpineAnimationStateConfig>,
     requested_control: Option<SpineSkeletonControl>,
+    invalid_control: bool,
+    invalid_time_scale: bool,
     control: SpineSkeletonControl,
     pub(crate) flip_y: bool,
 }
@@ -73,6 +75,8 @@ impl SpineRuntime {
             requested_skin: None,
             requested_mixes: None,
             requested_control: None,
+            invalid_control: false,
+            invalid_time_scale: false,
             control: SpineSkeletonControl::default(),
             flip_y: false,
         }
@@ -145,9 +149,17 @@ impl SpineRuntime {
         }
 
         let control = config.control.copied().unwrap_or_default();
-        if self.requested_control != Some(control) {
-            self.apply_control(control);
-            self.requested_control = Some(control);
+        if control.is_finite() {
+            self.invalid_control = false;
+            if self.requested_control != Some(control) {
+                self.apply_control(control);
+                self.requested_control = Some(control);
+            }
+        } else if !self.invalid_control {
+            bevy::log::warn!(
+                "Spine entity {entity:?}: ignoring non-finite skeleton control {control:?}"
+            );
+            self.invalid_control = true;
         }
 
         let flip_y = config.flip_y.is_some_and(SpineFlipY::flip_y);
@@ -169,7 +181,15 @@ impl SpineRuntime {
             },
             |animation| (animation.name(), animation.looped(), animation.time_scale()),
         );
-        self.state.set_time_scale(time_scale);
+        if time_scale.is_finite() {
+            self.state.set_time_scale(time_scale);
+            self.invalid_time_scale = false;
+        } else if !self.invalid_time_scale {
+            bevy::log::warn!(
+                "Spine entity {entity:?}: ignoring non-finite time scale {time_scale}"
+            );
+            self.invalid_time_scale = true;
+        }
         let previous = self.requested_animation.as_ref();
         let name_changed = previous.is_none_or(|(old_name, _)| old_name.as_deref() != name);
         let loop_changed = previous.is_none_or(|(_, old_loop)| *old_loop != looped);
@@ -217,6 +237,7 @@ impl SpineRuntime {
     }
 
     pub(crate) fn apply_commands(&mut self, entity: Entity, pending: &mut SpinePendingCommands) {
+        pending.overflowed = false;
         for command in pending.skeleton.drain(..) {
             match command {
                 SpineSkeletonCommandKind::SetControl(control) => self.apply_control(control),
@@ -257,7 +278,7 @@ impl SpineRuntime {
             } => {
                 settings.validate()?;
                 let entry = state.set_animation(track_index, animation, looped)?;
-                settings.apply(state, entry)?;
+                settings.apply(state, entry, None, false)?;
             }
             SpineAnimationCommandKind::AddAnimation {
                 track_index,
@@ -269,7 +290,7 @@ impl SpineRuntime {
                 settings.validate()?;
                 validate_finite("queue delay", Some(delay))?;
                 let entry = state.add_animation(track_index, animation, looped, delay)?;
-                settings.apply(state, entry)?;
+                settings.apply(state, entry, Some(delay), false)?;
             }
             SpineAnimationCommandKind::SetEmptyAnimation {
                 track_index,
@@ -278,7 +299,7 @@ impl SpineRuntime {
             } => {
                 settings.validate()?;
                 let entry = state.set_empty_animation(track_index, mix_duration)?;
-                settings.apply(state, entry)?;
+                settings.apply(state, entry, None, true)?;
             }
             SpineAnimationCommandKind::AddEmptyAnimation {
                 track_index,
@@ -289,7 +310,7 @@ impl SpineRuntime {
                 settings.validate()?;
                 validate_finite("queue delay", Some(delay))?;
                 let entry = state.add_empty_animation(track_index, mix_duration, delay)?;
-                settings.apply(state, entry)?;
+                settings.apply(state, entry, Some(delay), true)?;
             }
             SpineAnimationCommandKind::SetEmptyAnimations { mix_duration } => {
                 state.set_empty_animations(mix_duration)?

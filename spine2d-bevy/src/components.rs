@@ -18,6 +18,7 @@ pub struct Spine {
     looped: bool,
     time_scale: f32,
     skin: Option<String>,
+    pending_command_limit: usize,
 }
 
 impl Spine {
@@ -30,7 +31,20 @@ impl Spine {
             looped: true,
             time_scale: 1.0,
             skin: None,
+            pending_command_limit: 256,
         }
+    }
+
+    /// Combined skeleton and animation command budget while waiting for assets (default 256).
+    pub fn pending_command_limit(&self) -> usize {
+        self.pending_command_limit
+    }
+
+    /// Sets the loading backlog limit. Excess new commands are dropped after coalescing
+    /// repeated solver controls. Zero disables buffering while assets are unavailable.
+    pub fn with_pending_command_limit(mut self, limit: usize) -> Self {
+        self.pending_command_limit = limit;
+        self
     }
 
     /// Returns the skeleton asset handle.
@@ -355,6 +369,13 @@ pub struct SpineSkeletonControl {
 }
 
 impl SpineSkeletonControl {
+    pub(crate) fn is_finite(&self) -> bool {
+        self.wind.is_finite()
+            && self.gravity.is_finite()
+            && self.scale.is_finite()
+            && self.time_override.is_none_or(f32::is_finite)
+    }
+
     /// Creates a Y-up, unit-scale configuration with physics disabled.
     pub fn new() -> Self {
         Self::default()
@@ -1311,12 +1332,18 @@ impl SpineTrackEntrySettings {
         &self,
         state: &mut spine2d::AnimationState,
         handle: spine2d::TrackEntryHandle,
+        queue_delay: Option<f32>,
+        empty: bool,
     ) -> Result<(), spine2d::Error> {
-        if let Some(track_end) = self.track_end {
+        if let Some(track_end) = self.track_end.or(self.mix_duration.filter(|_| empty)) {
             handle.set_track_end(state, track_end);
         }
 
-        match (self.mix_duration, self.delay) {
+        // Only a mix override needs to recompute the command's automatic queue delay.
+        let delay = self
+            .delay
+            .or_else(|| queue_delay.filter(|d| self.mix_duration.is_some() && *d <= 0.0));
+        match (self.mix_duration, delay) {
             (Some(mix_duration), Some(delay)) => {
                 handle.set_mix_duration_with_delay(state, mix_duration, delay)
             }
@@ -1422,4 +1449,5 @@ pub(crate) struct SpinePendingCommands {
     pub(crate) skeleton: Vec<SpineSkeletonCommandKind>,
     pub(crate) animation: Vec<SpineAnimationCommandKind>,
     pub(crate) failed_dependency: Option<UntypedAssetId>,
+    pub(crate) overflowed: bool,
 }

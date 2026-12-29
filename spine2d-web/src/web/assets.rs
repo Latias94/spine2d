@@ -21,7 +21,7 @@ pub(super) struct Bundle {
     is_local: bool,
     atlas: Atlas,
     data: Arc<SkeletonData>,
-    images: Vec<Option<RgbaImage>>,
+    images: Vec<RgbaImage>,
 }
 
 impl Bundle {
@@ -40,7 +40,7 @@ impl Bundle {
             is_local: false,
             atlas,
             data,
-            images: vec![Some(image)],
+            images: vec![image],
         })
     }
 
@@ -72,22 +72,15 @@ impl Bundle {
             let url = format!("{dir}{}", atlas.pages()[index].texture_path);
             let bytes = fetch_bytes(window, &url, limits.max_input_bytes, is_current).await;
             ensure_current(is_current)?;
-            let image = match bytes.and_then(|bytes| decode_png(&bytes, remaining)) {
-                Ok(image) => {
-                    remaining -= image.as_raw().len();
-                    atlas
-                        .set_page_size(index, image.width(), image.height())
-                        .map_err(|e| e.to_string())?;
-                    Some(image)
-                }
-                Err(e) => {
-                    log::warn!("Skip atlas page {url}: {e}");
-                    None
-                }
-            };
+            let image = decode_png(&bytes?, remaining)
+                .map_err(|error| format!("Atlas page {url}: {error}"))?;
+            remaining -= image.as_raw().len();
+            atlas
+                .set_page_size(index, image.width(), image.height())
+                .map_err(|error| format!("Atlas page {url}: {error}"))?;
             images.push(image);
         }
-        if images.iter().all(Option::is_none) {
+        if images.is_empty() {
             return Err(format!("No atlas pages could be loaded from {atlas_url}"));
         }
         Ok(Self {
@@ -151,7 +144,7 @@ impl Bundle {
             atlas
                 .set_page_size(index, image.width(), image.height())
                 .map_err(|error| error.to_string())?;
-            images.push(Some(image));
+            images.push(image);
         }
         Ok(Self {
             name,
@@ -187,36 +180,16 @@ impl Bundle {
 
     fn textures(&self, graphics: &Graphics) -> Result<AtlasTextureMap, String> {
         let mut textures = AtlasTextureMap::default();
-        let mut uploaded = false;
-        for (page, image) in self.atlas.pages().iter().zip(&self.images) {
-            let Some(image) = image else {
-                continue;
-            };
-            if let Some(binding) = graphics.renderer.create_atlas_page_bind_group(
+        crate::viewer::upload_pages(&self.atlas, &self.images, |page, image| {
+            let binding = graphics.renderer.create_atlas_page_bind_group(
                 &graphics.device,
                 &graphics.queue,
                 page,
                 image.as_raw(),
-            ) {
-                textures.insert(self.atlas.id(), page.index, binding);
-                uploaded = true;
-            } else {
-                let message = format!(
-                    "Atlas page {:?} ({} by {}) exceeds device limits or has invalid pixel data",
-                    page.texture_path, page.width, page.height
-                );
-                if self.is_local {
-                    return Err(message);
-                }
-                log::warn!("{message}");
-            }
-        }
-        if !uploaded {
-            return Err(format!(
-                "No atlas pages for {:?} fit this graphics device",
-                self.name
-            ));
-        }
+            )?;
+            textures.insert(self.atlas.id(), page.index, binding);
+            Some(())
+        })?;
         Ok(textures)
     }
 }

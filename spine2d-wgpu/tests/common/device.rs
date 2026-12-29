@@ -1,4 +1,18 @@
 pub fn request_device(required_limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    static DEFAULT: std::sync::OnceLock<Option<Gpu>> = std::sync::OnceLock::new();
+    if required_limits == wgpu::Limits::default() {
+        let (_, device, queue) = DEFAULT
+            .get_or_init(|| open_device(required_limits))
+            .as_ref()?;
+        Some((device.clone(), queue.clone()))
+    } else {
+        open_device(required_limits).map(|(_, device, queue)| (device, queue))
+    }
+}
+
+type Gpu = (wgpu::Adapter, wgpu::Device, wgpu::Queue);
+
+fn open_device(required_limits: wgpu::Limits) -> Option<Gpu> {
     pollster::block_on(async {
         let instance = wgpu::Instance::default();
         let options = wgpu::RequestAdapterOptions {
@@ -32,14 +46,13 @@ pub fn request_device(required_limits: wgpu::Limits) -> Option<(wgpu::Device, wg
         };
         let info = adapter.get_info();
         eprintln!("GPU test on {:?}: {}", info.backend, info.name);
-        Some(
-            adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    required_limits,
-                    ..Default::default()
-                })
-                .await
-                .expect("open the available GPU adapter"),
-        )
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_limits,
+                ..Default::default()
+            })
+            .await
+            .expect("open the available GPU adapter");
+        Some((adapter, device, queue))
     })
 }

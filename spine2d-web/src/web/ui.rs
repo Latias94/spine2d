@@ -434,7 +434,9 @@ async fn mount_scene(state: &Viewer, ticket: u64, scene: Scene) -> Result<(), St
         if let GraphicsState::Ready(graphics) = &mut state.graphics
             && graphics.gpu.device == device
         {
-            graphics.textures = Some(textures?);
+            // Keep both the previous scene and its bindings on any page failure.
+            let textures = textures.map_err(|error| format!("Texture upload failed. {error}"))?;
+            graphics.textures = Some(textures);
             state.set_scene(scene);
             return Ok(());
         }

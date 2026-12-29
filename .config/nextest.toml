@@ -1,0 +1,12 @@
+[test-groups.gpu]
+max-threads = 1
+
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = 'package(=spine2d-wgpu) | (package(=spine2d-bevy) & test(/^rendering::gpu_/))'
+test-group = "gpu"
+
+[profile.ci]
+fail-fast = false

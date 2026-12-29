@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn screenshot_path_cannot_alias_the_skeleton_atlas_or_a_page() {
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../spine2d-web/assets");
+        let assets = Path::new(crate::app::DEMO_ROOT);
         let options = Options {
             skeleton: assets.join("demo.json"),
             atlas: assets.join("demo.atlas"),
@@ -402,7 +402,7 @@ mod tests {
         let page = AssetPath::parse("capture_atlas://page.png").into_owned();
         let paths = capture_input_paths(&options, [&page].into_iter()).unwrap();
         for input in ["demo.json", "demo.atlas", "page.png"] {
-            let alias = assets.join("../assets").join(input);
+            let alias = assets.join("../demo").join(input);
             let error = reject_input_overwrite(&alias, &paths).unwrap_err();
             assert!(error.contains("would overwrite input asset"), "{error}");
         }

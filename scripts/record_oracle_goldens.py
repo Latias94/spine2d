@@ -25,29 +25,6 @@ UPSTREAM_BASELINE_COMMIT = UPSTREAM_BASELINE.commit
 DEFAULT_ORACLE_TIMEOUT_SECONDS = 30
 
 
-def find_examples_root() -> Path:
-    env = os.environ.get("SPINE2D_UPSTREAM_EXAMPLES_DIR", "").strip()
-    if env:
-        p = Path(env)
-        if p.is_dir():
-            return p
-
-    candidates = [
-        ROOT_DIR / "repo-ref" / "spine-runtimes" / "examples",
-        ROOT_DIR / "assets" / "spine-runtimes" / "examples",
-        ROOT_DIR / "third_party" / "spine-runtimes" / "examples",
-        ROOT_DIR / ".cache" / "spine-runtimes" / "examples",
-    ]
-    for p in candidates:
-        if p.is_dir():
-            return p
-    raise SystemExit(
-        "Missing upstream Spine examples. Run "
-        f"`python3 ./scripts/prepare_spine_runtimes_web_assets.py --scope tests --rev {UPSTREAM_DEFAULT_REV}` "
-        "or set SPINE2D_UPSTREAM_EXAMPLES_DIR."
-    )
-
-
 def find_examples_root_for_scenario(skeleton_rel: str) -> Path | None:
     env = os.environ.get("SPINE2D_UPSTREAM_EXAMPLES_DIR", "").strip()
     if env:
@@ -581,12 +558,14 @@ def main() -> int:
     if not ORACLE_RUNNER.is_file():
         raise SystemExit(f"Missing: {ORACLE_RUNNER}")
 
-    examples_root = find_examples_root()
+    if args.limit < 0:
+        ap.error("--limit must be non-negative")
     scenarios = extract_scenarios(TESTS_RS)
     scenarios.sort(key=lambda s: (s.golden_is_skel, s.golden_file, s.skeleton_rel))
 
     # Manifest completeness check when doing a full recording pass.
-    if not args.only and not args.limit and not args.allow_manifest_diff:
+    complete = not args.only and not args.limit and args.formats == "all"
+    if not args.only and not args.limit:
         golden_root = ROOT_DIR / "spine2d" / "tests" / "golden"
         for is_skel, fmt_name, subdir in (
             (False, "json", golden_root / "oracle_scenarios"),
@@ -597,7 +576,9 @@ def main() -> int:
             discovered = {s.golden_file for s in scenarios if s.golden_is_skel == is_skel}
             tracked = {p.name for p in subdir.glob("*.json")} if subdir.is_dir() else set()
             missing_in_disc = sorted(tracked - discovered)
-            if missing_in_disc:
+            if not discovered or missing_in_disc:
+                complete = False
+            if missing_in_disc and not args.allow_manifest_diff:
                 raise SystemExit(
                     f"Pose oracle manifest mismatch ({fmt_name}): {len(missing_in_disc)} tracked "
                     f"golden file(s) not discovered from {TESTS_RS.name}: {missing_in_disc}"
@@ -617,8 +598,27 @@ def main() -> int:
             break
 
     if not selected:
-        print("No scenarios selected.")
-        return 0
+        print(f"No scenarios selected (formats={args.formats}, only={args.only!r}).", file=sys.stderr)
+        return 2
+
+    # Resolve once, before changing SOURCE.txt. A fallback checkout can supply a
+    # different export for each scenario, even within the same recording pass.
+    roots = {s.skeleton_rel: find_examples_root_for_scenario(s.skeleton_rel) for s in selected}
+    commits = {}
+    for root in dict.fromkeys(roots.values()):
+        if root is not None:
+            try:
+                commits[root] = load_upstream_commit(root)
+            except RuntimeError as error:
+                print(error, file=sys.stderr)
+                return 2
+    if not commits:
+        print("No selected skeletons found in upstream example directories.", file=sys.stderr)
+        return 2
+    if len(set(commits.values())) != 1:
+        print(f"Conflicting upstream commits: {commits}", file=sys.stderr)
+        return 2
+    commit = next(iter(commits.values()))
 
     oracle_bin: Optional[Path] = None
     if not args.dry_run:
@@ -629,14 +629,12 @@ def main() -> int:
                 text=True,
             ).strip()
         )
-        update_golden_source("STALE (recording in progress)", load_upstream_commit(examples_root))
+        update_golden_source("PARTIAL (recording in progress)", commit)
 
     ok = 0
     failed = 0
     for s in selected:
-        scenario_root = find_examples_root_for_scenario(s.skeleton_rel) or examples_root
-        skel_path = scenario_root / s.skeleton_rel
-        export_dir = skel_path.parent
+        scenario_root = roots[s.skeleton_rel]
 
         golden_dir = (
             ROOT_DIR / "spine2d" / "tests" / "golden" / "oracle_scenarios_skel"
@@ -645,23 +643,21 @@ def main() -> int:
         )
         out_path = golden_dir / s.golden_file
 
-        if not skel_path.is_file():
+        if scenario_root is None:
             failed += 1
             print(f"FAIL (missing skeleton): {s.skeleton_rel}", file=sys.stderr)
             if not args.keep_going:
-                if not args.dry_run:
-                    update_golden_source("STALE (missing skeleton)", load_upstream_commit(examples_root))
-                return 2
+                break
             continue
 
+        skel_path = scenario_root / s.skeleton_rel
+        export_dir = skel_path.parent
         atlas_candidates = iter_atlas_candidates(export_dir)
         if not atlas_candidates:
             failed += 1
             print(f"FAIL (no atlas): {export_dir}", file=sys.stderr)
             if not args.keep_going:
-                if not args.dry_run:
-                    update_golden_source("STALE (missing atlas)", load_upstream_commit(examples_root))
-                return 2
+                break
             continue
 
         if args.dry_run:
@@ -694,22 +690,16 @@ def main() -> int:
             failed += 1
             print(f"FAIL {s.golden_file} ({s.skeleton_rel})\n{last_err}\n")
             if not args.keep_going:
-                update_golden_source(
-                    "STALE (recording failed)", load_upstream_commit(examples_root)
-                )
-                return 2
+                break
 
-    if args.only and len(selected) == 0:
-        raise SystemExit(f"No pose golden scenarios matched --only {args.only!r}")
-
-    status = "OK" if failed == 0 else "STALE (recording failed)"
-    if not args.dry_run and not args.only:
-        update_golden_source(status, load_upstream_commit(examples_root))
-    elif not args.dry_run and args.only:
-        print(
-            f"NOTE: partial --only recording ({ok}/{len(selected)}); "
-            "directory-level SOURCE.md provenance was not overwritten."
-        )
+    if not args.dry_run:
+        if failed:
+            status = f"PARTIAL (recording failed, {ok}/{len(scenarios)} recorded)"
+        elif complete and ok == len(scenarios):
+            status = "OK"
+        else:
+            status = f"PARTIAL ({ok}/{len(scenarios)} recorded, formats={args.formats})"
+        update_golden_source(status, commit)
 
     print(f"done: ok={ok}, failed={failed}, total={len(selected)}")
     return 0 if failed == 0 else 2

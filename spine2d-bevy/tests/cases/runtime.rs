@@ -918,3 +918,204 @@ fn parallel_entities_deliver_start_timeline_complete_and_dispose_messages() {
         );
     }
 }
+
+#[test]
+fn pending_budget_coalesces_controls_preserves_queue_and_recovers_after_reload() {
+    let mut app = app();
+    let handles = assets(&mut app, false);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas).with_pending_command_limit(3))
+        .id();
+    for cycle in 0..2 {
+        for frame in 0..100 {
+            let wind = Vec2::new(frame as f32, -2.0);
+            app.world_mut()
+                .write_message(SpineSkeletonCommand::set_wind(entity, wind));
+            app.world_mut()
+                .write_message(SpineAnimationCommand::add_animation(
+                    entity,
+                    0,
+                    if frame == 0 { "first" } else { "second" },
+                    false,
+                    1.0,
+                ));
+            step(&mut app, 0.0);
+        }
+        app.world_mut()
+            .write_message(SpineSkeletonCommand::set_wind(entity, Vec2::NAN));
+        step(&mut app, 0.0);
+        assert!(app.world().get::<SpineRuntime>(entity).is_none());
+        app.world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(handles.image.id(), image(4))
+            .unwrap();
+        step(&mut app, 0.0);
+        let runtime = runtime(&app, entity);
+        assert_eq!(runtime.control().wind(), Vec2::new(99.0, -2.0));
+        let state = runtime.animation_state();
+        let first = entry(&app, entity);
+        assert_eq!(first.entry(state).unwrap().animation().name(), "first");
+        let second = first.next(state).unwrap();
+        assert_eq!(second.entry(state).unwrap().animation().name(), "second");
+        assert!(second.next(state).is_none());
+        if cycle == 0 {
+            app.world_mut()
+                .resource_mut::<Assets<Image>>()
+                .remove(handles.image.id());
+            step(&mut app, 0.0);
+        }
+    }
+}
+
+#[test]
+fn pending_controls_preserve_the_last_clock_write_without_displacing_animation() {
+    let mut app = app();
+    let handles = assets(&mut app, false);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas).with_pending_command_limit(3))
+        .id();
+    let control = SpineSkeletonControl::new().with_scale(-Vec2::ONE);
+    for command in [
+        SpineSkeletonCommand::set_control(entity, control.with_time_override(1.0)),
+        SpineSkeletonCommand::set_time(entity, 2.0),
+        SpineSkeletonCommand::set_gravity(entity, Vec2::ZERO),
+        SpineSkeletonCommand::set_control(entity, control),
+    ] {
+        app.world_mut().write_message(command);
+    }
+    app.world_mut()
+        .write_message(SpineAnimationCommand::set_animation(
+            entity, 0, "first", true,
+        ));
+    step(&mut app, 0.0);
+    app.world_mut()
+        .resource_mut::<Assets<Image>>()
+        .insert(handles.image.id(), image(4))
+        .unwrap();
+    step(&mut app, 0.0);
+    assert_eq!(runtime(&app, entity).control(), &control);
+    approx(runtime(&app, entity).skeleton().time(), 2.0);
+    assert_eq!(track(&app, entity, 0).animation_name(), "first");
+}
+
+#[test]
+fn disabled_owner_hides_and_restores_the_same_mesh_children() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas))
+        .id();
+    step(&mut app, 0.0);
+    let pool = children(&app, entity);
+    assert_eq!(pool.len(), 3);
+    app.world_mut().entity_mut(entity).insert(Disabled);
+    step(&mut app, 0.0);
+    for &child in &pool {
+        assert_eq!(
+            app.world().get::<Visibility>(child),
+            Some(&Visibility::Hidden)
+        );
+    }
+    app.world_mut().entity_mut(entity).remove::<Disabled>();
+    step(&mut app, 0.0);
+    assert_eq!(children(&app, entity), pool);
+    for child in pool {
+        assert_eq!(
+            app.world().get::<Visibility>(child),
+            Some(&Visibility::Inherited)
+        );
+    }
+}
+
+#[test]
+fn non_finite_inputs_preserve_last_valid_controls_and_rate() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let control = SpineSkeletonControl::new()
+        .with_scale(Vec2::new(-2.0, 1.0))
+        .with_wind(Vec2::X)
+        .with_gravity(Vec2::Y)
+        .with_time_override(3.0);
+    let entity = app
+        .world_mut()
+        .spawn((
+            Spine::new(handles.skeleton, handles.atlas),
+            SpineAnimation::new("first").with_time_scale(-0.5),
+            control,
+        ))
+        .id();
+    step(&mut app, 0.0);
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        app.world_mut()
+            .get_mut::<SpineAnimation>(entity)
+            .unwrap()
+            .set_time_scale(bad);
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(control.with_scale(Vec2::splat(bad)));
+        for command in [
+            SpineSkeletonCommand::set_time(entity, bad),
+            SpineSkeletonCommand::set_wind(entity, Vec2::new(bad, 1.0)),
+            SpineSkeletonCommand::set_gravity(entity, Vec2::new(1.0, bad)),
+            SpineSkeletonCommand::set_control(entity, control.with_time_override(bad)),
+        ] {
+            app.world_mut().write_message(command);
+        }
+        step(&mut app, 0.0);
+        let runtime = runtime(&app, entity);
+        assert_eq!(runtime.control(), &control);
+        approx(runtime.skeleton().time(), 3.0);
+        approx(runtime.animation_state().time_scale(), -0.5);
+    }
+    app.world_mut().entity_mut(entity).insert((
+        SpineAnimation::new("first").with_time_scale(2.0),
+        control.with_scale(Vec2::ONE),
+    ));
+    step(&mut app, 0.0);
+    assert_eq!(runtime(&app, entity).control().scale(), Vec2::ONE);
+    approx(runtime(&app, entity).animation_state().time_scale(), 2.0);
+}
+
+#[test]
+fn mix_overrides_resolve_queue_offsets_and_empty_track_ends() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    let entity = app
+        .world_mut()
+        .spawn(Spine::new(handles.skeleton, handles.atlas))
+        .id();
+    for track in 0..5 {
+        app.world_mut()
+            .write_message(SpineAnimationCommand::set_animation(
+                entity, track, "first", false,
+            ));
+    }
+    step(&mut app, 0.0);
+    let settings = SpineTrackEntrySettings::new().with_mix_duration(0.4);
+    for command in [
+        SpineAnimationCommand::add_animation(entity, 0, "second", false, -0.1),
+        SpineAnimationCommand::add_animation(entity, 1, "second", false, 0.8),
+        SpineAnimationCommand::add_empty_animation(entity, 2, 0.1, 0.0),
+        SpineAnimationCommand::set_empty_animation(entity, 3, 0.1),
+    ] {
+        app.world_mut()
+            .write_message(command.with_entry_settings(settings.clone()));
+    }
+    app.world_mut().write_message(
+        SpineAnimationCommand::set_empty_animation(entity, 4, 0.1)
+            .with_entry_settings(settings.with_track_end(0.9)),
+    );
+    step(&mut app, 0.0);
+    let state = runtime(&app, entity).animation_state();
+    let current = |i| state.track(i).unwrap();
+    let queued = |i| current(i).next(state).unwrap().entry(state).unwrap();
+    approx(queued(0).delay(), 0.5);
+    approx(queued(1).delay(), 0.8);
+    approx(queued(2).delay(), 0.6);
+    approx(queued(2).track_end(), 0.4);
+    approx(current(3).entry(state).unwrap().track_end(), 0.4);
+    approx(current(4).entry(state).unwrap().track_end(), 0.9);
+}

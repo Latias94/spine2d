@@ -95,6 +95,9 @@ jobs:
         run: |
           cargo doc --locked --no-deps -p spine2d --no-default-features ${{ matrix.features.args }}
           cargo test --locked --doc -p spine2d --no-default-features ${{ matrix.features.args }}
+      - name: Compile upstream oracle tests
+        if: matrix.toolchain == 'stable' && matrix.features.name == 'json,binary,bytemuck'
+        run: cargo test --locked -p spine2d --features json,binary,bytemuck,upstream-smoke --tests --no-run
       - name: Check minimal dependency tree
         if: matrix.features.name == 'minimal'
         shell: bash
@@ -124,6 +127,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux windowing and software GPU dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers
+      - name: Clippy (spine2d-wgpu without default features)
+        run: cargo clippy --locked -p spine2d-wgpu --no-default-features -- -D warnings
       - name: Clippy (all targets)
         run: cargo clippy --locked -p spine2d-wgpu --all-features --all-targets -- -D warnings
       - name: Test
@@ -173,11 +178,14 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux windowing and audio dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ pkg-config libx11-dev libasound2-dev libudev-dev libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
       - name: Clippy (all targets)
         run: cargo clippy --locked -p spine2d-bevy --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked -p spine2d-bevy
+        env:
+          SPINE2D_BEVY_GPU_TESTS: "1"
+          WGPU_BACKEND: vulkan
+        run: cargo test --locked -p spine2d-bevy -- --test-threads=1
       - name: Check examples
         run: cargo check --locked -p spine2d-bevy --examples
       - name: Rustdoc & doctests

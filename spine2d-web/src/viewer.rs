@@ -10,6 +10,30 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use spine2d::Atlas;
 
+/// A scene may be mounted only after every page has a binding.
+pub(crate) fn upload_pages<T>(
+    atlas: &Atlas,
+    images: &[T],
+    mut upload: impl FnMut(&spine2d::AtlasPage, &T) -> Option<()>,
+) -> Result<(), String> {
+    if images.is_empty() || images.len() != atlas.pages().len() {
+        return Err(format!(
+            "Expected {} atlas pages, got {}",
+            atlas.pages().len(),
+            images.len()
+        ));
+    }
+    for (page, image) in atlas.pages().iter().zip(images) {
+        upload(page, image).ok_or_else(|| {
+            format!(
+                "Atlas page {:?} ({} by {}) exceeds device limits or has invalid pixel data",
+                page.texture_path, page.width, page.height
+            )
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) const DEMO_SKELETON_JSON: &str = include_str!("../assets/demo.json");
 pub(crate) const DEMO_ATLAS: &str = include_str!("../assets/demo.atlas");
 pub(crate) const DEMO_NAME: &str = "demo";
@@ -537,6 +561,15 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn incomplete_atlas_upload_fails_even_after_a_successful_page() {
+        let atlas = atlas_with_pages(&["a.png", "b.png"]);
+        assert!(upload_pages(&atlas, &[true], |_, _| Some(())).is_err());
+        let error = upload_pages(&atlas, &[true, false], |_, ok| ok.then_some(())).unwrap_err();
+        assert!(error.contains("b.png"));
+        upload_pages(&atlas, &[true, true], |_, ok| ok.then_some(())).unwrap();
+    }
 
     #[test]
     fn demo_atlas_has_one_page_and_region() {

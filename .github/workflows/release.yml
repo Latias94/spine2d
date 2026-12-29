@@ -88,6 +88,8 @@ jobs:
           cargo clippy --locked -p spine2d --all-targets --no-default-features -- -D warnings
           cargo clippy --locked -p spine2d --all-targets --features json,binary,bytemuck -- -D warnings
 
+      - name: Clippy (spine2d-wgpu without default features)
+        run: cargo clippy --locked -p spine2d-wgpu --no-default-features -- -D warnings
       - name: Clippy (spine2d-wgpu)
         run: cargo clippy --locked -p spine2d-wgpu --all-targets --all-features -- -D warnings
 
@@ -102,6 +104,8 @@ jobs:
           cargo test --locked -p spine2d --no-default-features
           cargo test --locked -p spine2d --features json,binary,bytemuck
 
+      - name: Compile upstream oracle tests
+        run: cargo test --locked -p spine2d --features json,binary,bytemuck,upstream-smoke --tests --no-run
       - name: Test (spine2d-wgpu)
         env:
           SPINE2D_WGPU_REQUIRE_ADAPTER: "1"
@@ -111,7 +115,10 @@ jobs:
         run: cargo test --locked -p spine2d-web
 
       - name: Test (spine2d-bevy)
-        run: cargo test --locked -p spine2d-bevy
+        env:
+          SPINE2D_BEVY_GPU_TESTS: "1"
+          WGPU_BACKEND: vulkan
+        run: cargo test --locked -p spine2d-bevy -- --test-threads=1
 
       - name: Check examples (spine2d-bevy)
         run: cargo check --locked -p spine2d-bevy --examples

@@ -144,6 +144,7 @@ mod tests {
         assert_eq!(demo.name, DEMO_NAME);
         assert!(catalog.root.join(&demo.skeleton).is_file());
         assert!(catalog.root.join(&demo.atlas).is_file());
+        assert!(catalog.root.join("page.png").is_file());
         assert!(catalogs.next().is_none());
     }
 

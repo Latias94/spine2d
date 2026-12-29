@@ -70,6 +70,10 @@ pub(super) enum Fault {
     Error(String),
 }
 
+fn lock_fault(fault: &Mutex<Option<Fault>>) -> std::sync::MutexGuard<'_, Option<Fault>> {
+    fault.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 impl Fault {
     pub(super) fn description(&self) -> &str {
         match self {
@@ -175,17 +179,13 @@ impl Graphics {
         let fault = Arc::new(Mutex::new(None));
         let errors = Arc::clone(&fault);
         device.on_uncaptured_error(Arc::new(move |error| {
-            if let Ok(mut fault) = errors.lock()
-                && fault.is_none()
-            {
-                *fault = Some(Fault::Error(error.to_string()));
-            }
+            let error = Fault::Error(error.to_string());
+            lock_fault(&errors).get_or_insert(error);
         }));
         let loss = Arc::clone(&fault);
         device.set_device_lost_callback(move |reason, message| {
-            if let Ok(mut fault) = loss.lock() {
-                *fault = Some(Fault::Lost(format!("{reason:?}: {message}")));
-            }
+            let lost = Fault::Lost(format!("{reason:?}: {message}"));
+            *lock_fault(&loss) = Some(lost);
         });
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let renderer = SpineRenderer::new(&device, config.format);
@@ -224,7 +224,7 @@ impl Graphics {
         {
             return Some(Fault::Lost("WebGL2 context lost".into()));
         }
-        self.fault.lock().ok()?.take()
+        lock_fault(&self.fault).take()
     }
 
     fn resize(&mut self, size: Option<(u32, u32)>) {

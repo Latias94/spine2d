@@ -24,8 +24,8 @@ use crate::{
     SpineAssetGeneration, SpineAtlasAsset, SpineBounds, SpineFlipY, SpineLifecycleEvent,
     SpineLifecycleEventKind, SpinePendingCommands, SpinePhysicsMovement, SpineReady,
     SpineReleaseReason, SpineRuntime, SpineRuntimeState, SpineSkeletonAsset, SpineSkeletonCommand,
-    SpineSkeletonControl, SpineSkin, SpineSystemSet, materials::SpineMaterialCache,
-    runtime::RuntimeConfig,
+    SpineSkeletonCommandKind, SpineSkeletonControl, SpineSkin, SpineSystemSet,
+    materials::SpineMaterialCache, runtime::RuntimeConfig,
 };
 use render::SpineMeshPool;
 
@@ -173,7 +173,11 @@ pub(crate) fn install(app: &mut App) {
                     .after(SpineSystemSet::Commands)
                     .before(SpineSystemSet::Update),
                 update_runtimes.in_set(SpineSystemSet::Update),
-                (publish_animation_events, render::sync_meshes)
+                (
+                    publish_animation_events,
+                    render::sync_meshes,
+                    render::hide_disabled_meshes,
+                )
                     .chain()
                     .in_set(SpineSystemSet::Render),
             ),
@@ -385,23 +389,101 @@ fn assets_changed_since_reconciliation(
 fn collect_commands(
     mut skeletons: MessageReader<SpineSkeletonCommand>,
     mut animations: MessageReader<SpineAnimationCommand>,
-    mut query: Query<(&Spine, &mut SpinePendingCommands)>,
+    mut query: Query<(&Spine, Option<&SpineRuntime>, &mut SpinePendingCommands)>,
     assets: SpineAssets,
     server: Res<AssetServer>,
 ) {
     // Pending commands live on the owning entity, including while its assets are loading.
     for message in skeletons.read() {
-        if let Ok((spine, mut pending)) = query.get_mut(message.entity)
+        if let Ok((spine, runtime, mut pending)) = query.get_mut(message.entity)
             && accepts_commands(spine, &pending, &assets, &server)
         {
+            use SpineSkeletonCommandKind::*;
+            let valid = match &message.command {
+                SetControl(control) => control.is_finite(),
+                SetWind(value) | SetGravity(value) => value.is_finite(),
+                SetTime(value) => value.is_finite(),
+                SetPhysics(_) | SetupPose => true,
+            };
+            if !valid {
+                bevy::log::warn!(
+                    "Spine entity {:?}: ignoring non-finite command {:?}",
+                    message.entity,
+                    message.command
+                );
+                continue;
+            }
+            if runtime.is_none_or(|runtime| !assets.matches_runtime(spine, runtime)) {
+                pending.coalesce(&message.command);
+                if !pending.has_room(message.entity, spine) {
+                    continue;
+                }
+            }
             pending.skeleton.push(message.command.clone());
         }
     }
     for message in animations.read() {
-        if let Ok((spine, mut pending)) = query.get_mut(message.entity)
+        if let Ok((spine, runtime, mut pending)) = query.get_mut(message.entity)
             && accepts_commands(spine, &pending, &assets, &server)
+            && (runtime.is_some_and(|runtime| assets.matches_runtime(spine, runtime))
+                || pending.has_room(message.entity, spine))
         {
             pending.animation.push(message.command.clone());
+        }
+    }
+}
+
+impl SpinePendingCommands {
+    fn has_room(&mut self, entity: Entity, spine: &Spine) -> bool {
+        let limit = spine.pending_command_limit();
+        if self.skeleton.len() + self.animation.len() < limit {
+            return true;
+        }
+        if !self.overflowed {
+            bevy::log::warn!(
+                "Spine entity {entity:?}: pending command limit {limit} reached, dropping excess commands"
+            );
+            self.overflowed = true;
+        }
+        false
+    }
+
+    fn coalesce(&mut self, command: &SpineSkeletonCommandKind) {
+        use SpineSkeletonCommandKind::*;
+        // Only collapse writes since the last setup pose. A full control without a
+        // time override leaves the skeleton clock untouched, so retain that write.
+        let start = self
+            .skeleton
+            .iter()
+            .rposition(|old| matches!(old, SetupPose))
+            .map_or(0, |i| i + 1);
+        let tail = &self.skeleton[start..];
+        match command {
+            SetupPose => {}
+            SetControl(control) => {
+                let clock = tail.iter().rev().find_map(|old| match old {
+                    SetTime(time) => Some(*time),
+                    SetControl(old) => old.time_override(),
+                    _ => None,
+                });
+                let keep_clock = clock.filter(|_| control.time_override().is_none());
+                if keep_clock.is_some() && tail.len() == 1 {
+                    // Do not discard a previous control if the new one cannot fit.
+                    return;
+                }
+                self.skeleton.truncate(start);
+                if let Some(time) = keep_clock {
+                    self.skeleton.push(SetTime(time));
+                }
+            }
+            _ => {
+                if let Some(i) = tail
+                    .iter()
+                    .position(|old| std::mem::discriminant(old) == std::mem::discriminant(command))
+                {
+                    self.skeleton.remove(start + i);
+                }
+            }
         }
     }
 }
@@ -436,6 +518,7 @@ fn record_asset_failure(
     if failure.is_some() && !(pending.skeleton.is_empty() && pending.animation.is_empty()) {
         pending.skeleton = Vec::new();
         pending.animation = Vec::new();
+        pending.overflowed = false;
     }
 }
 

@@ -478,11 +478,16 @@ fn expected_pixel(pixel: [u8; 4], pma: bool, blend: &str) -> [u8; 4] {
 }
 
 fn gpu_app(clear: [u8; 4]) -> Option<App> {
+    gpu_app_with_assets(clear, |_| {})
+}
+
+fn gpu_app_with_assets(clear: [u8; 4], register: impl FnOnce(&mut App)) -> Option<App> {
     if std::env::var_os("SPINE2D_BEVY_GPU_TESTS").is_none() {
         eprintln!("Set SPINE2D_BEVY_GPU_TESTS=1 to run the GPU pixel tests");
         return None;
     }
     let mut app = App::new();
+    register(&mut app);
     app.add_plugins(super::gpu::plugins().disable::<bevy::log::LogPlugin>())
         .add_plugins(Spine2dPlugin::default())
         .insert_resource(ClearColor(Color::srgba_u8(
@@ -864,4 +869,105 @@ fn gpu_static_overlapping_instances_reorder_after_world_z_swap() {
         children_after.map(|child| material_id(&app, child)),
         materials_before
     );
+}
+
+#[test]
+fn gpu_shared_png_keeps_sprite_and_spine_srgb_pixels_in_both_load_orders() {
+    use super::assets::await_asset;
+    use bevy::asset::io::{
+        AssetSourceBuilder, AssetSourceId,
+        memory::{Dir, MemoryAssetReader},
+    };
+    use std::{io::Cursor, path::Path};
+
+    let root = Dir::default();
+    let pixel = [180, 100, 40, 255];
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(4, 4, image::Rgba(pixel))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for dir in ["spine", "sprite"] {
+        root.insert_asset(&Path::new(dir).join("sheet.png"), png.get_ref().clone());
+        root.insert_asset_text(
+            &Path::new(dir).join("page.atlas"),
+            "sheet.png\nsize: 4,4\nfilter: Nearest,Nearest\nquad\nbounds: 0,0,4,4\n",
+        );
+    }
+    let Some(mut app) = gpu_app_with_assets([0; 4], |app| {
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+        );
+    }) else {
+        return;
+    };
+    let server = app.world().resource::<AssetServer>().clone();
+    let skeleton = app
+        .world_mut()
+        .resource_mut::<Assets<SpineSkeletonAsset>>()
+        .add(SpineSkeletonAsset::new(
+            SkeletonData::from_json_str(
+                r#"{
+          "skeleton":{"spine":"4.3.00"}, "bones":[{"name":"root"}],
+          "slots":[{"name":"slot","bone":"root","attachment":"quad"}],
+          "skins":{"default":{"slot":{"quad":{"width":16,"height":16}}}}
+        }"#,
+            )
+            .unwrap(),
+        ));
+    for (dir, y) in [("spine", 12.0), ("sprite", -12.0)] {
+        let load_image = || server.load::<Image>(format!("{dir}/sheet.png"));
+        let load_atlas = || server.load::<SpineAtlasAsset>(format!("{dir}/page.atlas"));
+        let (atlas, image) = if dir == "spine" {
+            let atlas = load_atlas();
+            await_asset(&mut app, &atlas).unwrap();
+            (atlas, load_image())
+        } else {
+            let image = load_image();
+            await_asset(&mut app, &image).unwrap();
+            (load_atlas(), image)
+        };
+        await_asset(&mut app, &atlas).unwrap();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<SpineAtlasAsset>>()
+                .get(&atlas)
+                .unwrap()
+                .page_images(),
+            std::slice::from_ref(&image)
+        );
+        assert!(
+            app.world()
+                .resource::<Assets<Image>>()
+                .get(&image)
+                .unwrap()
+                .texture_descriptor
+                .format
+                .is_srgb()
+        );
+        app.world_mut().spawn((
+            Spine::new(skeleton.clone(), atlas),
+            Transform::from_xyz(-12.0, y, 0.0),
+        ));
+        app.world_mut().spawn((
+            Sprite {
+                image,
+                custom_size: Some(Vec2::splat(16.0)),
+                ..default()
+            },
+            Transform::from_xyz(12.0, y, 0.0),
+        ));
+    }
+    let target = target(&mut app, 48, 48);
+    super::gpu::wait_for_draws(&mut app, 4).unwrap();
+    let screenshot = readback(&mut app, &target);
+    for y in [12, 36] {
+        for x in [12, 36] {
+            assert_pixel(
+                screenshot.get_pixel(x, y).0,
+                pixel,
+                format_args!("({x}, {y})"),
+            );
+        }
+    }
 }

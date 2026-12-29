@@ -42,7 +42,8 @@
 //! Use [`SpineAnimation`], [`SpineSkin`], [`SpineAnimationStateConfig`], and
 //! [`SpineSkeletonControl`] for declarative settings. Send [`SpineAnimationCommand`] or
 //! [`SpineSkeletonCommand`] for one-shot operations such as queuing a track or resetting a pose.
-//! Commands can wait for assets to load. Each step applies component configuration, then queued
+//! While loading, each entity buffers up to 256 commands by default. Use
+//! [`Spine::with_pending_command_limit`] to adjust the limit. Each step applies configuration, then queued
 //! skeleton commands, then queued animation commands.
 //!
 //! [`SpinePhysicsMovement`] couples changes in the host transform to Spine physics constraints

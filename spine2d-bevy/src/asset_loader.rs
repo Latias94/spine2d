@@ -1,5 +1,4 @@
 use bevy::asset::{AssetLoader, AsyncReadExt, LoadContext, io::Reader};
-use bevy::image::ImageLoaderSettings;
 use bevy::prelude::*;
 use spine2d::{Atlas, AtlasId, LoadLimits, SkeletonData};
 use std::sync::{
@@ -330,13 +329,8 @@ impl AssetLoader for AtlasLoader {
         let mut images = Vec::with_capacity(atlas.pages().len());
         for page in atlas.pages() {
             let path = load_context.path().resolve_embed_str(&page.texture_path)?;
-            // Spine stores encoded color bytes, including premultiplication before decoding.
-            images.push(
-                load_context
-                    .load_builder()
-                    .with_settings(|settings: &mut ImageLoaderSettings| settings.is_srgb = false)
-                    .load(path),
-            );
+            // Images are shared by path with sprites and UI. The shader handles sRGB views.
+            images.push(load_context.load(path));
         }
         SpineAtlasAsset::new(atlas, images)
     }

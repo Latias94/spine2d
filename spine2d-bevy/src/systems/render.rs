@@ -180,6 +180,19 @@ pub(super) fn refresh_draw_depths(
     }
 }
 
+pub(super) fn hide_disabled_meshes(
+    owners: Query<&SpineMeshPool, With<Disabled>>,
+    mut children: Query<&mut Visibility, (With<SpineMeshChild>, Allow<Disabled>)>,
+) {
+    for pool in &owners {
+        for &child in &pool.children {
+            if let Ok(mut visibility) = children.get_mut(child) {
+                visibility.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+}
+
 pub(super) fn sync_meshes(
     mut commands: Commands,
     mut assets: RenderAssets,

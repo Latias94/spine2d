@@ -43,7 +43,10 @@ fn loader_app(root: &Dir, plugin: Spine2dPlugin) -> App {
     app
 }
 
-fn await_asset<A: Asset>(app: &mut App, handle: &Handle<A>) -> Result<(), Arc<AssetLoadError>> {
+pub(super) fn await_asset<A: Asset>(
+    app: &mut App,
+    handle: &Handle<A>,
+) -> Result<(), Arc<AssetLoadError>> {
     let server = app.world().resource::<AssetServer>().clone();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -126,7 +129,10 @@ fn json_extension_is_opt_in_and_binary_and_atlas_dependencies_load() {
         .get(&atlas.page_images()[0])
         .unwrap();
     assert_eq!(page.width(), 4);
-    assert_eq!(page.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+    assert_eq!(
+        page.texture_descriptor.format,
+        TextureFormat::Rgba8UnormSrgb
+    );
     assert_eq!(&page.data.as_ref().unwrap()[..4], &[180, 100, 40, 255]);
 
     let mut app = loader_app(
@@ -281,19 +287,19 @@ fn decoded_count_limits_are_forwarded_to_core_loaders() {
 }
 
 #[test]
-fn bundled_web_demo_atlas_loads_single_page_and_reaches_ready() {
+fn bundled_demo_atlas_loads_single_page_and_reaches_ready() {
     let root = Dir::default();
     root.insert_asset_text(
         Path::new("demo.spine.json"),
-        include_str!("../../../spine2d-web/assets/demo.json"),
+        include_str!("../../assets/demo/demo.json"),
     );
     root.insert_asset_text(
         Path::new("demo.atlas"),
-        include_str!("../../../spine2d-web/assets/demo.atlas"),
+        include_str!("../../assets/demo/demo.atlas"),
     );
     root.insert_asset(
         Path::new("page.png"),
-        include_bytes!("../../../spine2d-web/assets/page.png").as_slice(),
+        include_bytes!("../../assets/demo/page.png").as_slice(),
     );
     let mut app = loader_app(&root, Spine2dPlugin::default());
     let server = app.world().resource::<AssetServer>().clone();

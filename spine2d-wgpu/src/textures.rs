@@ -140,23 +140,8 @@ pub fn create_texture_bind_group(
 
 /// Creates a sampler from the atlas page's filtering, mipmap, and wrapping settings.
 pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) -> wgpu::Sampler {
-    use wgpu::{FilterMode as Filter, MipmapFilterMode as Mipmap};
-
-    let (min_filter, mipmap_filter) = match page.min_filter {
-        AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::MipMapNearestNearest => {
-            (Filter::Nearest, Mipmap::Nearest)
-        }
-        AtlasFilter::Linear | AtlasFilter::MipMapLinearNearest => (Filter::Linear, Mipmap::Nearest),
-        AtlasFilter::MipMapNearestLinear => (Filter::Nearest, Mipmap::Linear),
-        AtlasFilter::MipMap | AtlasFilter::MipMapLinearLinear => (Filter::Linear, Mipmap::Linear),
-    };
-    let mag_filter = match page.mag_filter {
-        AtlasFilter::Unknown
-        | AtlasFilter::Nearest
-        | AtlasFilter::MipMapNearestNearest
-        | AtlasFilter::MipMapLinearNearest => Filter::Nearest,
-        _ => Filter::Linear,
-    };
+    let (min_filter, mipmap_filter) = filters(page.min_filter);
+    let (mag_filter, _) = filters(page.mag_filter);
     let lod_max_clamp = match page.min_filter {
         AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::Linear => 0.0,
         _ => wgpu::SamplerDescriptor::default().lod_max_clamp,
@@ -173,6 +158,19 @@ pub fn create_sampler_for_atlas_page(device: &wgpu::Device, page: &AtlasPage) ->
     })
 }
 
+fn filters(filter: AtlasFilter) -> (wgpu::FilterMode, wgpu::MipmapFilterMode) {
+    use wgpu::{FilterMode as Filter, MipmapFilterMode as Mipmap};
+
+    match filter {
+        AtlasFilter::Unknown | AtlasFilter::Nearest | AtlasFilter::MipMapNearestNearest => {
+            (Filter::Nearest, Mipmap::Nearest)
+        }
+        AtlasFilter::Linear | AtlasFilter::MipMapLinearNearest => (Filter::Linear, Mipmap::Nearest),
+        AtlasFilter::MipMapNearestLinear => (Filter::Nearest, Mipmap::Linear),
+        AtlasFilter::MipMap | AtlasFilter::MipMapLinearLinear => (Filter::Linear, Mipmap::Linear),
+    }
+}
+
 fn address_mode(wrap: AtlasWrap) -> wgpu::AddressMode {
     match wrap {
         AtlasWrap::ClampToEdge => wgpu::AddressMode::ClampToEdge,
@@ -186,6 +184,23 @@ mod tests {
     use spine2d::Atlas;
 
     use super::*;
+
+    #[test]
+    fn magnification_uses_the_texel_filter_independently_of_mipmap_interpolation() {
+        use wgpu::FilterMode::{Linear, Nearest};
+        for (filter, expected) in [
+            (AtlasFilter::Unknown, Nearest),
+            (AtlasFilter::Nearest, Nearest),
+            (AtlasFilter::Linear, Linear),
+            (AtlasFilter::MipMap, Linear),
+            (AtlasFilter::MipMapNearestNearest, Nearest),
+            (AtlasFilter::MipMapNearestLinear, Nearest),
+            (AtlasFilter::MipMapLinearNearest, Linear),
+            (AtlasFilter::MipMapLinearLinear, Linear),
+        ] {
+            assert_eq!(filters(filter).0, expected, "{filter:?}");
+        }
+    }
 
     #[test]
     fn removing_an_atlas_preserves_other_atlases_and_path_bindings() {

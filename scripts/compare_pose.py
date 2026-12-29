@@ -5,40 +5,34 @@ import math
 from pathlib import Path
 
 
+CONSTRAINTS = {
+    "ikConstraints": ("mix", "softness", "bendDirection", "active"),
+    "transformConstraints": ("mixRotate", "mixX", "mixY", "mixScaleX", "mixScaleY", "mixShearY", "active"),
+    "pathConstraints": ("position", "spacing", "mixRotate", "mixX", "mixY", "active"),
+    "sliderConstraints": ("time", "mix", "active"),
+    "physicsConstraints": (
+        "inertia", "strength", "damping", "massInverse", "wind", "gravity", "mix", "reset",
+        "ux", "uy", "cx", "cy", "tx", "ty", "xOffset", "xVelocity", "yOffset", "yVelocity",
+        "rotateOffset", "rotateVelocity", "scaleOffset", "scaleVelocity", "remaining", "lastTime", "active",
+    ),
+}
+
+
 def load_pose(path: Path) -> dict:
     root = json.loads(path.read_text(encoding="utf-8"))
-    bones = {}
-    for b in root.get("bones", []):
-        name = b.get("name")
-        if not isinstance(name, str):
+    if not isinstance(root, dict):
+        raise ValueError(f"Expected a pose object in {path}")
+    for key in ("bones", "slots", *CONSTRAINTS):
+        if key not in root:
             continue
-        bones[name] = b
-
-    slots = {}
-    for s in root.get("slots", []):
-        name = s.get("name")
-        if not isinstance(name, str):
-            continue
-        slots[name] = s
-
-    def load_named_map(key: str) -> dict:
-        out = {}
-        for item in root.get(key, []) or []:
-            name = item.get("name")
-            if not isinstance(name, str):
-                continue
-            out[name] = item
-        return out
-
-    return {
-        "meta": root,
-        "bones": bones,
-        "slots": slots,
-        "drawOrder": root.get("drawOrder", None),
-        "ikConstraints": load_named_map("ikConstraints"),
-        "transformConstraints": load_named_map("transformConstraints"),
-        "pathConstraints": load_named_map("pathConstraints"),
-    }
+        named = {}
+        for item in root[key] or []:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or name in named:
+                raise ValueError(f"Invalid or duplicate {key} name in {path}: {name!r}")
+            named[name] = item
+        root[key] = named
+    return root
 
 
 def get_float(obj: dict, key: str, default: float | None = None, *, path: str = "") -> float:
@@ -59,13 +53,13 @@ def diff_one(r: dict, c: dict) -> dict:
     ca = c.get("applied", {})
 
     diffs = {}
-    r_active = int(get_float(r, "active", 0.0))
-    c_active = int(get_float(c, "active", 0.0))
+    r_active = get_float(r, "active")
+    c_active = get_float(c, "active")
     diffs["active"] = 0.0 if r_active == c_active else 1.0
 
     # Inactive bones are not updated by upstream runtimes. Their world/applied values are not
     # meaningful for parity, so only compare transforms for active bones.
-    if r_active == 0 and c_active == 0:
+    if not r_active or not c_active:
         return diffs
 
     for k in ["a", "b", "c", "d", "x", "y"]:
@@ -132,11 +126,13 @@ def diff_slot(r: dict, c: dict) -> dict:
     return diffs
 
 
-def diff_constraint(r: dict, c: dict, keys: list[str]) -> dict:
-    diffs = {}
-    for k in keys:
-        diffs[k] = abs(get_float(r, k) - get_float(c, k))
-    return diffs
+def field_value(item: dict, path: str):
+    value = item
+    for key in path.split("."):
+        if not isinstance(value, dict) or key not in value:
+            return None
+        value = value[key]
+    return value
 
 
 def main() -> int:
@@ -146,141 +142,85 @@ def main() -> int:
     ap.add_argument("--top", type=int, default=20)
     ap.add_argument("--eps", type=float, default=1e-3)
     ap.add_argument("--bone", type=str, default="")
+    ap.add_argument("--check", action="store_true", help="Exit with status 1 on differences or missing fields")
     args = ap.parse_args()
+    if not math.isfinite(args.eps) or args.eps < 0:
+        ap.error("--eps must be finite and non-negative")
+    try:
+        rust = load_pose(args.rust_json)
+        cpp = load_pose(args.cpp_json)
+    except (OSError, ValueError) as error:
+        ap.error(str(error))
 
-    rust = load_pose(args.rust_json)
-    cpp = load_pose(args.cpp_json)
-
-    names = sorted(set(rust["bones"].keys()) | set(cpp["bones"].keys()))
-    missing = [n for n in names if n not in rust["bones"] or n not in cpp["bones"]]
-    if missing:
-        print(f"missing bones: {len(missing)}")
-        for n in missing[: min(20, len(missing))]:
-            print(f"  {n}")
-
-    worst = []
-    for n in names:
-        r = rust["bones"].get(n)
-        c = cpp["bones"].get(n)
-        if r is None or c is None:
+    failed = False
+    for key in ("drawOrder", "rawDrawOrder"):
+        if key not in rust and key not in cpp:
             continue
-        diffs = diff_one(r, c)
-        m = max(diffs.values()) if diffs else 0.0
-        if m >= args.eps:
-            worst.append((m, n))
-
-    worst.sort(reverse=True)
-    print(f"diff >= {args.eps}: {len(worst)}/{len(names)}")
-    for m, n in worst[: args.top]:
-        print(f"{m:.6g}\t{n}")
-
-    if args.bone:
-        n = args.bone
-        r = rust["bones"].get(n)
-        c = cpp["bones"].get(n)
-        if r is None or c is None:
-            print(f"\n--bone {n}: missing in one side")
+        if key not in rust or key not in cpp or rust[key] != cpp[key]:
+            failed = True
+            print(f"{key}: mismatch")
+            print("  rust:", rust.get(key))
+            print("  cpp :", cpp.get(key))
         else:
-            print(f"\n--bone {n}: per-field diffs")
-            diffs = diff_one(r, c)
-            for k in sorted(diffs.keys()):
-                d = diffs[k]
-                if d >= args.eps:
-                    space, field = k.split(".", 1)
-                    rv = r.get(space, {}).get(field, None)
-                    cv = c.get(space, {}).get(field, None)
-                    print(f"  {k}\tdiff={d:.6g}\trust={rv}\tcpp={cv}")
+            print(f"{key}: ok")
 
-    # Slots.
-    slot_names = sorted(set(rust.get("slots", {}).keys()) | set(cpp.get("slots", {}).keys()))
-    if slot_names:
-        missing_slots = [n for n in slot_names if n not in rust["slots"] or n not in cpp["slots"]]
-        if missing_slots:
-            print(f"\nmissing slots: {len(missing_slots)}")
-            for n in missing_slots[: min(20, len(missing_slots))]:
-                print(f"  {n}")
-
-        slot_worst = []
-        for n in slot_names:
-            r = rust["slots"].get(n)
-            c = cpp["slots"].get(n)
-            if r is None or c is None:
-                continue
-            diffs = diff_slot(r, c)
-            m = max(diffs.values()) if diffs else 0.0
-            if m >= args.eps:
-                slot_worst.append((m, n))
-        slot_worst.sort(reverse=True)
-        print(f"\nslot diff >= {args.eps}: {len(slot_worst)}/{len(slot_names)}")
-        for m, n in slot_worst[: args.top]:
-            print(f"{m:.6g}\t{n}")
-
-        # If you need per-slot diffs, extend this script with a dedicated `--slot` option.
-
-    # Draw order.
-    rdo = rust.get("drawOrder", None)
-    cdo = cpp.get("drawOrder", None)
-    if rdo is not None or cdo is not None:
-        same = rdo == cdo
-        if not same:
-            print("\ndrawOrder: mismatch")
-            print("  rust:", rdo if isinstance(rdo, list) else None)
-            print("  cpp :", cdo if isinstance(cdo, list) else None)
-        else:
-            print("\ndrawOrder: ok")
-
-    # Constraints.
-    def compare_named_map(label: str, rust_map: dict, cpp_map: dict, keys: list[str]):
-        names = sorted(set(rust_map.keys()) | set(cpp_map.keys()))
+    for label in ("bones", "slots", *CONSTRAINTS):
+        if (label in rust) != (label in cpp):
+            failed = True
+            print(f"missing field: {label}")
+        left = rust.get(label, {})
+        right = cpp.get(label, {})
+        names = left.keys() | right.keys()
+        if label == "bones" and args.bone:
+            names.add(args.bone)
         if not names:
-            return
-        missing = [n for n in names if n not in rust_map or n not in cpp_map]
-        if missing:
-            print(f"\nmissing {label}: {len(missing)}")
-            for n in missing[: min(20, len(missing))]:
-                print(f"  {n}")
+            continue
         worst = []
-        for n in names:
-            r = rust_map.get(n)
-            c = cpp_map.get(n)
-            if r is None or c is None:
+        for name in sorted(names):
+            if name not in left or name not in right:
+                failed = True
+                print(f"missing {label}: {name}")
                 continue
-            diffs = diff_constraint(r, c, keys)
-            m = max(diffs.values()) if diffs else 0.0
-            if m >= args.eps:
-                worst.append((m, n))
-        worst.sort(reverse=True)
-        print(f"\n{label} diff >= {args.eps}: {len(worst)}/{len(names)}")
-        for m, n in worst[: args.top]:
-            print(f"{m:.6g}\t{n}")
-
-    compare_named_map(
-        "ikConstraints",
-        rust.get("ikConstraints", {}),
-        cpp.get("ikConstraints", {}),
-        ["mix", "softness", "bendDirection", "active"],
-    )
-    compare_named_map(
-        "transformConstraints",
-        rust.get("transformConstraints", {}),
-        cpp.get("transformConstraints", {}),
-        ["mixRotate", "mixX", "mixY", "mixScaleX", "mixScaleY", "mixShearY", "active"],
-    )
-    compare_named_map(
-        "pathConstraints",
-        rust.get("pathConstraints", {}),
-        cpp.get("pathConstraints", {}),
-        ["position", "spacing", "mixRotate", "mixX", "mixY", "active"],
-    )
+            r, c = left[name], right[name]
+            # Optional fields must still be present on both sides, even when their
+            # fallback values (e.g. an empty attachment) happen to compare equal.
+            missing = r.keys() ^ c.keys()
+            if label == "slots" and all(isinstance(x.get("attachment"), dict) for x in (r, c)):
+                missing.update(f"attachment.{k}" for k in r["attachment"].keys() ^ c["attachment"].keys())
+            if missing:
+                failed = True
+                print(f"{label}.{name}: missing fields {sorted(missing)}")
+            try:
+                if label == "bones":
+                    diffs = diff_one(r, c)
+                elif label == "slots":
+                    diffs = diff_slot(r, c)
+                else:
+                    diffs = {k: abs(get_float(r, k) - get_float(c, k)) for k in CONSTRAINTS[label]}
+            except ValueError as error:
+                failed = True
+                print(f"{label}.{name}: {error}")
+                continue
+            changed = {k: d for k, d in diffs.items() if d > 0 and d >= args.eps}
+            if changed:
+                failed = True
+                worst.append((max(changed.values()), name, max(changed, key=changed.get)))
+            if label == "bones" and name == args.bone:
+                print(f"\n--bone {name}: per-field diffs")
+                for key, diff in sorted(changed.items()):
+                    print(f"  {key}\tdiff={diff:.6g}\trust={field_value(r, key)}\tcpp={field_value(c, key)}")
+        print(f"{label} diff >= {args.eps}: {len(worst)}/{len(names)}")
+        for diff, name, field in sorted(worst, reverse=True)[:args.top]:
+            print(f"{diff:.6g}\t{name}\t{field}")
 
     if args.bone:
         n = args.bone
         print("\n--- bone ---")
         print("name:", n)
-        print("rust:", json.dumps(rust["bones"].get(n, None), indent=2, sort_keys=True))
-        print("cpp :", json.dumps(cpp["bones"].get(n, None), indent=2, sort_keys=True))
+        print("rust:", json.dumps(rust.get("bones", {}).get(n), indent=2, sort_keys=True))
+        print("cpp :", json.dumps(cpp.get("bones", {}).get(n), indent=2, sort_keys=True))
 
-    return 0
+    return int(args.check and failed)
 
 
 if __name__ == "__main__":
