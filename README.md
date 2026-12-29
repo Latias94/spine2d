@@ -8,7 +8,7 @@
 
 **Unofficial, pure Rust runtime for [Spine 4.3](https://esotericsoftware.com/) skeletal animations.**
 
-Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89) with a safe (`#![forbid(unsafe_code)]`), `Send + Sync`, zero-steady-state-allocation core and first-class integrations for **wgpu 31**, **Bevy 0.20**, and **WebAssembly** (WebGPU with WebGL2 fallback). Requires **Rust 1.98+** (2024 edition).
+Version **0.7.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89) with a safe (`#![forbid(unsafe_code)]`), `Send + Sync`, zero-steady-state-allocation core and first-class integrations for **wgpu 31**, **Bevy 0.20**, and **WebAssembly** (WebGPU with WebGL2 fallback). Requires **Rust 1.98+** (2024 edition).
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Latias94/spine2d/main/screenshots/spine2d.gif" alt="spine2d v0.6 runtime showcase: Spineboy, Snowglobe and Celestial Circus" width="860" />
@@ -23,7 +23,7 @@ Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoft
 | **`spine2d-bevy`** | [crates.io](https://crates.io/crates/spine2d-bevy) · [docs.rs](https://docs.rs/spine2d-bevy) | **Bevy 0.20** integration with native `Send + Sync` per-entity `SpineRuntime` components, parallel ECS stepping, asset hot-reload, gameplay commands/messages, `SpinePhysicsMovement`, and a specialized 2D `SpineMaterial`. |
 | **`spine2d-web`** | [live demo](https://latias94.github.io/spine2d/) · [source](https://github.com/Latias94/spine2d/tree/main/spine2d-web) | Browser viewer (`wasm32-unknown-unknown` + Trunk + wgpu 31) with automatic WebGPU → WebGL2 fallback (unpublished workspace demo). |
 
-## Why `spine2d` v0.6?
+## Why `spine2d`?
 
 - **Verified Spine 4.3 parity.** Implements JSON & binary `.skel`, skins & linked meshes, attachment sequences, deformation, draw-order folders, two-color tinting, clipping, and all five constraints (IK, Transform, Path, Physics, Slider). Verified against **358 recorded `spine-cpp@75a8048c` pose and render oracle goldens** plus U1–U7 behavioral regressions. See the [parity matrix](https://github.com/Latias94/spine2d/blob/main/docs/parity.md) and [upstream audit](https://github.com/Latias94/spine2d/blob/main/docs/upstream-audit-4.3-latest.md).
 - **Safe & concurrent by construction.** `#![forbid(unsafe_code)]` across `spine2d`, `spine2d-wgpu`, `spine2d-bevy`, and `spine2d-web`. All primary data, runtime, renderer, and bounds types are compile-time asserted `Send + Sync`. Share immutable `Arc<SkeletonData>` and `Arc<Atlas>` across threads with independent per-skeleton `y_down` conventions.
@@ -60,7 +60,7 @@ See [Host Integration Best Practices](https://github.com/Latias94/spine2d/blob/m
 
 ```toml
 [dependencies]
-spine2d = { version = "0.6", features = ["json", "binary"] }
+spine2d = { version = "0.7", features = ["json", "binary"] }
 ```
 
 ```rust,no_run
@@ -109,8 +109,8 @@ For binary exports, call `SkeletonData::from_skel_bytes(&bytes)` or `from_skel_b
 
 ```toml
 [dependencies]
-spine2d = { version = "0.6", features = ["json", "binary"] }
-spine2d-wgpu = { version = "0.6", features = ["json", "binary"] }
+spine2d = { version = "0.7", features = ["json", "binary"] }
+spine2d-wgpu = { version = "0.7", features = ["json", "binary"] }
 ```
 
 ```rust,no_run
@@ -160,7 +160,7 @@ Use `SpineRenderer::with_options` for MSAA and depth testing, and `AtlasTextureM
 ```toml
 [dependencies]
 bevy = "0.20"
-spine2d-bevy = "0.6"
+spine2d-bevy = "0.7"
 ```
 
 `Spine2dPlugin::default()` registers `.spine.json`, `.skel`, and `.atlas` asset loaders (opt in to plain `.json` via `register_plain_json_extension: true`).

@@ -1,6 +1,6 @@
 [package]
 name = "spine2d-bevy"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -14,7 +14,7 @@ categories = ["game-development", "rendering"]
 
 [dependencies]
 bevy = "0.20"
-spine2d = { path = "../spine2d", version = "0.6.0", default-features = false, features = ["json", "binary"] }
+spine2d = { path = "../spine2d", version = "0.7.0", default-features = false, features = ["json", "binary"] }
 thiserror.workspace = true
 
 [dev-dependencies]

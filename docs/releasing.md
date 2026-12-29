@@ -5,12 +5,12 @@ The workspace publishes the core, wgpu renderer and Bevy integration in dependen
 ## Release checklist
 
 1. Update the workspace crate versions and local dependency version requirements together, and refresh the lockfile while preparing the release.
-2. Add a non-empty H2 section to `CHANGELOG.md` for the new version, including breaking migration notes. The release-note extractor accepts bracketed headings such as `## [0.6.0]`.
-3. Validate the pinned upstream reference and run the CI matrix on stable Rust and the declared MSRV (1.98 for v0.6.0).
+2. Add a non-empty H2 section to `CHANGELOG.md` for the new version, including breaking migration notes. The release-note extractor accepts bracketed headings such as `## [0.7.0]`.
+3. Validate the pinned upstream reference and run the CI matrix on stable Rust and the declared MSRV (1.98 for v0.7.0).
 4. Verify the core package contents and the publish sequence.
 
 ```sh
-python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --tag v0.6.0
+python3 scripts/extract_release_notes.py --changelog CHANGELOG.md --tag v0.7.0
 cargo fmt --all -- --check
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d --features json,binary,bytemuck
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p spine2d-wgpu --all-features

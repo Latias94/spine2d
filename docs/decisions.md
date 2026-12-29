@@ -1,6 +1,6 @@
 # Architecture Decisions
 
-These decisions describe the v0.6.0 workspace and the contract for future Spine 4.3 parity work.
+These decisions describe the v0.7.0 workspace and the contract for future Spine 4.3 parity work.
 For implementation examples and a pre-ship checklist, see [Host Integration Best Practices](host-integration.md).
 
 ## 0. Upstream Source-of-Truth & Named Deviations

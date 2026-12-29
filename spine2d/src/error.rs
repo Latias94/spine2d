@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Error type returned by `spine2d` loaders, validators, and runtime state operations.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// A value is outside the range or domain accepted by the operation.
     #[error("invalid value: {message}")]

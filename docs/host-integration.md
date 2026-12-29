@@ -1,6 +1,6 @@
 # Host Integration Best Practices
 
-This guide targets `spine2d` 0.6 and Spine 4.3 exports. The core loads data, evaluates poses and emits triangles. The host owns I/O, clocks, input coordinates and GPU resources. Start with the [runnable quickstart](../spine2d/examples/quickstart.rs).
+This guide targets `spine2d` 0.7 and Spine 4.3 exports. The core loads data, evaluates poses and emits triangles. The host owns I/O, clocks, input coordinates and GPU resources. Start with the [runnable quickstart](../spine2d/examples/quickstart.rs).
 
 ## 1. Cargo features and offline asset cooking
 
@@ -9,7 +9,7 @@ The empty default feature set includes the runtime and atlas parser. Its direct 
 ```toml
 # Shipping game
 [dependencies]
-spine2d = { version = "0.6", default-features = false, features = ["binary"] }
+spine2d = { version = "0.7", default-features = false, features = ["binary"] }
 ```
 
 Build the cooker with `features = ["json", "binary"]`. Cook at export scale and apply any finite, positive unit conversion once at load time. Fail the build on an encoding or reload error.

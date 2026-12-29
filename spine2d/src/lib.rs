@@ -1,4 +1,4 @@
-//! `spine2d` 0.6.0 is an unofficial, renderer-agnostic, pure Rust runtime for Spine 4.3 exports.
+//! `spine2d` 0.7.0 is an unofficial, renderer-agnostic, pure Rust runtime for Spine 4.3 exports.
 //! It animates skeletons, resolves skin attachments and constraints, and produces indexed
 //! triangles for your graphics backend. The crate enforces `#![forbid(unsafe_code)]`, and its
 //! primary asset and runtime types are `Send + Sync`.

@@ -1,6 +1,6 @@
 # Spine 4.3@75a8048c Parity Matrix
 
-Version 0.6.0 targets Spine 4.3 exports at [`75a8048c23631ca7f4bc03683bdb95e0ba649b89`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89). The primary reference is `spine-cpp`, with the named libGDX and TypeScript deviations in [Architecture Decisions, Section 0](decisions.md#0-upstream-source-of-truth--named-deviations). See the [audit record](upstream-audit-4.3-latest.md) for U1–U7.
+Version 0.7.0 targets Spine 4.3 exports at [`75a8048c23631ca7f4bc03683bdb95e0ba649b89`](https://github.com/EsotericSoftware/spine-runtimes/tree/75a8048c23631ca7f4bc03683bdb95e0ba649b89). The primary reference is `spine-cpp`, with the named libGDX and TypeScript deviations in [Architecture Decisions, Section 0](decisions.md#0-upstream-source-of-truth--named-deviations). See the [audit record](upstream-audit-4.3-latest.md) for U1–U7.
 
 A row marked **Verified** has a passing deterministic Rust regression or a recorded C++ oracle comparison. **Deviation** identifies a deliberate behavior choice with a named upstream reference. **Extension** identifies Rust or host functionality beyond the C++ runtime contract. **Partial** identifies remaining verification or API coverage. These statuses apply to the listed behavior and evidence at the pinned revision.
 

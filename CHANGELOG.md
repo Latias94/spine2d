@@ -3,7 +3,14 @@
 This project follows a pragmatic changelog format during early development.
 Version numbers follow SemVer, but the public API is expected to change rapidly until `1.0`.
 
-## [Unreleased]
+## [0.7.0]
+
+Version 0.7.0 adds a zero-extra-dependency Spine 4.3 `.skel` binary encoder, panic-safe RAII command-phase event capture on `AnimationState`, a comprehensive Host Integration Best Practices guide, `#![forbid(unsafe_code)]` across all four workspace crates, and broad runtime/codec/host hardening. Upgrade `spine2d`, `spine2d-wgpu`, and `spine2d-bevy` together to `0.7`.
+
+### Migration Notes (v0.6 to v0.7)
+
+- **`spine2d::Error` is now `#[non_exhaustive]`** and adds `Error::BinaryEncode` (under the `binary` feature) so future `0.7.x` patch releases can add diagnostics without breaking downstream `match` expressions. Add a wildcard `_ => ...` arm to exhaustive `match` blocks on `Error`.
+- **Strict Spine 4.3 JSON schema**: Removed pre-4.3 legacy field aliases (`"target"` on path constraints — use official Spine 4.3 `"slot"`, `"target"` on transform constraints — use `"source"`, and `"deform"` on mesh attachments).
 
 ### Added
 
