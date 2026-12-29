@@ -185,6 +185,39 @@ pub enum AtlasFilter {
     MipMapLinearLinear,
 }
 
+impl AtlasFilter {
+    /// Returns whether the texel sampling component uses linear interpolation (as opposed to
+    /// nearest-neighbor).
+    ///
+    /// Follows OpenGL / Spine naming (`MipMap<Texel><Mip>`): `MipMapLinearNearest` uses linear
+    /// texel filtering, while `MipMapNearestLinear` uses nearest texel filtering.
+    pub const fn is_texel_linear(self) -> bool {
+        matches!(
+            self,
+            Self::Linear | Self::MipMap | Self::MipMapLinearNearest | Self::MipMapLinearLinear
+        )
+    }
+
+    /// Returns whether magnification should use linear filtering (derived from the texel filter
+    /// component so all backends agree on mixed mipmap enums).
+    pub const fn mag_is_linear(self) -> bool {
+        self.is_texel_linear()
+    }
+
+    /// Returns whether minification should use linear texel filtering.
+    pub const fn min_is_linear(self) -> bool {
+        self.is_texel_linear()
+    }
+
+    /// Returns whether mip-level blending uses linear interpolation.
+    pub const fn mipmap_is_linear(self) -> bool {
+        matches!(
+            self,
+            Self::MipMap | Self::MipMapNearestLinear | Self::MipMapLinearLinear
+        )
+    }
+}
+
 /// Pixel format metadata declared for an atlas page.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum AtlasFormat {
@@ -412,6 +445,7 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
         Ok(region)
     }
 
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut lines = input.lines().map(str::trim).peekable();
 
     while matches!(lines.peek(), Some(l) if l.is_empty()) {
@@ -656,13 +690,23 @@ fn parse_entry(line: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_pair_u32(value: &str) -> Option<(u32, u32)> {
-    let (a, b) = value.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    let mut it = value.split(',').map(str::trim);
+    let a = it.next()?.parse().ok()?;
+    let b = it.next()?.parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((a, b))
 }
 
 fn parse_pair_str(value: &str) -> Option<(&str, &str)> {
-    let (a, b) = value.split_once(',')?;
-    Some((a.trim(), b.trim()))
+    let mut it = value.split(',').map(str::trim);
+    let a = it.next()?;
+    let b = it.next()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((a, b))
 }
 
 fn parse_region_values(value: &str) -> Vec<f32> {
@@ -688,27 +732,40 @@ fn parse_format(value: &str) -> AtlasFormat {
 
 fn parse_quad_u32(value: &str) -> Option<(u32, u32, u32, u32)> {
     let mut it = value.split(',').map(|s| s.trim().parse::<u32>().ok());
-    Some((
+    let quad = (
         it.next().flatten()?,
         it.next().flatten()?,
         it.next().flatten()?,
         it.next().flatten()?,
-    ))
+    );
+    if it.next().is_some() {
+        return None;
+    }
+    Some(quad)
 }
 
 fn parse_pair_i32(value: &str) -> Option<(i32, i32)> {
-    let (a, b) = value.split_once(',')?;
-    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    let mut it = value.split(',').map(str::trim);
+    let a = it.next()?.parse().ok()?;
+    let b = it.next()?.parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some((a, b))
 }
 
 fn parse_quad_i32_u32(value: &str) -> Option<(i32, i32, u32, u32)> {
     let mut it = value.split(',').map(str::trim);
-    Some((
+    let quad = (
         it.next()?.parse().ok()?,
         it.next()?.parse().ok()?,
         it.next()?.parse().ok()?,
         it.next()?.parse().ok()?,
-    ))
+    );
+    if it.next().is_some() {
+        return None;
+    }
+    Some(quad)
 }
 
 fn parse_degrees(value: &str) -> i32 {

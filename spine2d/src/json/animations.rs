@@ -5,11 +5,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    AlphaFrame, AlphaTimeline, Animation, AttachmentData, AttachmentFrame, AttachmentTimeline,
-    BoneTimeline, ColorFrame, ColorTimeline, DeformFrame, DeformTimeline, DrawOrderFolderFrame,
+    AlphaFrame, AlphaTimeline, Animation, AttachmentFrame, AttachmentTimeline, BoneTimeline,
+    ColorFrame, ColorTimeline, DeformFrame, DeformTimeline, DrawOrderFolderFrame,
     DrawOrderFolderTimeline, DrawOrderFrame, DrawOrderTimeline, Error, Event, EventData,
     EventTimeline, FloatFrame, IkConstraintTimeline, IkFrame, InheritFrame, InheritTimeline,
-    LoadBudget, MeshVertices, PathConstraintMixTimeline, PathConstraintPositionTimeline,
+    LoadBudget, PathConstraintMixTimeline, PathConstraintPositionTimeline,
     PathConstraintSpacingTimeline, PathConstraintTimeline, PathMixFrame,
     PhysicsConstraintFloatTimeline, PhysicsConstraintResetTimeline, PhysicsConstraintTimeline,
     PositionMode, Rgb2Frame, Rgb2Timeline, RgbFrame, RgbTimeline, Rgba2Frame, Rgba2Timeline,
@@ -219,12 +219,7 @@ fn check_timeline_budget(
     budget: &LoadBudget,
     anim_name: &str,
 ) -> Result<(), Error> {
-    budget.check_count(
-        "max_timelines_per_animation",
-        timelines.len() + 1,
-        budget.limits().max_timelines_per_animation,
-        &format!("animation '{anim_name}'"),
-    )
+    crate::codec::check_timeline_budget(timelines, budget, &format!("animation '{anim_name}'"))
 }
 
 fn check_frame_budget<T>(
@@ -232,13 +227,7 @@ fn check_frame_budget<T>(
     budget: &mut LoadBudget,
     context: &str,
 ) -> Result<(), Error> {
-    budget.check_count(
-        "max_frames_per_timeline",
-        count,
-        budget.limits().max_frames_per_timeline,
-        context,
-    )?;
-    budget.charge_elements::<T>(count, context)
+    crate::codec::check_frame_budget::<T>(count, budget, context)
 }
 
 fn parse_float_frames(
@@ -297,82 +286,34 @@ fn build_draw_order_offsets(
     slot_index: &HashMap<String, usize>,
     context: &str,
 ) -> Result<Vec<usize>, Error> {
-    if offsets.len() > slot_count {
-        return Err(Error::JsonParse {
-            message: format!(
-                "{context}: drawOrder offsets count {} exceeds slot count {slot_count}",
-                offsets.len()
-            ),
-        });
-    }
-    let mut draw_order: Vec<Option<usize>> = vec![None; slot_count];
-    let mut unchanged: Vec<usize> = Vec::with_capacity(slot_count - offsets.len());
-    let mut original_index = 0usize;
-
-    for off in offsets {
-        let skeleton_slot = *slot_index.get(&off.slot).ok_or_else(|| Error::JsonParse {
-            message: format!("{context}: drawOrder slot '{}' not found", off.slot),
-        })?;
-        let index = match folder_slots {
-            None => skeleton_slot,
-            Some(folder) => folder
-                .iter()
-                .position(|&s| s == skeleton_slot)
-                .ok_or_else(|| Error::JsonParse {
-                    message: format!("{context}: slot '{}' not in drawOrder folder", off.slot),
-                })?,
-        };
-        if index < original_index || index >= slot_count {
-            return Err(Error::JsonParse {
-                message: format!(
-                    "{context}: drawOrder slot '{}' out of monotonic order (index {index}, cursor {original_index})",
-                    off.slot
-                ),
-            });
-        }
-        while original_index != index {
-            unchanged.push(original_index);
-            original_index += 1;
-        }
-        let target = (original_index as isize)
-            .checked_add(off.offset)
-            .ok_or_else(|| Error::JsonParse {
-                message: format!("{context}: drawOrder offset overflow"),
+    let mut iter = offsets.iter();
+    crate::codec::build_draw_order_permutation(
+        slot_count,
+        offsets.len(),
+        || {
+            let off = iter.next().expect("exact change count");
+            let skeleton_slot = *slot_index.get(&off.slot).ok_or_else(|| Error::JsonParse {
+                message: format!("{context}: drawOrder slot '{}' not found", off.slot),
             })?;
-        if target < 0 || (target as usize) >= slot_count {
-            return Err(Error::JsonParse {
-                message: format!(
-                    "{context}: drawOrder target index {target} out of bounds (slots: {slot_count})"
-                ),
-            });
-        }
-        let target = target as usize;
-        if draw_order[target].is_some() {
-            return Err(Error::JsonParse {
-                message: format!("{context}: duplicate drawOrder destination index {target}"),
-            });
-        }
-        draw_order[target] = Some(original_index);
-        original_index += 1;
-    }
-
-    while original_index < slot_count {
-        unchanged.push(original_index);
-        original_index += 1;
-    }
-
-    let mut out = vec![0usize; slot_count];
-    let mut unchanged_iter = unchanged.into_iter().rev();
-    for i in (0..slot_count).rev() {
-        out[i] = match draw_order[i] {
-            Some(idx) => idx,
-            None => unchanged_iter.next().ok_or_else(|| Error::JsonParse {
-                message: format!("{context}: drawOrder unchanged slot underflow"),
-            })?,
-        };
-    }
-
-    Ok(out)
+            let index = match folder_slots {
+                None => skeleton_slot,
+                Some(folder) => {
+                    folder
+                        .iter()
+                        .position(|&s| s == skeleton_slot)
+                        .ok_or_else(|| Error::JsonParse {
+                            message: format!(
+                                "{context}: slot '{}' not in drawOrder folder",
+                                off.slot
+                            ),
+                        })?
+                }
+            };
+            Ok((index, off.offset))
+        },
+        |message| Error::JsonParse { message },
+        context,
+    )
 }
 
 fn parse_sequence_mode(name: &str, context: &str) -> Result<SequenceMode, Error> {
@@ -1180,32 +1121,16 @@ pub(crate) fn parse_animation(
                                 if keys.is_empty() {
                                     continue;
                                 }
-                                let (vertex_id, mesh_verts) = match attachment {
-                                    AttachmentData::Mesh(m) => (m.vertex_id, m.vertices()),
-                                    AttachmentData::Path(p) => (p.vertex_id, &p.vertices),
-                                    AttachmentData::BoundingBox(b) => (b.vertex_id, &b.vertices),
-                                    AttachmentData::Clipping(c) => (c.vertex_id, &c.vertices),
-                                    _ => {
-                                        return Err(Error::JsonParse {
-                                            message: format!(
-                                                "{ctx}: deform timeline targets non-vertex attachment"
-                                            ),
-                                        });
-                                    }
-                                };
-                                let deform_len = mesh_verts.deform_len();
-                                let setup_vertices: Option<Arc<[f32]>> = match mesh_verts {
-                                    MeshVertices::Unweighted(pts) => {
-                                        budget.charge_elements::<f32>(deform_len, &ctx)?;
-                                        let mut flat = Vec::with_capacity(deform_len);
-                                        for &[x, y] in pts {
-                                            flat.push(x);
-                                            flat.push(y);
-                                        }
-                                        Some(Arc::from(flat))
-                                    }
-                                    MeshVertices::Weighted(_) => None,
-                                };
+                                let crate::codec::DeformSetup {
+                                    vertex_id,
+                                    deform_len,
+                                    setup_vertices,
+                                } = crate::codec::extract_deform_setup(
+                                    attachment,
+                                    budget,
+                                    |message| Error::JsonParse { message },
+                                    &ctx,
+                                )?;
 
                                 check_timeline_budget(&timelines, budget, &anim_name)?;
                                 check_frame_budget::<DeformFrame>(keys.len(), budget, &ctx)?;

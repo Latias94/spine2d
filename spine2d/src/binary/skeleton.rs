@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -96,24 +95,12 @@ fn decode_transform_property(raw: u8) -> Option<TransformProperty> {
     }
 }
 
-fn transform_property_scale(prop: TransformProperty, scale: f32) -> f32 {
-    if matches!(prop, TransformProperty::X | TransformProperty::Y) {
-        scale
-    } else {
-        1.0
-    }
-}
-
 pub(crate) fn load_binary_skeleton(
     bytes: &[u8],
     scale: f32,
     limits: LoadLimits,
 ) -> Result<Arc<SkeletonData>, Error> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(Error::InvalidValue {
-            message: format!("skeleton load scale {scale} must be finite and > 0"),
-        });
-    }
+    crate::codec::validate_load_scale(scale)?;
     if bytes.is_empty() {
         return Err(Error::BinaryParse {
             message: "empty binary skeleton input".to_string(),
@@ -144,6 +131,7 @@ pub(crate) fn load_binary_skeleton(
     data.reference_scale = input.read_f32_be("header.referenceScale")? * scale;
 
     let nonessential = input.read_bool("header.nonessential")?;
+    data.nonessential = nonessential;
     if nonessential {
         data.fps = input.read_f32_be("header.fps")?;
         data.images_path = input.read_string("header.imagesPath")?.unwrap_or_default();
@@ -267,6 +255,9 @@ pub(crate) fn load_binary_skeleton(
 
     // 5. Constraints (preserve unified binary index -> typed constraint mapping).
     let constraint_count = input.read_count(2, "constraints")?;
+    input
+        .budget
+        .charge_elements::<SkinConstraintEntry>(constraint_count, "binary constraints")?;
     let mut unified_constraints: Vec<SkinConstraintEntry> = Vec::with_capacity(constraint_count);
     for order in 0..constraint_count {
         let name = input.read_string("constraint.name")?.unwrap_or_default();
@@ -278,6 +269,9 @@ pub(crate) fn load_binary_skeleton(
                     .budget
                     .charge_elements::<IkConstraintData>(1, "ik constraint")?;
                 let c_bone_count = input.read_count(1, "ik.bones")?;
+                input
+                    .budget
+                    .charge_elements::<usize>(c_bone_count, "ik.bones")?;
                 let mut c_bones = Vec::with_capacity(c_bone_count);
                 for _ in 0..c_bone_count {
                     c_bones.push(input.read_index(bone_count, "ik.bone")?);
@@ -329,6 +323,9 @@ pub(crate) fn load_binary_skeleton(
                     .budget
                     .charge_elements::<TransformConstraintData>(1, "transform constraint")?;
                 let c_bone_count = input.read_count(1, "transform.bones")?;
+                input
+                    .budget
+                    .charge_elements::<usize>(c_bone_count, "transform.bones")?;
                 let mut c_bones = Vec::with_capacity(c_bone_count);
                 for _ in 0..c_bone_count {
                     c_bones.push(input.read_index(bone_count, "transform.bone")?);
@@ -350,9 +347,12 @@ pub(crate) fn load_binary_skeleton(
                                 "transform constraint '{name}': invalid from property {from_raw}"
                             ),
                         })?;
-                    let from_scale = transform_property_scale(from_prop, scale);
+                    let from_scale = crate::codec::transform_property_scale(from_prop, scale);
                     let from_offset = input.read_f32_be("transform.fromOffset")? * from_scale;
                     let to_count = input.read_u8("transform.toCount")? as usize;
+                    input
+                        .budget
+                        .charge_elements::<TransformToProperty>(to_count, "transform.to")?;
                     let mut to = Vec::with_capacity(to_count);
                     for _ in 0..to_count {
                         let to_raw = input.read_u8("transform.toProp")?;
@@ -363,7 +363,7 @@ pub(crate) fn load_binary_skeleton(
                                 ),
                             }
                         })?;
-                        let to_scale = transform_property_scale(to_prop, scale);
+                        let to_scale = crate::codec::transform_property_scale(to_prop, scale);
                         let offset = input.read_f32_be("transform.toOffset")? * to_scale;
                         let max = input.read_f32_be("transform.toMax")? * to_scale;
                         let prop_scale =
@@ -462,6 +462,9 @@ pub(crate) fn load_binary_skeleton(
                     .budget
                     .charge_elements::<PathConstraintData>(1, "path constraint")?;
                 let c_bone_count = input.read_count(1, "path.bones")?;
+                input
+                    .budget
+                    .charge_elements::<usize>(c_bone_count, "path.bones")?;
                 let mut c_bones = Vec::with_capacity(c_bone_count);
                 for _ in 0..c_bone_count {
                     c_bones.push(input.read_index(bone_count, "path.bone")?);
@@ -654,7 +657,7 @@ pub(crate) fn load_binary_skeleton(
                         let offset_raw = input.read_f32_be("slider.fromOffset")?;
                         let prop = decode_transform_property(input.read_u8("slider.property")?);
                         let prop_scale = prop
-                            .map(|p| transform_property_scale(p, scale))
+                            .map(|p| crate::codec::transform_property_scale(p, scale))
                             .unwrap_or(1.0);
                         let property_offset = if prop.is_some() {
                             offset_raw * prop_scale
@@ -749,11 +752,17 @@ pub(crate) fn load_binary_skeleton(
             SkinData::DEFAULT_COLOR
         };
         let skin_bone_count = input.read_count(1, "skin.bones")?;
+        input
+            .budget
+            .charge_elements::<usize>(skin_bone_count, "skin.bones")?;
         let mut skin_bones = Vec::with_capacity(skin_bone_count);
         for _ in 0..skin_bone_count {
             skin_bones.push(input.read_index(bone_count, "skin.bone")?);
         }
         let skin_constraint_count = input.read_count(1, "skin.constraints")?;
+        input
+            .budget
+            .charge_elements::<SkinConstraintEntry>(skin_constraint_count, "skin.constraints")?;
         let mut skin_constraints = Vec::with_capacity(skin_constraint_count);
         for _ in 0..skin_constraint_count {
             let idx = input.read_index(unified_constraints.len(), "skin.constraint")?;
@@ -784,6 +793,7 @@ pub(crate) fn load_binary_skeleton(
         &mut data.skins,
         &pending_linked,
         limits.max_linked_mesh_depth,
+        &mut data.linked_mesh_sources,
     )?;
 
     // 8. Events.
@@ -933,46 +943,25 @@ fn resolve_binary_linked_meshes(
     skins: &mut [SkinData],
     pending: &[PendingBinaryLinkedMesh],
     max_depth: usize,
+    linked_sources: &mut std::collections::HashMap<u32, crate::LinkedMeshSource>,
 ) -> Result<(), Error> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-
-    let mut pending_lookup: HashMap<(usize, usize, &str), usize> =
-        HashMap::with_capacity(pending.len());
-    for (i, p) in pending.iter().enumerate() {
-        pending_lookup.insert((p.skin_index, p.slot_index, p.placeholder.as_str()), i);
-    }
-
-    let mut resolved_depth = vec![0usize; pending.len()];
-    let mut chain = Vec::new();
-
-    for start in 0..pending.len() {
-        if resolved_depth[start] > 0 {
-            continue;
-        }
-        chain.clear();
-        let mut cur = start;
-        let mut base_depth = 0usize;
-        loop {
-            if chain.contains(&cur) {
-                return Err(Error::Validation {
-                    message: format!(
-                        "binary linked mesh cycle detected involving '{}'",
-                        pending[cur].placeholder
-                    ),
-                });
-            }
-            chain.push(cur);
-            if chain.len() > max_depth {
-                return Err(Error::LimitExceeded {
-                    limit: "max_linked_mesh_depth",
-                    actual: chain.len(),
-                    max: max_depth,
-                    context: format!("binary linked mesh '{}'", pending[cur].placeholder),
-                });
-            }
-            let p = &pending[cur];
+    crate::codec::resolve_linked_meshes(
+        skins,
+        pending,
+        max_depth,
+        crate::codec::LinkedMeshFormat {
+            label: "binary ",
+            make_parse_err: |message| Error::BinaryParse { message },
+        },
+        linked_sources,
+        |p| crate::codec::PendingLinkedMeshItem {
+            skin_index: p.skin_index,
+            slot_index: p.slot_index,
+            placeholder: p.placeholder.clone(),
+            source_slot_index: p.source_slot_index,
+            inherit_timelines: p.inherit_timelines,
+        },
+        |skins, p| {
             if p.source_skin_index >= skins.len() {
                 return Err(Error::BinaryParse {
                     message: format!(
@@ -983,85 +972,7 @@ fn resolve_binary_linked_meshes(
                     ),
                 });
             }
-            if let Some(&next) = pending_lookup.get(&(
-                p.source_skin_index,
-                p.source_slot_index,
-                p.source_name.as_str(),
-            )) {
-                if resolved_depth[next] == 0 {
-                    cur = next;
-                    continue;
-                }
-                base_depth = resolved_depth[next];
-                let total_depth = chain.len() + base_depth;
-                if total_depth > max_depth {
-                    return Err(Error::LimitExceeded {
-                        limit: "max_linked_mesh_depth",
-                        actual: total_depth,
-                        max: max_depth,
-                        context: format!("binary linked mesh '{}'", pending[start].placeholder),
-                    });
-                }
-            }
-            break;
-        }
-
-        for (step, &p_idx) in chain.iter().rev().enumerate() {
-            let p = &pending[p_idx];
-            let (geometry, width, height, src_object_id) = {
-                let src_att = skins[p.source_skin_index]
-                    .attachment(p.source_slot_index, &p.source_name)
-                    .ok_or_else(|| Error::BinaryParse {
-                        message: format!(
-                            "binary linked mesh '{}' source '{}' not found in skin {} slot {}",
-                            p.placeholder, p.source_name, p.source_skin_index, p.source_slot_index
-                        ),
-                    })?;
-                let AttachmentData::Mesh(src_mesh) = src_att else {
-                    return Err(Error::BinaryParse {
-                        message: format!(
-                            "binary linked mesh '{}' source '{}' is not a mesh attachment",
-                            p.placeholder, p.source_name
-                        ),
-                    });
-                };
-                (
-                    Arc::clone(&src_mesh.geometry),
-                    src_mesh.width,
-                    src_mesh.height,
-                    src_mesh.attachment_id,
-                )
-            };
-
-            if p.inherit_timelines
-                && p.slot_index != p.source_slot_index
-                && let Some(slot_map) = skins[p.source_skin_index]
-                    .attachments
-                    .get_mut(&p.source_slot_index)
-                && let Some(src_arc) = slot_map.get_mut(&p.source_name)
-                && let AttachmentData::Mesh(src_mesh) = Arc::make_mut(src_arc)
-                && !src_mesh.timeline_slots.contains(&p.slot_index)
-            {
-                src_mesh.timeline_slots.push(p.slot_index);
-            }
-
-            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(&p.slot_index)
-                && let Some(dst_arc) = slot_map.get_mut(&p.placeholder)
-                && let AttachmentData::Mesh(dst_mesh) = Arc::make_mut(dst_arc)
-            {
-                dst_mesh.geometry = geometry;
-                dst_mesh.width = width;
-                dst_mesh.height = height;
-                if p.inherit_timelines {
-                    dst_mesh.timeline_attachment_id = src_object_id;
-                } else {
-                    dst_mesh.timeline_attachment_id = dst_mesh.attachment_id;
-                }
-            }
-
-            resolved_depth[p_idx] = base_depth + step + 1;
-        }
-    }
-
-    Ok(())
+            Ok((p.source_skin_index, p.source_name.clone()))
+        },
+    )
 }

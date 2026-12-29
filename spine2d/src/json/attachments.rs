@@ -103,7 +103,7 @@ pub(crate) struct AttachmentDef {
     pub skin: Option<String>,
     #[serde(default)]
     pub slot: Option<String>,
-    #[serde(default = "default_true", alias = "deform")]
+    #[serde(default = "default_true")]
     pub timelines: bool,
     #[serde(default)]
     pub closed: bool,
@@ -133,6 +133,8 @@ pub(crate) struct ParsedSkins {
     pub skins: Vec<SkinData>,
     pub skin_index: HashMap<String, usize>,
     pub default_skin: Option<usize>,
+    #[cfg(feature = "binary")]
+    pub linked_mesh_sources: HashMap<u32, crate::LinkedMeshSource>,
 }
 
 fn parse_sequence(
@@ -145,23 +147,7 @@ fn parse_sequence(
     let Some(seq) = seq else {
         return Ok(SequenceDef::default_single(seq_id));
     };
-    if seq.count == 0 {
-        return Err(Error::Validation {
-            message: format!("{context}: sequence count must be >= 1"),
-        });
-    }
-    budget.check_count(
-        "max_sequence_count",
-        seq.count,
-        budget.limits().max_sequence_count,
-        context,
-    )?;
-    budget.check_count(
-        "max_sequence_digits",
-        seq.digits,
-        budget.limits().max_sequence_digits,
-        context,
-    )?;
+    crate::codec::validate_sequence_params(seq.count, seq.digits, budget, context)?;
     Ok(SequenceDef::new(
         seq_id, seq.count, seq.start, seq.digits, seq.setup,
     ))
@@ -324,6 +310,11 @@ pub(crate) fn parse_skins_and_attachments(
         }
 
         // Skin bones.
+        budget.charge_elements::<usize>(
+            skin_def.bones.len(),
+            &format!("skin '{}' bones", skin_def.name),
+        )?;
+        skin.bones.reserve(skin_def.bones.len());
         for bone_name in skin_def.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
                 message: format!("unknown bone '{bone_name}' in skin '{}'", skin_def.name),
@@ -332,6 +323,16 @@ pub(crate) fn parse_skins_and_attachments(
         }
 
         // Skin constraints in exact SkeletonJson.cpp order: ik, transform, path, physics, slider.
+        let skin_constraint_total = skin_def.ik.len()
+            + skin_def.transform.len()
+            + skin_def.path.len()
+            + skin_def.physics.len()
+            + skin_def.slider.len();
+        budget.charge_elements::<SkinConstraintEntry>(
+            skin_constraint_total,
+            &format!("skin '{}' constraints", skin_def.name),
+        )?;
+        skin.constraints.reserve(skin_constraint_total);
         for name in skin_def.ik {
             let idx = *constraints
                 .ik_index
@@ -659,18 +660,24 @@ pub(crate) fn parse_skins_and_attachments(
     }
 
     // Resolve linked meshes with explicit cycle & depth detection (never relying on empty geometry).
+    #[cfg(feature = "binary")]
+    let mut linked_mesh_sources = HashMap::new();
     resolve_linked_meshes(
         &mut skins,
         &skin_index_map,
         default_skin,
         &pending_linked,
         budget.limits().max_linked_mesh_depth,
+        #[cfg(feature = "binary")]
+        &mut linked_mesh_sources,
     )?;
 
     Ok(ParsedSkins {
         skins,
         skin_index: skin_index_map,
         default_skin,
+        #[cfg(feature = "binary")]
+        linked_mesh_sources,
     })
 }
 
@@ -758,147 +765,34 @@ fn resolve_linked_meshes(
     default_skin: Option<usize>,
     pending: &[PendingLinkedMesh],
     max_depth: usize,
+    #[cfg(feature = "binary")] linked_sources: &mut HashMap<u32, crate::LinkedMeshSource>,
 ) -> Result<(), Error> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-
-    let mut pending_lookup: HashMap<(usize, usize, &str), usize> =
-        HashMap::with_capacity(pending.len());
-    for (i, p) in pending.iter().enumerate() {
-        pending_lookup.insert((p.skin_index, p.slot_index, p.placeholder.as_str()), i);
-    }
-
-    let mut resolved_depth = vec![0usize; pending.len()];
-    let mut chain = Vec::new();
-
-    for start in 0..pending.len() {
-        if resolved_depth[start] > 0 {
-            continue;
-        }
-        chain.clear();
-        let mut cur = start;
-        let mut base_depth = 0usize;
-        loop {
-            if chain.contains(&cur) {
-                return Err(Error::Validation {
-                    message: format!(
-                        "linked mesh cycle detected involving '{}'",
-                        pending[cur].placeholder
-                    ),
-                });
-            }
-            chain.push(cur);
-            if chain.len() > max_depth {
-                return Err(Error::LimitExceeded {
-                    limit: "max_linked_mesh_depth",
-                    actual: chain.len(),
-                    max: max_depth,
-                    context: format!("linked mesh '{}'", pending[cur].placeholder),
-                });
-            }
-            let p = &pending[cur];
-            let (src_skin_idx, src_key) = resolve_source_target(
+    crate::codec::resolve_linked_meshes(
+        skins,
+        pending,
+        max_depth,
+        crate::codec::LinkedMeshFormat {
+            label: "",
+            make_parse_err: |message| Error::JsonParse { message },
+        },
+        #[cfg(feature = "binary")]
+        linked_sources,
+        |p| crate::codec::PendingLinkedMeshItem {
+            skin_index: p.skin_index,
+            slot_index: p.slot_index,
+            placeholder: p.placeholder.clone(),
+            source_slot_index: p.source_slot_index,
+            inherit_timelines: p.inherit_timelines,
+        },
+        |skins, p| {
+            resolve_source_target(
                 skins,
                 skin_index_map,
                 default_skin,
                 p.source_slot_index,
                 p.source_skin.as_deref(),
                 p.source_name.as_str(),
-            )?;
-            if let Some(&next) =
-                pending_lookup.get(&(src_skin_idx, p.source_slot_index, src_key.as_str()))
-            {
-                if resolved_depth[next] == 0 {
-                    cur = next;
-                    continue;
-                }
-                base_depth = resolved_depth[next];
-                let total_depth = chain.len() + base_depth;
-                if total_depth > max_depth {
-                    return Err(Error::LimitExceeded {
-                        limit: "max_linked_mesh_depth",
-                        actual: total_depth,
-                        max: max_depth,
-                        context: format!("linked mesh '{}'", pending[start].placeholder),
-                    });
-                }
-            }
-            break;
-        }
-
-        // Unwind from root-most linked mesh toward leaf so each link inherits resolved geometry
-        // while keeping direct source object ID as timeline_attachment_id (SkeletonJson.cpp:569).
-        for (step, &p_idx) in chain.iter().rev().enumerate() {
-            let p = &pending[p_idx];
-            let (src_skin_idx, src_key) = resolve_source_target(
-                skins,
-                skin_index_map,
-                default_skin,
-                p.source_slot_index,
-                p.source_skin.as_deref(),
-                p.source_name.as_str(),
-            )?;
-
-            let (geometry, width, height, src_object_id) = {
-                let src_att = skins[src_skin_idx]
-                    .attachment(p.source_slot_index, &src_key)
-                    .ok_or_else(|| Error::JsonParse {
-                        message: format!(
-                            "linked mesh '{}' source '{}' not found in skin '{}' slot {}",
-                            p.placeholder,
-                            p.source_name,
-                            skins[src_skin_idx].name(),
-                            p.source_slot_index
-                        ),
-                    })?;
-                let AttachmentData::Mesh(src_mesh) = src_att else {
-                    return Err(Error::JsonParse {
-                        message: format!(
-                            "linked mesh '{}' source '{}' is not a mesh attachment",
-                            p.placeholder, p.source_name
-                        ),
-                    });
-                };
-                (
-                    Arc::clone(&src_mesh.geometry),
-                    src_mesh.width,
-                    src_mesh.height,
-                    src_mesh.attachment_id,
-                )
-            };
-
-            // Named deviation U5 (spine-libgdx f83b75ea9) & SkeletonJson.cpp:572-582:
-            // record cross-slot linked mesh slots on the timeline source mesh.
-            if p.inherit_timelines
-                && p.slot_index != p.source_slot_index
-                && let Some(slot_map) = skins[src_skin_idx]
-                    .attachments
-                    .get_mut(&p.source_slot_index)
-                && let Some(src_arc) = slot_map.get_mut(&src_key)
-                && let AttachmentData::Mesh(src_mesh) = Arc::make_mut(src_arc)
-                && !src_mesh.timeline_slots.contains(&p.slot_index)
-            {
-                src_mesh.timeline_slots.push(p.slot_index);
-            }
-
-            if let Some(slot_map) = skins[p.skin_index].attachments.get_mut(&p.slot_index)
-                && let Some(dst_arc) = slot_map.get_mut(&p.placeholder)
-                && let AttachmentData::Mesh(dst_mesh) = Arc::make_mut(dst_arc)
-            {
-                dst_mesh.geometry = geometry;
-                dst_mesh.width = width;
-                dst_mesh.height = height;
-                if p.inherit_timelines {
-                    dst_mesh.timeline_attachment_id = src_object_id;
-                } else {
-                    dst_mesh.timeline_attachment_id = dst_mesh.attachment_id;
-                }
-            }
-
-            resolved_depth[p_idx] = base_depth + step + 1;
-        }
-    }
-
-    Ok(())
+            )
+        },
+    )
 }

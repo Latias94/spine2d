@@ -123,6 +123,14 @@ pub enum Error {
         message: String,
     },
 
+    /// A skeleton cannot be represented in the Spine 4.3 binary `.skel` format.
+    #[cfg(feature = "binary")]
+    #[error("failed to encode Spine binary: {message}")]
+    BinaryEncode {
+        /// Encoder diagnostic explaining which wire-format constraint was violated.
+        message: String,
+    },
+
     /// A binary skeleton header has a missing or unsupported Spine version.
     #[cfg(feature = "binary")]
     #[error("unsupported or invalid Spine version string: {value}")]

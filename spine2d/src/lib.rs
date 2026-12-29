@@ -103,6 +103,8 @@
 
 mod atlas;
 mod bounds;
+#[cfg(any(feature = "json", feature = "binary"))]
+mod codec;
 mod error;
 #[cfg(any(feature = "json", feature = "binary"))]
 mod export_version;
@@ -117,6 +119,9 @@ pub mod json;
 
 #[cfg(feature = "binary")]
 pub mod binary;
+
+#[cfg(feature = "binary")]
+pub use binary::SkelEncodeOptions;
 
 pub use atlas::*;
 pub use bounds::*;

@@ -4,14 +4,111 @@ use std::sync::Arc;
 use crate::Error;
 
 use super::{
-    AttachmentData, BoneTimeline, MeshVertices, PathConstraintTimeline, PhysicsConstraintTimeline,
-    SkeletonData, SkinConstraintKind, Timeline,
+    AttachmentData, BoneTimeline, Curve, FloatFrame, MeshVertices, PathConstraintTimeline,
+    PhysicsConstraintTimeline, RotateFrame, SkeletonData, SkinConstraintKind, Timeline, Vec2Frame,
 };
 
 fn val_err(msg: impl Into<String>) -> Error {
     Error::Validation {
         message: msg.into(),
     }
+}
+
+fn check_finite(val: f32, field: &str, context: &str) -> Result<(), Error> {
+    if !val.is_finite() {
+        return Err(val_err(format!("{context}: non-finite {field}: {val}")));
+    }
+    Ok(())
+}
+
+fn check_finite_slice(vals: &[f32], field: &str, context: &str) -> Result<(), Error> {
+    for (i, &val) in vals.iter().enumerate() {
+        if !val.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite {field}[{i}]: {val}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_curve(curve: Curve, frame_idx: usize, context: &str) -> Result<(), Error> {
+    if let Curve::Bezier { cx1, cy1, cx2, cy2 } = curve
+        && (!cx1.is_finite() || !cy1.is_finite() || !cx2.is_finite() || !cy2.is_finite())
+    {
+        return Err(val_err(format!(
+            "{context}: non-finite Bezier control point at frame {frame_idx}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_curves<const N: usize>(
+    curves: [Curve; N],
+    frame_idx: usize,
+    context: &str,
+) -> Result<(), Error> {
+    for curve in curves {
+        validate_curve(curve, frame_idx, context)?;
+    }
+    Ok(())
+}
+
+fn validate_float_frames(frames: &[FloatFrame], context: &str) -> Result<(), Error> {
+    for (idx, f) in frames.iter().enumerate() {
+        if !f.time.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite timestamp {} at frame {idx}",
+                f.time
+            )));
+        }
+        if !f.value.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite value {} at frame {idx}",
+                f.value
+            )));
+        }
+        validate_curve(f.curve, idx, context)?;
+    }
+    Ok(())
+}
+
+fn validate_rotate_frames(frames: &[RotateFrame], context: &str) -> Result<(), Error> {
+    for (idx, f) in frames.iter().enumerate() {
+        if !f.time.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite timestamp {} at frame {idx}",
+                f.time
+            )));
+        }
+        if !f.angle.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite angle {} at frame {idx}",
+                f.angle
+            )));
+        }
+        validate_curve(f.curve, idx, context)?;
+    }
+    Ok(())
+}
+
+fn validate_vec2_frames(frames: &[Vec2Frame], context: &str) -> Result<(), Error> {
+    for (idx, f) in frames.iter().enumerate() {
+        if !f.time.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite timestamp {} at frame {idx}",
+                f.time
+            )));
+        }
+        if !f.x.is_finite() || !f.y.is_finite() {
+            return Err(val_err(format!(
+                "{context}: non-finite vector ({}, {}) at frame {idx}",
+                f.x, f.y
+            )));
+        }
+        validate_curves(f.curve, idx, context)?;
+    }
+    Ok(())
 }
 
 fn validate_frame_times(times: impl IntoIterator<Item = f32>, context: &str) -> Result<(), Error> {
@@ -98,6 +195,18 @@ impl SkeletonData {
         let bone_count = self.bones.len();
         let slot_count = self.slots.len();
 
+        // 0. Header metadata finiteness.
+        for (field, val) in [
+            ("x", self.x),
+            ("y", self.y),
+            ("width", self.width),
+            ("height", self.height),
+            ("reference_scale", self.reference_scale),
+            ("fps", self.fps),
+        ] {
+            check_finite(val, field, "skeleton header")?;
+        }
+
         // 1. Bones: index consistency, finite setup pose, parent bounds, and iterative 3-color DAG acyclicity check.
         for (i, bone) in self.bones.iter().enumerate() {
             if bone.index != i {
@@ -120,6 +229,8 @@ impl SkeletonData {
                 ("scale_y", bone.scale_y),
                 ("shear_x", bone.shear_x),
                 ("shear_y", bone.shear_y),
+                ("icon_size", bone.icon_size),
+                ("icon_rotation", bone.icon_rotation),
             ] {
                 if !val.is_finite() {
                     return Err(val_err(format!(
@@ -128,6 +239,7 @@ impl SkeletonData {
                     )));
                 }
             }
+            check_finite_slice(&bone.color, "color", &format!("bone '{}'", bone.name))?;
             if let Some(parent) = bone.parent
                 && parent >= bone_count
             {
@@ -182,6 +294,9 @@ impl SkeletonData {
                     slot.name, slot.bone
                 )));
             }
+            let slot_ctx = format!("slot '{}'", slot.name);
+            check_finite_slice(&slot.setup_pose.color, "color", &slot_ctx)?;
+            check_finite_slice(&slot.setup_pose.dark_color, "dark_color", &slot_ctx)?;
         }
 
         // 3. Skins & Attachments.
@@ -251,11 +366,15 @@ impl SkeletonData {
                                     )));
                                 }
                             }
+                            check_finite_slice(&r.color, "color", &ctx)?;
                         }
                         AttachmentData::Mesh(m) => {
                             if m.sequence.count == 0 {
                                 return Err(val_err(format!("{ctx}: sequence count must be >= 1")));
                             }
+                            check_finite(m.width, "width", &ctx)?;
+                            check_finite(m.height, "height", &ctx)?;
+                            check_finite_slice(&m.color, "color", &ctx)?;
                             let geom_ptr = Arc::as_ptr(&m.geometry) as usize;
                             if validated_geometries.insert(geom_ptr) {
                                 validate_mesh_vertices(&m.geometry.vertices, bone_count, &ctx)?;
@@ -273,6 +392,14 @@ impl SkeletonData {
                                         )));
                                     }
                                 }
+                                if !m.geometry.hull_length.is_multiple_of(2)
+                                    || m.geometry.hull_length > vcount * 2
+                                {
+                                    return Err(val_err(format!(
+                                        "{ctx}: invalid hull_length {} for vertex count {vcount}",
+                                        m.geometry.hull_length
+                                    )));
+                                }
                                 if !m.geometry.triangles.len().is_multiple_of(3) {
                                     return Err(val_err(format!(
                                         "{ctx}: triangles length {} is not a multiple of 3",
@@ -283,6 +410,14 @@ impl SkeletonData {
                                     if (idx as usize) >= vcount {
                                         return Err(val_err(format!(
                                             "{ctx}: triangle index {ti} value {idx} >= vertex count {vcount}"
+                                        )));
+                                    }
+                                }
+                                for (ei, &edge) in m.geometry.edges.iter().enumerate() {
+                                    if (edge as usize) >= vcount * 2 {
+                                        return Err(val_err(format!(
+                                            "{ctx}: edge index {ei} value {edge} >= world vertex count {}",
+                                            vcount * 2
                                         )));
                                     }
                                 }
@@ -297,12 +432,16 @@ impl SkeletonData {
                         }
                         AttachmentData::Path(p) => {
                             validate_mesh_vertices(&p.vertices, bone_count, &ctx)?;
+                            check_finite_slice(&p.lengths, "lengths", &ctx)?;
+                            check_finite_slice(&p.color, "color", &ctx)?;
                         }
                         AttachmentData::BoundingBox(b) => {
                             validate_mesh_vertices(&b.vertices, bone_count, &ctx)?;
+                            check_finite_slice(&b.color, "color", &ctx)?;
                         }
                         AttachmentData::Clipping(c) => {
                             validate_mesh_vertices(&c.vertices, bone_count, &ctx)?;
+                            check_finite_slice(&c.color, "color", &ctx)?;
                             if let Some(end_slot) = c.end_slot
                                 && end_slot >= slot_count
                             {
@@ -311,7 +450,12 @@ impl SkeletonData {
                                 )));
                             }
                         }
-                        AttachmentData::Point(_) => {}
+                        AttachmentData::Point(p) => {
+                            check_finite(p.x, "x", &ctx)?;
+                            check_finite(p.y, "y", &ctx)?;
+                            check_finite(p.rotation, "rotation", &ctx)?;
+                            check_finite_slice(&p.color, "color", &ctx)?;
+                        }
                     }
                 }
             }
@@ -319,95 +463,161 @@ impl SkeletonData {
 
         // 4. Constraints.
         for ik in &self.ik_constraints {
+            let ctx = format!("IK constraint '{}'", ik.name);
             if ik.target >= bone_count {
                 return Err(val_err(format!(
-                    "IK constraint '{}' target bone {} out of bounds (bones: {bone_count})",
-                    ik.name, ik.target
+                    "{ctx} target bone {} out of bounds (bones: {bone_count})",
+                    ik.target
                 )));
             }
             for &b in &ik.bones {
                 if b >= bone_count {
                     return Err(val_err(format!(
-                        "IK constraint '{}' bone {b} out of bounds (bones: {bone_count})",
-                        ik.name
+                        "{ctx} bone {b} out of bounds (bones: {bone_count})"
                     )));
                 }
             }
+            check_finite(ik.mix, "mix", &ctx)?;
+            check_finite(ik.softness, "softness", &ctx)?;
         }
 
         for tc in &self.transform_constraints {
+            let ctx = format!("Transform constraint '{}'", tc.name);
             if tc.source >= bone_count {
                 return Err(val_err(format!(
-                    "Transform constraint '{}' source bone {} out of bounds (bones: {bone_count})",
-                    tc.name, tc.source
+                    "{ctx} source bone {} out of bounds (bones: {bone_count})",
+                    tc.source
                 )));
             }
             for &b in &tc.bones {
                 if b >= bone_count {
                     return Err(val_err(format!(
-                        "Transform constraint '{}' bone {b} out of bounds (bones: {bone_count})",
-                        tc.name
+                        "{ctx} bone {b} out of bounds (bones: {bone_count})"
                     )));
+                }
+            }
+            check_finite_slice(&tc.offsets, "offsets", &ctx)?;
+            for (field, val) in [
+                ("mix_rotate", tc.mix_rotate),
+                ("mix_x", tc.mix_x),
+                ("mix_y", tc.mix_y),
+                ("mix_scale_x", tc.mix_scale_x),
+                ("mix_scale_y", tc.mix_scale_y),
+                ("mix_shear_y", tc.mix_shear_y),
+            ] {
+                check_finite(val, field, &ctx)?;
+            }
+            for fp in &tc.properties {
+                check_finite(fp.offset, "property.offset", &ctx)?;
+                for tp in &fp.to {
+                    check_finite(tp.offset, "property.to.offset", &ctx)?;
+                    check_finite(tp.max, "property.to.max", &ctx)?;
+                    check_finite(tp.scale, "property.to.scale", &ctx)?;
                 }
             }
         }
 
         for pc in &self.path_constraints {
+            let ctx = format!("Path constraint '{}'", pc.name);
             if pc.target >= slot_count {
                 return Err(val_err(format!(
-                    "Path constraint '{}' target slot {} out of bounds (slots: {slot_count})",
-                    pc.name, pc.target
+                    "{ctx} target slot {} out of bounds (slots: {slot_count})",
+                    pc.target
                 )));
             }
             for &b in &pc.bones {
                 if b >= bone_count {
                     return Err(val_err(format!(
-                        "Path constraint '{}' bone {b} out of bounds (bones: {bone_count})",
-                        pc.name
+                        "{ctx} bone {b} out of bounds (bones: {bone_count})"
                     )));
                 }
+            }
+            for (field, val) in [
+                ("offset_rotation", pc.offset_rotation),
+                ("position", pc.position),
+                ("spacing", pc.spacing),
+                ("mix_rotate", pc.mix_rotate),
+                ("mix_x", pc.mix_x),
+                ("mix_y", pc.mix_y),
+            ] {
+                check_finite(val, field, &ctx)?;
             }
         }
 
         for ph in &self.physics_constraints {
+            let ctx = format!("Physics constraint '{}'", ph.name);
             if ph.bone >= bone_count {
                 return Err(val_err(format!(
-                    "Physics constraint '{}' bone {} out of bounds (bones: {bone_count})",
-                    ph.name, ph.bone
+                    "{ctx} bone {} out of bounds (bones: {bone_count})",
+                    ph.bone
                 )));
             }
             if !ph.step.is_finite() || ph.step < 1e-6 || ph.step > 1e6 {
                 return Err(val_err(format!(
-                    "Physics constraint '{}' has invalid step {} (must be finite in [1e-6, 1e6])",
-                    ph.name, ph.step
+                    "{ctx} has invalid step {} (must be finite in [1e-6, 1e6])",
+                    ph.step
                 )));
             }
             if !ph.limit.is_finite() || ph.limit < 0.0 {
                 return Err(val_err(format!(
-                    "Physics constraint '{}' has invalid limit {} (must be finite and >= 0)",
-                    ph.name, ph.limit
+                    "{ctx} has invalid limit {} (must be finite and >= 0)",
+                    ph.limit
                 )));
+            }
+            for (field, val) in [
+                ("x", ph.x),
+                ("y", ph.y),
+                ("rotate", ph.rotate),
+                ("scale_x", ph.scale_x),
+                ("shear_x", ph.shear_x),
+                ("inertia", ph.inertia),
+                ("strength", ph.strength),
+                ("damping", ph.damping),
+                ("mass_inverse", ph.mass_inverse),
+                ("wind", ph.wind),
+                ("gravity", ph.gravity),
+                ("mix", ph.mix),
+            ] {
+                check_finite(val, field, &ctx)?;
             }
         }
 
         for sl in &self.slider_constraints {
+            let ctx = format!("Slider constraint '{}'", sl.name);
             if let Some(b) = sl.bone
                 && b >= bone_count
             {
                 return Err(val_err(format!(
-                    "Slider constraint '{}' bone {b} out of bounds (bones: {bone_count})",
-                    sl.name
+                    "{ctx} bone {b} out of bounds (bones: {bone_count})"
                 )));
             }
             if let Some(anim_idx) = sl.animation
                 && anim_idx >= self.animations.len()
             {
                 return Err(val_err(format!(
-                    "Slider constraint '{}' animation {anim_idx} out of bounds (animations: {})",
-                    sl.name,
+                    "{ctx} animation {anim_idx} out of bounds (animations: {})",
                     self.animations.len()
                 )));
             }
+            for (field, val) in [
+                ("setup_time", sl.setup_time),
+                ("setup_mix", sl.setup_mix),
+                ("property_offset", sl.property_offset),
+                ("offset", sl.offset),
+                ("max", sl.max),
+                ("scale", sl.scale),
+            ] {
+                check_finite(val, field, &ctx)?;
+            }
+        }
+
+        // 4b. Events.
+        for ev in &self.events {
+            let ctx = format!("event '{}'", ev.name());
+            let pose = ev.setup_pose();
+            check_finite(pose.float_value(), "float", &ctx)?;
+            check_finite(pose.volume(), "volume", &ctx)?;
+            check_finite(pose.balance(), "balance", &ctx)?;
         }
 
         // 5. Animations & Timelines.
@@ -429,10 +639,13 @@ impl SkeletonData {
             for tl in &anim.timelines {
                 match tl {
                     Timeline::Event(t) => {
-                        validate_frame_times(
-                            t.events().iter().map(|e| e.time()),
-                            &format!("animation '{}' event timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' event timeline", anim.name);
+                        validate_frame_times(t.events().iter().map(|e| e.time()), &ctx)?;
+                        for (ei, e) in t.events().iter().enumerate() {
+                            check_finite(e.float_value(), &format!("event[{ei}].float"), &ctx)?;
+                            check_finite(e.volume(), &format!("event[{ei}].volume"), &ctx)?;
+                            check_finite(e.balance(), &format!("event[{ei}].balance"), &ctx)?;
+                        }
                     }
                     Timeline::SlotAttachment(t) => {
                         if t.slot_index >= slot_count {
@@ -453,10 +666,8 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' deform timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' deform timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
                         for (fi, f) in t.frames.iter().enumerate() {
                             if f.vertices.len() != t.vertex_count {
                                 return Err(val_err(format!(
@@ -466,6 +677,12 @@ impl SkeletonData {
                                     t.vertex_count
                                 )));
                             }
+                            check_finite_slice(
+                                &f.vertices,
+                                &format!("frame[{fi}].vertices"),
+                                &ctx,
+                            )?;
+                            validate_curve(f.curve, fi, &ctx)?;
                         }
                     }
                     Timeline::Sequence(t) => {
@@ -475,10 +692,11 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' sequence timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' sequence timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite(f.delay, &format!("frame[{fi}].delay"), &ctx)?;
+                        }
                     }
                     Timeline::Bone(b) => {
                         let bi = b.bone_index();
@@ -490,36 +708,16 @@ impl SkeletonData {
                         }
                         let ctx = format!("animation '{}' bone {bi} timeline", anim.name);
                         match b {
-                            BoneTimeline::Rotate(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::Translate(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::TranslateX(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::TranslateY(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::Scale(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::ScaleX(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::ScaleY(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::Shear(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::ShearX(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
-                            BoneTimeline::ShearY(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
-                            }
+                            BoneTimeline::Rotate(t) => validate_rotate_frames(&t.frames, &ctx)?,
+                            BoneTimeline::Translate(t) => validate_vec2_frames(&t.frames, &ctx)?,
+                            BoneTimeline::TranslateX(t) => validate_float_frames(&t.frames, &ctx)?,
+                            BoneTimeline::TranslateY(t) => validate_float_frames(&t.frames, &ctx)?,
+                            BoneTimeline::Scale(t) => validate_vec2_frames(&t.frames, &ctx)?,
+                            BoneTimeline::ScaleX(t) => validate_float_frames(&t.frames, &ctx)?,
+                            BoneTimeline::ScaleY(t) => validate_float_frames(&t.frames, &ctx)?,
+                            BoneTimeline::Shear(t) => validate_vec2_frames(&t.frames, &ctx)?,
+                            BoneTimeline::ShearX(t) => validate_float_frames(&t.frames, &ctx)?,
+                            BoneTimeline::ShearY(t) => validate_float_frames(&t.frames, &ctx)?,
                             BoneTimeline::Inherit(t) => {
                                 validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?
                             }
@@ -532,10 +730,12 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' color timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' color timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite_slice(&f.color, &format!("frame[{fi}].color"), &ctx)?;
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::SlotRgb(t) => {
                         if t.slot_index >= slot_count {
@@ -544,10 +744,12 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' rgb timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' rgb timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite_slice(&f.color, &format!("frame[{fi}].color"), &ctx)?;
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::SlotAlpha(t) => {
                         if t.slot_index >= slot_count {
@@ -556,10 +758,12 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' alpha timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' alpha timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite(f.alpha, &format!("frame[{fi}].alpha"), &ctx)?;
+                            validate_curve(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::SlotRgba2(t) => {
                         if t.slot_index >= slot_count {
@@ -568,10 +772,13 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' rgba2 timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' rgba2 timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite_slice(&f.light, &format!("frame[{fi}].light"), &ctx)?;
+                            check_finite_slice(&f.dark, &format!("frame[{fi}].dark"), &ctx)?;
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::SlotRgb2(t) => {
                         if t.slot_index >= slot_count {
@@ -580,10 +787,13 @@ impl SkeletonData {
                                 anim.name, t.slot_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' rgb2 timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' rgb2 timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite_slice(&f.light, &format!("frame[{fi}].light"), &ctx)?;
+                            check_finite_slice(&f.dark, &format!("frame[{fi}].dark"), &ctx)?;
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::IkConstraint(t) => {
                         if t.constraint_index >= self.ik_constraints.len() {
@@ -592,10 +802,13 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' IK timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' IK timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            check_finite(f.mix, &format!("frame[{fi}].mix"), &ctx)?;
+                            check_finite(f.softness, &format!("frame[{fi}].softness"), &ctx)?;
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::TransformConstraint(t) => {
                         if t.constraint_index >= self.transform_constraints.len() {
@@ -604,24 +817,45 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
-                            &format!("animation '{}' transform timeline", anim.name),
-                        )?;
+                        let ctx = format!("animation '{}' transform timeline", anim.name);
+                        validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                        for (fi, f) in t.frames.iter().enumerate() {
+                            for (field, val) in [
+                                ("mix_rotate", f.mix_rotate),
+                                ("mix_x", f.mix_x),
+                                ("mix_y", f.mix_y),
+                                ("mix_scale_x", f.mix_scale_x),
+                                ("mix_scale_y", f.mix_scale_y),
+                                ("mix_shear_y", f.mix_shear_y),
+                            ] {
+                                check_finite(val, &format!("frame[{fi}].{field}"), &ctx)?;
+                            }
+                            validate_curves(f.curve, fi, &ctx)?;
+                        }
                     }
                     Timeline::PathConstraint(p) => {
                         let ctx = format!("animation '{}' path timeline", anim.name);
                         let ci = match p {
                             PathConstraintTimeline::Position(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                validate_float_frames(&t.frames, &ctx)?;
                                 t.constraint_index
                             }
                             PathConstraintTimeline::Spacing(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                validate_float_frames(&t.frames, &ctx)?;
                                 t.constraint_index
                             }
                             PathConstraintTimeline::Mix(t) => {
                                 validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                for (fi, f) in t.frames.iter().enumerate() {
+                                    check_finite(
+                                        f.mix_rotate,
+                                        &format!("frame[{fi}].mix_rotate"),
+                                        &ctx,
+                                    )?;
+                                    check_finite(f.mix_x, &format!("frame[{fi}].mix_x"), &ctx)?;
+                                    check_finite(f.mix_y, &format!("frame[{fi}].mix_y"), &ctx)?;
+                                    validate_curves(f.curve, fi, &ctx)?;
+                                }
                                 t.constraint_index
                             }
                         };
@@ -642,7 +876,7 @@ impl SkeletonData {
                             | PhysicsConstraintTimeline::Wind(t)
                             | PhysicsConstraintTimeline::Gravity(t)
                             | PhysicsConstraintTimeline::Mix(t) => {
-                                validate_frame_times(t.frames.iter().map(|f| f.time), &ctx)?;
+                                validate_float_frames(&t.frames, &ctx)?;
                                 t.constraint_index
                             }
                         };
@@ -673,8 +907,8 @@ impl SkeletonData {
                                 anim.name, t.constraint_index
                             )));
                         }
-                        validate_frame_times(
-                            t.frames.iter().map(|f| f.time),
+                        validate_float_frames(
+                            &t.frames,
                             &format!("animation '{}' slider timeline", anim.name),
                         )?;
                     }

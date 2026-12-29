@@ -40,23 +40,7 @@ fn read_sequence(
     let start = input.read_varint_u32(context)? as i32;
     let digits = input.read_count(0, context)?;
     let setup_index = input.read_varint_u32(context)? as i32;
-    if count == 0 {
-        return Err(Error::Validation {
-            message: format!("{context}: sequence count must be >= 1"),
-        });
-    }
-    input.budget.check_count(
-        "max_sequence_count",
-        count,
-        input.budget.limits().max_sequence_count,
-        context,
-    )?;
-    input.budget.check_count(
-        "max_sequence_digits",
-        digits,
-        input.budget.limits().max_sequence_digits,
-        context,
-    )?;
+    crate::codec::validate_sequence_params(count, digits, &input.budget, context)?;
     Ok(SequenceDef::new(seq_id, count, start, digits, setup_index))
 }
 
@@ -269,6 +253,9 @@ pub(crate) fn read_attachment(
             let triangles = input.read_u32_varint_array(tri_count, &ctx)?;
 
             let timeline_slot_count = input.read_count(1, &ctx)?;
+            input
+                .budget
+                .charge_elements::<usize>(timeline_slot_count, &ctx)?;
             let mut timeline_slots = Vec::with_capacity(timeline_slot_count);
             for _ in 0..timeline_slot_count {
                 timeline_slots.push(input.read_index(slot_count, &ctx)?);

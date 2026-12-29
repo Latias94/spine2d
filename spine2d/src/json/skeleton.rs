@@ -162,11 +162,7 @@ pub(crate) fn load_json_skeleton(
     scale: f32,
     limits: LoadLimits,
 ) -> Result<Arc<SkeletonData>, Error> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(Error::InvalidValue {
-            message: format!("skeleton load scale {scale} must be finite and > 0"),
-        });
-    }
+    crate::codec::validate_load_scale(scale)?;
 
     let root: Root = serde_json::from_str(input).map_err(|e| Error::JsonParse {
         message: e.to_string(),
@@ -178,6 +174,10 @@ pub(crate) fn load_json_skeleton(
 
     // 1. Header.
     let mut data = SkeletonData::new_with_id(data_id);
+    #[cfg(feature = "binary")]
+    {
+        data.nonessential = true;
+    }
     if let Some(header) = root.skeleton {
         export_version::validate_spine_version(header.spine.as_deref().unwrap_or(""), |value| {
             Error::JsonSpineVersion { value }
@@ -323,6 +323,10 @@ pub(crate) fn load_json_skeleton(
     )?;
     data.skins = parsed_skins.skins;
     data.default_skin = parsed_skins.default_skin;
+    #[cfg(feature = "binary")]
+    {
+        data.linked_mesh_sources = parsed_skins.linked_mesh_sources;
+    }
 
     // 6. Events.
     budget.charge_elements::<EventData>(root.events.len(), "json events")?;

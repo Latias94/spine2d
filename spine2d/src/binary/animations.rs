@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use crate::{
-    AlphaFrame, AlphaTimeline, Animation, AttachmentData, AttachmentFrame, AttachmentTimeline,
-    BoneTimeline, ColorFrame, ColorTimeline, Curve, DeformFrame, DeformTimeline,
-    DrawOrderFolderFrame, DrawOrderFolderTimeline, DrawOrderFrame, DrawOrderTimeline, Error, Event,
-    EventData, EventTimeline, IkConstraintTimeline, IkFrame, InheritFrame, InheritTimeline,
-    MeshVertices, PathConstraintData, PathConstraintMixTimeline, PathConstraintPositionTimeline,
+    AlphaFrame, AlphaTimeline, Animation, AttachmentFrame, AttachmentTimeline, BoneTimeline,
+    ColorFrame, ColorTimeline, Curve, DeformFrame, DeformTimeline, DrawOrderFolderFrame,
+    DrawOrderFolderTimeline, DrawOrderFrame, DrawOrderTimeline, Error, Event, EventData,
+    EventTimeline, IkConstraintTimeline, IkFrame, InheritFrame, InheritTimeline,
+    PathConstraintData, PathConstraintMixTimeline, PathConstraintPositionTimeline,
     PathConstraintSpacingTimeline, PathConstraintTimeline, PathMixFrame,
     PhysicsConstraintFloatTimeline, PhysicsConstraintResetTimeline, PhysicsConstraintTimeline,
     PositionMode, Rgb2Frame, Rgb2Timeline, RgbFrame, RgbTimeline, Rgba2Frame, Rgba2Timeline,
@@ -62,10 +62,9 @@ fn check_timeline_budget(
     timelines: &[Timeline],
     anim_name: &str,
 ) -> Result<(), Error> {
-    input.budget.check_count(
-        "max_timelines_per_animation",
-        timelines.len() + 1,
-        input.budget.limits().max_timelines_per_animation,
+    crate::codec::check_timeline_budget(
+        timelines,
+        &input.budget,
         &format!("binary animation '{anim_name}'"),
     )
 }
@@ -75,13 +74,16 @@ fn check_frame_budget<T>(
     count: usize,
     context: &str,
 ) -> Result<(), Error> {
-    input.budget.check_count(
-        "max_frames_per_timeline",
-        count,
-        input.budget.limits().max_frames_per_timeline,
-        context,
-    )?;
-    input.budget.charge_elements::<T>(count, context)
+    crate::codec::check_frame_budget::<T>(count, &mut input.budget, context)
+}
+
+#[inline]
+fn read_rgb_bytes(input: &mut BinaryInput<'_>, context: &str) -> Result<[f32; 3], Error> {
+    Ok([
+        input.read_u8(context)? as f32 / 255.0,
+        input.read_u8(context)? as f32 / 255.0,
+        input.read_u8(context)? as f32 / 255.0,
+    ])
 }
 
 fn resolve_typed_constraint(
@@ -131,72 +133,19 @@ fn read_draw_order(
     if change_count == 0 {
         return Ok(None);
     }
-    if change_count > slot_count {
-        return Err(Error::BinaryParse {
-            message: format!(
-                "{context}: drawOrder changeCount {change_count} exceeds slotCount {slot_count}"
-            ),
-        });
-    }
     input.budget.charge_elements::<usize>(slot_count, context)?;
-
-    let mut draw_order: Vec<Option<usize>> = vec![None; slot_count];
-    let mut unchanged: Vec<usize> = Vec::with_capacity(slot_count - change_count);
-    let mut original_index = 0usize;
-
-    for _ in 0..change_count {
-        let slot_index = input.read_index(slot_count, context)?;
-        if slot_index < original_index {
-            return Err(Error::BinaryParse {
-                message: format!(
-                    "{context}: drawOrder slot index {slot_index} < cursor {original_index}"
-                ),
-            });
-        }
-        while original_index != slot_index {
-            unchanged.push(original_index);
-            original_index += 1;
-        }
-        // Matches SkeletonBinary.cpp:1461: offset is encoded with `readInt(true)` reinterpreted as signed.
-        let offset = input.read_varint_i32_signed_offset(context)? as isize;
-        let target = (original_index as isize)
-            .checked_add(offset)
-            .ok_or_else(|| Error::BinaryParse {
-                message: format!("{context}: drawOrder target overflow"),
-            })?;
-        if target < 0 || (target as usize) >= slot_count {
-            return Err(Error::BinaryParse {
-                message: format!(
-                    "{context}: drawOrder target {target} out of bounds (slots: {slot_count})"
-                ),
-            });
-        }
-        let target = target as usize;
-        if draw_order[target].is_some() {
-            return Err(Error::BinaryParse {
-                message: format!("{context}: duplicate drawOrder destination {target}"),
-            });
-        }
-        draw_order[target] = Some(original_index);
-        original_index += 1;
-    }
-
-    while original_index < slot_count {
-        unchanged.push(original_index);
-        original_index += 1;
-    }
-
-    let mut out = vec![0usize; slot_count];
-    let mut unchanged_iter = unchanged.into_iter().rev();
-    for i in (0..slot_count).rev() {
-        out[i] = match draw_order[i] {
-            Some(idx) => idx,
-            None => unchanged_iter.next().ok_or_else(|| Error::BinaryParse {
-                message: format!("{context}: drawOrder unchanged slot underflow"),
-            })?,
-        };
-    }
-
+    let out = crate::codec::build_draw_order_permutation(
+        slot_count,
+        change_count,
+        || {
+            let slot_index = input.read_index(slot_count, context)?;
+            // Matches SkeletonBinary.cpp:1461: offset is encoded with `readInt(true)` reinterpreted as signed.
+            let offset = input.read_varint_i32_signed_offset(context)? as isize;
+            Ok((slot_index, offset))
+        },
+        |message| Error::BinaryParse { message },
+        context,
+    )?;
     Ok(Some(out))
 }
 
@@ -254,28 +203,14 @@ pub(crate) fn read_animation(
                 }
                 SLOT_RGBA => {
                     let _bezier_count = input.read_count(0, &anim_ctx)?;
-                    check_frame_budget::<ColorFrame>(input, frame_count, &anim_ctx)?;
-                    let mut frames = Vec::with_capacity(frame_count);
-                    if frame_count > 0 {
-                        let mut time = input.read_f32_be(&anim_ctx)?;
-                        let mut color = rgba8888_to_color(input.read_u32_be(&anim_ctx)?);
-                        for frame in 0..frame_count {
-                            if frame + 1 == frame_count {
-                                frames.push(ColorFrame {
-                                    time,
-                                    color,
-                                    curve: [Curve::Linear; 4],
-                                });
-                                break;
-                            }
-                            let time2 = input.read_f32_be(&anim_ctx)?;
-                            let color2 = rgba8888_to_color(input.read_u32_be(&anim_ctx)?);
-                            let curve = input.read_curve_n([1.0; 4], &anim_ctx)?;
-                            frames.push(ColorFrame { time, color, curve });
-                            time = time2;
-                            color = color2;
-                        }
-                    }
+                    let frames = input.read_curved_frames(
+                        frame_count,
+                        &anim_ctx,
+                        |r| Ok(rgba8888_to_color(r.read_u32_be(&anim_ctx)?)),
+                        |r| r.read_curve_n([1.0; 4], &anim_ctx),
+                        || [Curve::Linear; 4],
+                        |time, color, curve| ColorFrame { time, color, curve },
+                    )?;
                     if let Some(last) = frames.last() {
                         duration = duration.max(last.time);
                     }
@@ -283,36 +218,14 @@ pub(crate) fn read_animation(
                 }
                 SLOT_RGB => {
                     let _bezier_count = input.read_count(0, &anim_ctx)?;
-                    check_frame_budget::<RgbFrame>(input, frame_count, &anim_ctx)?;
-                    let mut frames = Vec::with_capacity(frame_count);
-                    if frame_count > 0 {
-                        let mut time = input.read_f32_be(&anim_ctx)?;
-                        let mut color = [
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                        ];
-                        for frame in 0..frame_count {
-                            if frame + 1 == frame_count {
-                                frames.push(RgbFrame {
-                                    time,
-                                    color,
-                                    curve: [Curve::Linear; 3],
-                                });
-                                break;
-                            }
-                            let time2 = input.read_f32_be(&anim_ctx)?;
-                            let color2 = [
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            ];
-                            let curve = input.read_curve_n([1.0; 3], &anim_ctx)?;
-                            frames.push(RgbFrame { time, color, curve });
-                            time = time2;
-                            color = color2;
-                        }
-                    }
+                    let frames = input.read_curved_frames(
+                        frame_count,
+                        &anim_ctx,
+                        |r| read_rgb_bytes(r, &anim_ctx),
+                        |r| r.read_curve_n([1.0; 3], &anim_ctx),
+                        || [Curve::Linear; 3],
+                        |time, color, curve| RgbFrame { time, color, curve },
+                    )?;
                     if let Some(last) = frames.last() {
                         duration = duration.max(last.time);
                     }
@@ -320,45 +233,23 @@ pub(crate) fn read_animation(
                 }
                 SLOT_RGBA2 => {
                     let _bezier_count = input.read_count(0, &anim_ctx)?;
-                    check_frame_budget::<Rgba2Frame>(input, frame_count, &anim_ctx)?;
-                    let mut frames = Vec::with_capacity(frame_count);
-                    if frame_count > 0 {
-                        let mut time = input.read_f32_be(&anim_ctx)?;
-                        let mut light = rgba8888_to_color(input.read_u32_be(&anim_ctx)?);
-                        let mut dark = [
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                        ];
-                        for frame in 0..frame_count {
-                            if frame + 1 == frame_count {
-                                frames.push(Rgba2Frame {
-                                    time,
-                                    light,
-                                    dark,
-                                    curve: [Curve::Linear; 7],
-                                });
-                                break;
-                            }
-                            let time2 = input.read_f32_be(&anim_ctx)?;
-                            let light2 = rgba8888_to_color(input.read_u32_be(&anim_ctx)?);
-                            let dark2 = [
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            ];
-                            let curve = input.read_curve_n([1.0; 7], &anim_ctx)?;
-                            frames.push(Rgba2Frame {
-                                time,
-                                light,
-                                dark,
-                                curve,
-                            });
-                            time = time2;
-                            light = light2;
-                            dark = dark2;
-                        }
-                    }
+                    let frames = input.read_curved_frames(
+                        frame_count,
+                        &anim_ctx,
+                        |r| {
+                            let light = rgba8888_to_color(r.read_u32_be(&anim_ctx)?);
+                            let dark = read_rgb_bytes(r, &anim_ctx)?;
+                            Ok((light, dark))
+                        },
+                        |r| r.read_curve_n([1.0; 7], &anim_ctx),
+                        || [Curve::Linear; 7],
+                        |time, (light, dark), curve| Rgba2Frame {
+                            time,
+                            light,
+                            dark,
+                            curve,
+                        },
+                    )?;
                     if let Some(last) = frames.last() {
                         duration = duration.max(last.time);
                     }
@@ -366,53 +257,23 @@ pub(crate) fn read_animation(
                 }
                 SLOT_RGB2 => {
                     let _bezier_count = input.read_count(0, &anim_ctx)?;
-                    check_frame_budget::<Rgb2Frame>(input, frame_count, &anim_ctx)?;
-                    let mut frames = Vec::with_capacity(frame_count);
-                    if frame_count > 0 {
-                        let mut time = input.read_f32_be(&anim_ctx)?;
-                        let mut light = [
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                        ];
-                        let mut dark = [
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            input.read_u8(&anim_ctx)? as f32 / 255.0,
-                        ];
-                        for frame in 0..frame_count {
-                            if frame + 1 == frame_count {
-                                frames.push(Rgb2Frame {
-                                    time,
-                                    light,
-                                    dark,
-                                    curve: [Curve::Linear; 6],
-                                });
-                                break;
-                            }
-                            let time2 = input.read_f32_be(&anim_ctx)?;
-                            let light2 = [
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            ];
-                            let dark2 = [
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                                input.read_u8(&anim_ctx)? as f32 / 255.0,
-                            ];
-                            let curve = input.read_curve_n([1.0; 6], &anim_ctx)?;
-                            frames.push(Rgb2Frame {
-                                time,
-                                light,
-                                dark,
-                                curve,
-                            });
-                            time = time2;
-                            light = light2;
-                            dark = dark2;
-                        }
-                    }
+                    let frames = input.read_curved_frames(
+                        frame_count,
+                        &anim_ctx,
+                        |r| {
+                            let light = read_rgb_bytes(r, &anim_ctx)?;
+                            let dark = read_rgb_bytes(r, &anim_ctx)?;
+                            Ok((light, dark))
+                        },
+                        |r| r.read_curve_n([1.0; 6], &anim_ctx),
+                        || [Curve::Linear; 6],
+                        |time, (light, dark), curve| Rgb2Frame {
+                            time,
+                            light,
+                            dark,
+                            curve,
+                        },
+                    )?;
                     if let Some(last) = frames.last() {
                         duration = duration.max(last.time);
                     }
@@ -420,28 +281,14 @@ pub(crate) fn read_animation(
                 }
                 SLOT_ALPHA => {
                     let _bezier_count = input.read_count(0, &anim_ctx)?;
-                    check_frame_budget::<AlphaFrame>(input, frame_count, &anim_ctx)?;
-                    let mut frames = Vec::with_capacity(frame_count);
-                    if frame_count > 0 {
-                        let mut time = input.read_f32_be(&anim_ctx)?;
-                        let mut alpha = input.read_u8(&anim_ctx)? as f32 / 255.0;
-                        for frame in 0..frame_count {
-                            if frame + 1 == frame_count {
-                                frames.push(AlphaFrame {
-                                    time,
-                                    alpha,
-                                    curve: Curve::Linear,
-                                });
-                                break;
-                            }
-                            let time2 = input.read_f32_be(&anim_ctx)?;
-                            let alpha2 = input.read_u8(&anim_ctx)? as f32 / 255.0;
-                            let curve = input.read_curve_1(1.0, &anim_ctx)?;
-                            frames.push(AlphaFrame { time, alpha, curve });
-                            time = time2;
-                            alpha = alpha2;
-                        }
-                    }
+                    let frames = input.read_curved_frames(
+                        frame_count,
+                        &anim_ctx,
+                        |r| Ok(r.read_u8(&anim_ctx)? as f32 / 255.0),
+                        |r| r.read_curve_1(1.0, &anim_ctx),
+                        || Curve::Linear,
+                        |time, alpha, curve| AlphaFrame { time, alpha, curve },
+                    )?;
                     if let Some(last) = frames.last() {
                         duration = duration.max(last.time);
                     }
@@ -458,6 +305,9 @@ pub(crate) fn read_animation(
 
     // 2. Bone timelines (records every bone group in `affected_bones`).
     let bone_group_count = input.read_count(2, &anim_ctx)?;
+    input
+        .budget
+        .charge_elements::<usize>(bone_group_count, &anim_ctx)?;
     let mut affected_bones: Vec<usize> = Vec::with_capacity(bone_group_count);
     for _ in 0..bone_group_count {
         let bone_index = input.read_index(bone_count, &anim_ctx)?;
@@ -978,32 +828,16 @@ pub(crate) fn read_animation(
                 check_timeline_budget(input, &timelines, &name)?;
                 match tl_type {
                     ATTACHMENT_DEFORM => {
-                        let (vertex_id, mesh_verts) = match attachment {
-                            AttachmentData::Mesh(m) => (m.vertex_id, m.vertices()),
-                            AttachmentData::Path(p) => (p.vertex_id, &p.vertices),
-                            AttachmentData::BoundingBox(b) => (b.vertex_id, &b.vertices),
-                            AttachmentData::Clipping(c) => (c.vertex_id, &c.vertices),
-                            _ => {
-                                return Err(Error::BinaryParse {
-                                    message: format!(
-                                        "{anim_ctx}: deform timeline targets non-vertex attachment '{att_name}'"
-                                    ),
-                                });
-                            }
-                        };
-                        let deform_len = mesh_verts.deform_len();
-                        let setup_vertices: Option<Arc<[f32]>> = match mesh_verts {
-                            MeshVertices::Unweighted(pts) => {
-                                input.budget.charge_elements::<f32>(deform_len, &anim_ctx)?;
-                                let mut flat = Vec::with_capacity(deform_len);
-                                for &[x, y] in pts {
-                                    flat.push(x);
-                                    flat.push(y);
-                                }
-                                Some(Arc::from(flat))
-                            }
-                            MeshVertices::Weighted(_) => None,
-                        };
+                        let crate::codec::DeformSetup {
+                            vertex_id,
+                            deform_len,
+                            setup_vertices,
+                        } = crate::codec::extract_deform_setup(
+                            attachment,
+                            &mut input.budget,
+                            |message| Error::BinaryParse { message },
+                            &anim_ctx,
+                        )?;
 
                         let _bezier_count = input.read_count(0, &anim_ctx)?;
                         check_frame_budget::<DeformFrame>(input, frame_count, &anim_ctx)?;

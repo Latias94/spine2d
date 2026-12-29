@@ -486,7 +486,7 @@ fn slot_index(data: &SkeletonData, name: &str) -> usize {
 }
 
 fn assert_approx(a: f32, b: f32, eps: f32, ctx: &str) {
-    if (a - b).abs() > eps {
+    if !a.is_finite() || !b.is_finite() || (a - b).abs() > eps {
         panic!("{ctx}: expected {b}, got {a} (diff {})", (a - b).abs());
     }
 }
@@ -921,7 +921,6 @@ fn skel_tank_treads_path_constraint_matches_json() {
 }
 
 #[test]
-#[ignore]
 #[cfg(all(feature = "json", feature = "upstream-smoke"))]
 fn skel_matches_json_pose_spineboy_run() {
     let skel = load_example_bytes("spineboy/export/spineboy-pro.skel");
@@ -940,7 +939,6 @@ fn skel_matches_json_pose_spineboy_run() {
 }
 
 #[test]
-#[ignore]
 #[cfg(all(feature = "json", feature = "upstream-smoke"))]
 fn skel_matches_json_pose_tank_shoot() {
     let skel = load_example_bytes("tank/export/tank-pro.skel");
@@ -953,5 +951,758 @@ fn skel_matches_json_pose_tank_shoot() {
         let a = pose_at(data_skel.clone(), "shoot", t);
         let b = pose_at(data_json.clone(), "shoot", t);
         assert_pose_close(&a, &b, 2.5e-1, &format!("tank.shoot t={t}"));
+    }
+}
+
+#[test]
+#[cfg(feature = "json")]
+fn skel_encoder_round_trips_rich_synthetic_json_and_options() {
+    let json = r##"{
+      "skeleton": {
+        "hash": "lWe/fmfjp2E",
+        "spine": "4.3.00",
+        "x": -12.5,
+        "y": -4.0,
+        "width": 120.0,
+        "height": 200.0,
+        "referenceScale": 100.0,
+        "fps": 60,
+        "images": "./images/",
+        "audio": "./audio/"
+      },
+      "bones": [
+        { "name": "root", "color": "ff2233ff", "icon": "star", "iconSize": 1.5, "iconRotation": 15, "visible": false },
+        { "name": "hip", "parent": "root", "x": 10, "y": 20, "rotation": 5, "length": 40, "inherit": "noScale" },
+        { "name": "arm", "parent": "hip", "x": 30, "y": 0, "length": 35, "skin": true },
+        { "name": "target", "parent": "root", "x": 50, "y": 40 }
+      ],
+      "slots": [
+        { "name": "bg", "bone": "root", "attachment": "quad", "color": "8899aaff", "dark": "112233", "blend": "additive", "visible": false },
+        { "name": "body", "bone": "hip", "attachment": "mesh_main", "blend": "multiply" },
+        { "name": "linked_slot", "bone": "hip", "attachment": "mesh_link", "blend": "screen" },
+        { "name": "path_slot", "bone": "root", "attachment": "track" },
+        { "name": "clip_slot", "bone": "root", "attachment": "mask" },
+        { "name": "meta_slot", "bone": "root", "attachment": "box" }
+      ],
+      "constraints": [
+        {
+          "name": "ik_arm",
+          "type": "ik",
+          "bones": ["hip", "arm"],
+          "target": "target",
+          "mix": 0.75,
+          "softness": 4.5,
+          "compress": true,
+          "stretch": true,
+          "bendPositive": false,
+          "scaleY": "volume",
+          "skin": true
+        },
+        {
+          "name": "tf_arm",
+          "type": "transform",
+          "bones": ["arm"],
+          "source": "target",
+          "localSource": true,
+          "localTarget": true,
+          "additive": true,
+          "clamp": true,
+          "x": 2.0,
+          "y": -3.0,
+          "rotation": 10.0,
+          "properties": {
+            "x": { "offset": 1.0, "to": { "y": { "offset": 2.0, "max": 50.0, "scale": 0.5 } } }
+          },
+          "mixY": 0.6
+        },
+        {
+          "name": "path_c",
+          "type": "path",
+          "bones": ["hip"],
+          "slot": "path_slot",
+          "positionMode": "fixed",
+          "spacingMode": "fixed",
+          "rotateMode": "chainScale",
+          "rotation": 12.0,
+          "position": 5.0,
+          "spacing": 8.0,
+          "mixRotate": 0.8,
+          "mixX": 0.9,
+          "mixY": 0.4
+        },
+        {
+          "name": "phys_c",
+          "type": "physics",
+          "bone": "hip",
+          "x": 0.5,
+          "y": 0.25,
+          "rotate": 0.75,
+          "scaleX": 0.4,
+          "scaleY": "uniform",
+          "shearX": 0.1,
+          "limit": 2500.0,
+          "fps": 120,
+          "inertia": 0.6,
+          "strength": 90.0,
+          "damping": 0.7,
+          "mass": 2.0,
+          "wind": 1.5,
+          "gravity": -9.8,
+          "mix": 0.85,
+          "windGlobal": true
+        },
+        {
+          "name": "slider_c",
+          "type": "slider",
+          "animation": "pose",
+          "loop": true,
+          "additive": true,
+          "mix": 0.5,
+          "bone": "target",
+          "property": "x",
+          "from": 1.0,
+          "to": 0.2,
+          "max": 2.0,
+          "scale": 0.01,
+          "local": true
+        }
+      ],
+      "skins": [
+        {
+          "name": "default",
+          "attachments": {
+            "bg": {
+              "quad": {
+                "name": "quad_custom",
+                "path": "art/quad_",
+                "sequence": { "count": 4, "start": 1, "digits": 2, "setup": 1 },
+                "color": "ff8844cc",
+                "x": 3, "y": 4, "rotation": 15, "scaleX": 1.2, "scaleY": 0.8, "width": 32, "height": 16
+              }
+            },
+            "body": {
+              "mesh_main": {
+                "type": "mesh",
+                "uvs": [0, 0, 1, 0, 1, 1, 0, 1],
+                "triangles": [0, 1, 2, 2, 3, 0],
+                "vertices": [-10, -10, 10, -10, 10, 10, -10, 10],
+                "hull": 4,
+                "edges": [0, 2, 2, 4, 4, 6, 6, 0],
+                "width": 20,
+                "height": 20
+              }
+            },
+            "linked_slot": {
+              "mesh_link": {
+                "type": "linkedmesh",
+                "source": "mesh_main",
+                "slot": "body",
+                "timelines": true,
+                "width": 20,
+                "height": 20
+              }
+            },
+            "path_slot": {
+              "track": {
+                "type": "path",
+                "closed": true,
+                "constantSpeed": false,
+                "vertexCount": 6,
+                "vertices": [0, 0, 10, 0, 20, 0, 30, 0, 40, 0, 50, 0],
+                "lengths": [15.0, 45.0]
+              }
+            },
+            "clip_slot": {
+              "mask": {
+                "type": "clipping",
+                "end": "meta_slot",
+                "convex": true,
+                "inverse": true,
+                "vertexCount": 3,
+                "vertices": [0, 0, 10, 0, 5, 10]
+              }
+            },
+            "meta_slot": {
+              "box": {
+                "type": "boundingbox",
+                "vertexCount": 3,
+                "vertices": [0, 0, 5, 0, 0, 5]
+              },
+              "pt": {
+                "type": "point",
+                "x": 2, "y": 3, "rotation": 45
+              }
+            }
+          }
+        },
+        {
+          "name": "alt",
+          "color": "11aa22ff",
+          "bones": ["arm"],
+          "ik": ["ik_arm"],
+          "attachments": {
+            "body": {
+              "mesh_main": {
+                "type": "linkedmesh",
+                "source": "mesh_main",
+                "skin": "default",
+                "timelines": false
+              }
+            }
+          }
+        }
+      ],
+      "events": {
+        "step": { "int": 7, "float": 0.5, "string": "default_str", "audio": "step.wav", "volume": 0.8, "balance": -0.25 }
+      },
+      "animations": {
+        "pose": {
+          "slots": {
+            "bg": {
+              "attachment": [{ "time": 0, "name": "quad" }, { "time": 0.5, "name": null }],
+              "rgba": [{ "time": 0, "color": "ffffffff", "curve": [0.1, 0.9, 0.2, 0.8, 0.1, 0.9, 0.2, 0.8, 0.1, 0.9, 0.2, 0.8, 0.1, 0.9, 0.2, 0.8] }, { "time": 1, "color": "00ff0080" }],
+              "rgba2": [{ "time": 0, "light": "ffffffff", "dark": "000000" }, { "time": 1, "light": "808080ff", "dark": "204060" }]
+            },
+            "body": {
+              "rgb": [{ "time": 0, "color": "ffffff", "curve": "stepped" }, { "time": 1, "color": "112233" }],
+              "alpha": [{ "time": 0, "value": 1.0 }, { "time": 1, "value": 0.25 }]
+            },
+            "linked_slot": {
+              "rgb2": [{ "time": 0, "light": "ffffff", "dark": "000000" }, { "time": 1, "light": "445566", "dark": "112233" }]
+            }
+          },
+          "bones": {
+            "hip": {
+              "rotate": [{ "time": 0, "value": 0, "curve": [0.25, 10, 0.75, 20] }, { "time": 1, "value": 30 }],
+              "translate": [{ "time": 0, "x": 0, "y": 0 }, { "time": 1, "x": 12, "y": -6 }],
+              "translatex": [{ "time": 0, "value": 0 }, { "time": 1, "value": 4 }],
+              "translatey": [{ "time": 0, "value": 0 }, { "time": 1, "value": 5 }],
+              "scale": [{ "time": 0, "x": 1, "y": 1 }, { "time": 1, "x": 1.5, "y": 0.5 }],
+              "scalex": [{ "time": 0, "value": 1 }, { "time": 1, "value": 2 }],
+              "scaley": [{ "time": 0, "value": 1 }, { "time": 1, "value": 0.75 }],
+              "shear": [{ "time": 0, "x": 0, "y": 0 }, { "time": 1, "x": 5, "y": -5 }],
+              "shearx": [{ "time": 0, "value": 0 }, { "time": 1, "value": 2 }],
+              "sheary": [{ "time": 0, "value": 0 }, { "time": 1, "value": -2 }],
+              "inherit": [{ "time": 0, "inherit": "normal" }, { "time": 0.5, "inherit": "onlyTranslation" }]
+            }
+          },
+          "ik": {
+            "ik_arm": [
+              { "time": 0, "mix": 0.5, "softness": 2.0, "bendPositive": false, "compress": true, "stretch": false, "curve": [0.2, 0.6, 0.8, 0.9, 0.2, 2.5, 0.8, 3.5] },
+              { "time": 1, "mix": 1.0, "softness": 4.0, "bendPositive": true, "compress": false, "stretch": true }
+            ]
+          },
+          "transform": {
+            "tf_arm": [
+              { "time": 0, "mixRotate": 0, "mixX": 0.2, "mixY": 0.3, "mixScaleX": 0.4, "mixScaleY": 0.5, "mixShearY": 0.6 },
+              { "time": 1, "mixRotate": 1, "mixX": 1, "mixY": 1, "mixScaleX": 1, "mixScaleY": 1, "mixShearY": 1 }
+            ]
+          },
+          "path": {
+            "path_c": {
+              "position": [{ "time": 0, "value": 0 }, { "time": 1, "value": 10 }],
+              "spacing": [{ "time": 0, "value": 5 }, { "time": 1, "value": 15 }],
+              "mix": [{ "time": 0, "mixRotate": 0.5, "mixX": 0.5, "mixY": 0.5 }, { "time": 1, "mixRotate": 1, "mixX": 1, "mixY": 1 }]
+            }
+          },
+          "physics": {
+            "phys_c": {
+              "inertia": [{ "time": 0, "value": 0.5 }, { "time": 1, "value": 1.0 }],
+              "strength": [{ "time": 0, "value": 80 }, { "time": 1, "value": 120 }],
+              "damping": [{ "time": 0, "value": 0.5 }, { "time": 1, "value": 0.9 }],
+              "mass": [{ "time": 0, "value": 1.0 }, { "time": 1, "value": 3.0 }],
+              "wind": [{ "time": 0, "value": 0.0 }, { "time": 1, "value": 4.0 }],
+              "gravity": [{ "time": 0, "value": 0.0 }, { "time": 1, "value": -5.0 }],
+              "mix": [{ "time": 0, "value": 0.0 }, { "time": 1, "value": 1.0 }],
+              "reset": [{ "time": 0.25 }]
+            },
+            "": {
+              "wind": [{ "time": 0, "value": 2.0 }, { "time": 1, "value": -2.0 }],
+              "reset": [{ "time": 0.75 }]
+            }
+          },
+          "slider": {
+            "slider_c": {
+              "time": [{ "time": 0, "value": 0.1 }, { "time": 1, "value": 0.9 }],
+              "mix": [{ "time": 0, "value": 0.2 }, { "time": 1, "value": 0.8 }]
+            }
+          },
+          "attachments": {
+            "default": {
+              "bg": {
+                "quad": {
+                  "sequence": [
+                    { "time": 0, "mode": "loop", "index": 0, "delay": 0.05 },
+                    { "time": 0.5, "mode": "pingpongReverse", "index": 2, "delay": 0.1 }
+                  ]
+                }
+              },
+              "body": {
+                "mesh_main": {
+                  "deform": [
+                    { "time": 0, "offset": 2, "vertices": [1.5, -2.5] },
+                    { "time": 1 }
+                  ]
+                }
+              }
+            }
+          },
+          "drawOrder": [
+            { "time": 0, "offsets": [{ "slot": "bg", "offset": 4 }, { "slot": "meta_slot", "offset": -3 }] },
+            { "time": 0.5 }
+          ],
+          "drawOrderFolders": [
+            {
+              "slots": ["body", "linked_slot", "path_slot"],
+              "keys": [
+                { "time": 0.25, "offsets": [{ "slot": "body", "offset": 2 }] },
+                { "time": 0.75 }
+              ]
+            }
+          ],
+          "events": [
+            { "time": 0.2, "name": "step" },
+            { "time": 0.4, "name": "step", "int": -99, "float": 3.5, "string": "", "volume": 0.25, "balance": 0.5 }
+          ]
+        }
+      }
+    }"##;
+
+    let from_json = SkeletonData::from_json_str(json).expect("parse json");
+
+    // 1. Default encode (preserves nonessential = true from JSON) + exact hash round-trip.
+    let full_bytes = from_json.to_skel_bytes().expect("encode full skel");
+    let from_full = SkeletonData::from_skel_bytes(&full_bytes).expect("decode full skel");
+    assert_eq!(from_full.hash(), "-7680960089827334303");
+    assert_eq!(from_full.version(), Some("4.3.00"));
+    assert_eq!(from_full.fps(), 60.0);
+    assert_eq!(from_full.images_path(), "./images/");
+    assert_eq!(from_full.audio_path(), "./audio/");
+    assert_eq!(from_full.bones()[0].icon(), "star");
+    assert!(!from_full.bones()[0].visible());
+    assert!(!from_full.slots()[0].visible());
+    assert_eq!(from_full.skins().len(), 2);
+    assert_eq!(from_full.events().len(), 1);
+
+    // Linked mesh provenance survived JSON -> .skel -> SkeletonData -> .skel:
+    // default.linked_slot.mesh_link inherits timelines from default.body.mesh_main, while
+    // alt.body.mesh_main does NOT inherit timelines.
+    let main_mesh = match from_full.skins()[0].attachment(1, "mesh_main").unwrap() {
+        crate::AttachmentData::Mesh(m) => m,
+        other => panic!("expected mesh, got {other:?}"),
+    };
+    let link_inherit = match from_full.skins()[0].attachment(2, "mesh_link").unwrap() {
+        crate::AttachmentData::Mesh(m) => m,
+        other => panic!("expected mesh, got {other:?}"),
+    };
+    let link_independent = match from_full.skins()[1].attachment(1, "mesh_main").unwrap() {
+        crate::AttachmentData::Mesh(m) => m,
+        other => panic!("expected mesh, got {other:?}"),
+    };
+    assert_eq!(link_inherit.timeline_attachment_id, main_mesh.attachment_id);
+    assert_ne!(
+        link_independent.timeline_attachment_id,
+        main_mesh.attachment_id
+    );
+    assert!(main_mesh.timeline_slots.contains(&2));
+    assert_eq!(main_mesh.edges(), &[0, 2, 2, 4, 4, 6, 6, 0]);
+
+    // Event override to empty string `""` must survive round-trip instead of reverting to setup `"default_str"`.
+    let anim = from_full.find_animation("pose").unwrap();
+    let event_tl = anim
+        .timelines()
+        .iter()
+        .find_map(|tl| match tl {
+            crate::Timeline::Event(t) => Some(t),
+            _ => None,
+        })
+        .expect("event timeline");
+    assert_eq!(event_tl.events()[0].string(), "default_str");
+    assert_eq!(event_tl.events()[1].string(), "");
+    assert_eq!(event_tl.events()[1].int_value(), -99);
+
+    // 2. Compact runtime encode (`nonessential = false`) must be strictly smaller and produce identical poses.
+    let compact_bytes = from_json
+        .to_skel_bytes_with_options(crate::SkelEncodeOptions::compact())
+        .expect("encode compact skel");
+    assert!(
+        compact_bytes.len() < full_bytes.len(),
+        "compact ({}) should be smaller than full ({})",
+        compact_bytes.len(),
+        full_bytes.len()
+    );
+    let from_compact = SkeletonData::from_skel_bytes(&compact_bytes).expect("decode compact skel");
+
+    // 3. Re-encoding a binary-decoded skeleton must be idempotent (byte-for-byte identical!).
+    let reencoded_full = from_full.to_skel_bytes().expect("re-encode full skel");
+    assert_eq!(full_bytes, reencoded_full);
+    let reencoded_compact = from_compact
+        .to_skel_bytes()
+        .expect("re-encode compact skel");
+    assert_eq!(compact_bytes, reencoded_compact);
+
+    // 4. Scaled load + inverse-scale encode + scaled reload recovers identical world coordinates.
+    let scaled_json = SkeletonData::from_json_str_with_scale(json, 0.5).expect("scaled json");
+    let unscaled_bytes = scaled_json
+        .to_skel_bytes_with_options(crate::SkelEncodeOptions::compact().with_scale(0.5))
+        .expect("unscaled skel");
+    let reloaded_scaled =
+        SkeletonData::from_skel_bytes_with_scale(&unscaled_bytes, 0.5).expect("reloaded scaled");
+    for (a, b) in scaled_json.bones().iter().zip(reloaded_scaled.bones()) {
+        assert_approx(a.x(), b.x(), 1e-5, "scaled bone x");
+        assert_approx(a.y(), b.y(), 1e-5, "scaled bone y");
+        assert_approx(a.length(), b.length(), 1e-5, "scaled bone length");
+    }
+
+    // 5. Runtime pose parity across JSON -> full .skel -> compact .skel.
+    for &t in &[0.0, 0.25, 0.5, 0.75, 1.0] {
+        let mut s_json = crate::Skeleton::new(from_json.clone());
+        let mut s_full = crate::Skeleton::new(from_full.clone());
+        let mut s_compact = crate::Skeleton::new(from_compact.clone());
+        for s in [&mut s_json, &mut s_full, &mut s_compact] {
+            s.set_skin("alt").unwrap();
+            s.setup_pose();
+        }
+        let anim_json = from_json.find_animation("pose").unwrap();
+        let anim_full = from_full.find_animation("pose").unwrap();
+        let anim_compact = from_compact.find_animation("pose").unwrap();
+        for (s, a) in [
+            (&mut s_json, anim_json),
+            (&mut s_full, anim_full),
+            (&mut s_compact, anim_compact),
+        ] {
+            a.apply(
+                s,
+                t,
+                t,
+                false,
+                None,
+                1.0,
+                crate::MixFrom::Current,
+                false,
+                false,
+                false,
+            );
+            s.update(0.016);
+            s.update_world_transform(crate::Physics::Update);
+        }
+        for i in 0..s_json.bones().len() {
+            assert_approx(
+                s_json.bones()[i].world_x(),
+                s_full.bones()[i].world_x(),
+                1e-4,
+                "full world_x",
+            );
+            assert_approx(
+                s_json.bones()[i].world_y(),
+                s_full.bones()[i].world_y(),
+                1e-4,
+                "full world_y",
+            );
+            assert_approx(
+                s_json.bones()[i].world_x(),
+                s_compact.bones()[i].world_x(),
+                1e-4,
+                "compact world_x",
+            );
+            assert_approx(
+                s_json.bones()[i].world_y(),
+                s_compact.bones()[i].world_y(),
+                1e-4,
+                "compact world_y",
+            );
+        }
+        assert_eq!(s_json.draw_order(), s_full.draw_order());
+        assert_eq!(s_json.draw_order(), s_compact.draw_order());
+    }
+}
+
+#[test]
+fn skel_encoder_rejects_wire_constraint_violations() {
+    // 1. Multiple root bones.
+    let mut multi_root = SkeletonData::default();
+    multi_root.bones.push(crate::BoneData {
+        index: 0,
+        name: "r0".into(),
+        ..Default::default()
+    });
+    multi_root.bones.push(crate::BoneData {
+        index: 1,
+        name: "r1".into(),
+        parent: None,
+        ..Default::default()
+    });
+    multi_root.rebuild_indices();
+    assert!(matches!(
+        multi_root.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { message }) if message.contains("single root bone")
+    ));
+
+    // 2. Invalid encode scale.
+    let empty = SkeletonData::default();
+    assert!(matches!(
+        empty.to_skel_bytes_with_options(crate::SkelEncodeOptions::default().with_scale(0.0)),
+        Err(crate::Error::InvalidValue { .. })
+    ));
+
+    // 3. Physics fps > 255.
+    let mut bad_fps = SkeletonData::default();
+    bad_fps.bones.push(crate::BoneData {
+        index: 0,
+        name: "root".into(),
+        ..Default::default()
+    });
+    bad_fps
+        .physics_constraints
+        .push(crate::PhysicsConstraintData {
+            name: "p".into(),
+            order: 0,
+            skin_required: false,
+            bone: 0,
+            x: 0.0,
+            y: 0.0,
+            rotate: 0.0,
+            scale_x: 0.0,
+            scale_y_mode: crate::ScaleYMode::None,
+            shear_x: 0.0,
+            limit: 5000.0,
+            step: 1.0 / 300.0,
+            inertia: 0.5,
+            strength: 100.0,
+            damping: 0.85,
+            mass_inverse: 1.0,
+            wind: 0.0,
+            gravity: 0.0,
+            mix: 1.0,
+            inertia_global: false,
+            strength_global: false,
+            damping_global: false,
+            mass_global: false,
+            wind_global: false,
+            gravity_global: false,
+            mix_global: false,
+        });
+    bad_fps.rebuild_indices();
+    assert!(matches!(
+        bad_fps.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { message }) if message.contains("1..=255")
+    ));
+
+    // 4. Slider missing animation.
+    let mut bad_slider = SkeletonData::default();
+    bad_slider.bones.push(crate::BoneData {
+        index: 0,
+        name: "root".into(),
+        ..Default::default()
+    });
+    bad_slider
+        .slider_constraints
+        .push(crate::SliderConstraintData {
+            name: "sl".into(),
+            order: 0,
+            skin_required: false,
+            setup_time: 0.0,
+            setup_mix: 1.0,
+            additive: false,
+            looped: false,
+            bone: None,
+            property: None,
+            property_offset: 0.0,
+            offset: 0.0,
+            max: 0.0,
+            scale: 0.0,
+            local: false,
+            animation: None,
+            animation_name: None,
+        });
+    bad_slider.rebuild_indices();
+    assert!(matches!(
+        bad_slider.to_skel_bytes(),
+        Err(crate::Error::BinaryEncode { message }) if message.contains("valid animation")
+    ));
+}
+
+#[test]
+#[cfg(all(feature = "json", feature = "upstream-smoke"))]
+fn skel_encoder_round_trips_all_official_spine_43_examples_with_pose_and_render_parity() {
+    let cases = [
+        (
+            "spineboy/export/spineboy-pro.json",
+            "spineboy/export/spineboy-pma.atlas",
+            "run",
+        ),
+        (
+            "tank/export/tank-pro.json",
+            "tank/export/tank-pma.atlas",
+            "drive",
+        ),
+        (
+            "snowglobe/export/snowglobe-pro.json",
+            "snowglobe/export/snowglobe-pma.atlas",
+            "shake",
+        ),
+        (
+            "owl/export/owl-pro.json",
+            "owl/export/owl-pma.atlas",
+            "blink",
+        ),
+        (
+            "hero/export/hero-pro.json",
+            "hero/export/hero-pma.atlas",
+            "run",
+        ),
+        (
+            "vine/export/vine-pro.json",
+            "vine/export/vine-pma.atlas",
+            "grow",
+        ),
+        (
+            "coin/export/coin-pro.json",
+            "coin/export/coin-pma.atlas",
+            "animation",
+        ),
+        (
+            "mix-and-match/export/mix-and-match-pro.json",
+            "mix-and-match/export/mix-and-match-pma.atlas",
+            "walk",
+        ),
+        (
+            "dragon/export/dragon-ess.json",
+            "dragon/export/dragon-pma.atlas",
+            "flying",
+        ),
+        (
+            "celestial-circus/export/celestial-circus-pro.json",
+            "celestial-circus/export/celestial-circus-pma.atlas",
+            "swing",
+        ),
+        (
+            "cloud-pot/export/cloud-pot.json",
+            "cloud-pot/export/cloud-pot-pma.atlas",
+            "playing-in-the-rain",
+        ),
+        (
+            "diamond/export/diamond-pro.json",
+            "diamond/export/diamond-pma.atlas",
+            "animation",
+        ),
+        (
+            "raptor/export/raptor-pro.json",
+            "raptor/export/raptor-pma.atlas",
+            "walk",
+        ),
+        (
+            "goblins/export/goblins-pro.json",
+            "goblins/export/goblins-pma.atlas",
+            "walk",
+        ),
+        (
+            "alien/export/alien-pro.json",
+            "alien/export/alien-pma.atlas",
+            "run",
+        ),
+        (
+            "stretchyman/export/stretchyman-pro.json",
+            "stretchyman/export/stretchyman-pma.atlas",
+            "sneak",
+        ),
+    ];
+
+    for (json_rel, atlas_rel, anim_name) in cases {
+        let json = load_example_string(json_rel);
+        let atlas_str = load_example_string(atlas_rel);
+        let atlas = crate::Atlas::parse(&atlas_str).expect("parse atlas");
+
+        let from_json =
+            SkeletonData::from_json_str(&json).unwrap_or_else(|e| panic!("parse {json_rel}: {e}"));
+        let encoded = from_json
+            .to_skel_bytes_with_options(crate::SkelEncodeOptions::compact())
+            .unwrap_or_else(|e| panic!("encode {json_rel}: {e}"));
+        let from_encoded = SkeletonData::from_skel_bytes(&encoded)
+            .unwrap_or_else(|e| panic!("decode encoded {json_rel}: {e}"));
+
+        // Re-encoding the binary-decoded asset must be byte-for-byte idempotent.
+        let reencoded = from_encoded
+            .to_skel_bytes()
+            .unwrap_or_else(|e| panic!("re-encode {json_rel}: {e}"));
+        assert_eq!(
+            encoded, reencoded,
+            "{json_rel}: compact re-encode not idempotent"
+        );
+
+        for &t in &[0.0, 0.25, 0.5] {
+            let mut s_a = Skeleton::new(from_json.clone());
+            let mut s_b = Skeleton::new(from_encoded.clone());
+            if from_json.find_skin("full-skins/girl").is_some() {
+                s_a.set_skin("full-skins/girl").unwrap();
+                s_b.set_skin("full-skins/girl").unwrap();
+            }
+            s_a.setup_pose();
+            s_b.setup_pose();
+
+            let a_anim = from_json
+                .find_animation(anim_name)
+                .unwrap_or_else(|| &from_json.animations()[0]);
+            let b_anim = from_encoded.find_animation(a_anim.name()).unwrap();
+            a_anim.apply(
+                &mut s_a,
+                t,
+                t,
+                true,
+                None,
+                1.0,
+                MixFrom::Current,
+                false,
+                false,
+                false,
+            );
+            b_anim.apply(
+                &mut s_b,
+                t,
+                t,
+                true,
+                None,
+                1.0,
+                MixFrom::Current,
+                false,
+                false,
+                false,
+            );
+            s_a.update(0.016);
+            s_b.update(0.016);
+            s_a.update_world_transform(crate::Physics::Update);
+            s_b.update_world_transform(crate::Physics::Update);
+
+            assert_pose_close(&s_a, &s_b, 1e-3, &format!("{json_rel} {anim_name} t={t}"));
+
+            let mut r = crate::SkeletonRenderer::new();
+            let mut dl_a = crate::DrawList::new();
+            let mut dl_b = crate::DrawList::new();
+            r.render(&s_a, Some(&atlas), &mut dl_a);
+            r.render(&s_b, Some(&atlas), &mut dl_b);
+            assert_eq!(dl_a.draws.len(), dl_b.draws.len(), "{json_rel} draw count");
+            assert_eq!(dl_a.indices, dl_b.indices, "{json_rel} indices");
+            assert_eq!(
+                dl_a.vertices.len(),
+                dl_b.vertices.len(),
+                "{json_rel} vertices len"
+            );
+            for (vi, (va, vb)) in dl_a.vertices.iter().zip(&dl_b.vertices).enumerate() {
+                assert_approx(
+                    va.position[0],
+                    vb.position[0],
+                    2e-3,
+                    &format!("{json_rel} v[{vi}].x"),
+                );
+                assert_approx(
+                    va.position[1],
+                    vb.position[1],
+                    2e-3,
+                    &format!("{json_rel} v[{vi}].y"),
+                );
+                assert_approx(va.uv[0], vb.uv[0], 1e-5, &format!("{json_rel} v[{vi}].u"));
+                assert_approx(va.uv[1], vb.uv[1], 1e-5, &format!("{json_rel} v[{vi}].v"));
+            }
+        }
     }
 }

@@ -200,12 +200,11 @@ impl<'a> BinaryInput<'a> {
         Ok(Some(s.to_owned()))
     }
 
-    /// Reads a 1-based reference into the skeleton string table (`0` = `None`).
-    pub(crate) fn read_string_ref<'s>(
+    fn read_string_ref_index(
         &mut self,
-        strings: &'s [Arc<str>],
+        strings_len: usize,
         context: &str,
-    ) -> Result<Option<&'s str>, Error> {
+    ) -> Result<Option<usize>, Error> {
         let raw = self.read_varint_u32(context)?;
         if raw == 0 {
             return Ok(None);
@@ -216,16 +215,25 @@ impl<'a> BinaryInput<'a> {
             });
         }
         let idx = (raw - 1) as usize;
-        strings
-            .get(idx)
-            .map(Arc::as_ref)
-            .ok_or_else(|| Error::BinaryParse {
+        if idx >= strings_len {
+            return Err(Error::BinaryParse {
                 message: format!(
-                    "{context}: string ref {idx} out of bounds (strings: {})",
-                    strings.len()
+                    "{context}: string ref {idx} out of bounds (strings: {strings_len})"
                 ),
-            })
-            .map(Some)
+            });
+        }
+        Ok(Some(idx))
+    }
+
+    /// Reads a 1-based reference into the skeleton string table (`0` = `None`).
+    pub(crate) fn read_string_ref<'s>(
+        &mut self,
+        strings: &'s [Arc<str>],
+        context: &str,
+    ) -> Result<Option<&'s str>, Error> {
+        Ok(self
+            .read_string_ref_index(strings.len(), context)?
+            .map(|idx| strings[idx].as_ref()))
     }
 
     /// Reads a 1-based reference into the skeleton string table, returning a shared `Arc<str>`.
@@ -234,26 +242,9 @@ impl<'a> BinaryInput<'a> {
         strings: &[Arc<str>],
         context: &str,
     ) -> Result<Option<Arc<str>>, Error> {
-        let raw = self.read_varint_u32(context)?;
-        if raw == 0 {
-            return Ok(None);
-        }
-        if raw > i32::MAX as u32 {
-            return Err(Error::BinaryParse {
-                message: format!("{context}: negative string ref ({})", raw as i32),
-            });
-        }
-        let idx = (raw - 1) as usize;
-        strings
-            .get(idx)
-            .cloned()
-            .ok_or_else(|| Error::BinaryParse {
-                message: format!(
-                    "{context}: string ref {idx} out of bounds (strings: {})",
-                    strings.len()
-                ),
-            })
-            .map(Some)
+        Ok(self
+            .read_string_ref_index(strings.len(), context)?
+            .map(|idx| Arc::clone(&strings[idx])))
     }
 
     pub(crate) fn read_float_array(
@@ -348,43 +339,53 @@ impl<'a> BinaryInput<'a> {
         }
     }
 
+    /// Generic lookahead frame-curve reader for Spine 4.3 timelines where each frame transition's
+    /// curve immediately follows the next frame's values.
+    pub(crate) fn read_curved_frames<F, V, C>(
+        &mut self,
+        frame_count: usize,
+        context: &str,
+        mut read_values: impl FnMut(&mut Self) -> Result<V, Error>,
+        mut read_curve: impl FnMut(&mut Self) -> Result<C, Error>,
+        default_curve: impl Fn() -> C,
+        mut build_frame: impl FnMut(f32, V, C) -> F,
+    ) -> Result<Vec<F>, Error> {
+        crate::codec::check_frame_budget::<F>(frame_count, &mut self.budget, context)?;
+        if frame_count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut frames = Vec::with_capacity(frame_count);
+        let mut time = self.read_f32_be(context)?;
+        let mut values = read_values(self)?;
+        for frame in 0..frame_count {
+            if frame + 1 == frame_count {
+                frames.push(build_frame(time, values, default_curve()));
+                break;
+            }
+            let time2 = self.read_f32_be(context)?;
+            let values2 = read_values(self)?;
+            let curve = read_curve(self)?;
+            frames.push(build_frame(time, values, curve));
+            time = time2;
+            values = values2;
+        }
+        Ok(frames)
+    }
+
     pub(crate) fn read_curve_timeline1(
         &mut self,
         frame_count: usize,
         scale: f32,
         context: &str,
     ) -> Result<Vec<FloatFrame>, Error> {
-        self.budget.check_count(
-            "max_frames_per_timeline",
+        self.read_curved_frames(
             frame_count,
-            self.budget.limits().max_frames_per_timeline,
             context,
-        )?;
-        self.budget
-            .charge_elements::<FloatFrame>(frame_count, context)?;
-        if frame_count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut frames = Vec::with_capacity(frame_count);
-        let mut time = self.read_f32_be(context)?;
-        let mut value = self.read_f32_be(context)? * scale;
-        for frame in 0..frame_count {
-            if frame + 1 == frame_count {
-                frames.push(FloatFrame {
-                    time,
-                    value,
-                    curve: Curve::Linear,
-                });
-                break;
-            }
-            let time2 = self.read_f32_be(context)?;
-            let value2 = self.read_f32_be(context)? * scale;
-            let curve = self.read_curve_1(scale, context)?;
-            frames.push(FloatFrame { time, value, curve });
-            time = time2;
-            value = value2;
-        }
-        Ok(frames)
+            |r| Ok(r.read_f32_be(context)? * scale),
+            |r| r.read_curve_1(scale, context),
+            || Curve::Linear,
+            |time, value, curve| FloatFrame { time, value, curve },
+        )
     }
 
     pub(crate) fn read_rotate_timeline(
@@ -392,37 +393,14 @@ impl<'a> BinaryInput<'a> {
         frame_count: usize,
         context: &str,
     ) -> Result<Vec<RotateFrame>, Error> {
-        self.budget.check_count(
-            "max_frames_per_timeline",
+        self.read_curved_frames(
             frame_count,
-            self.budget.limits().max_frames_per_timeline,
             context,
-        )?;
-        self.budget
-            .charge_elements::<RotateFrame>(frame_count, context)?;
-        if frame_count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut frames = Vec::with_capacity(frame_count);
-        let mut time = self.read_f32_be(context)?;
-        let mut angle = self.read_f32_be(context)?;
-        for frame in 0..frame_count {
-            if frame + 1 == frame_count {
-                frames.push(RotateFrame {
-                    time,
-                    angle,
-                    curve: Curve::Linear,
-                });
-                break;
-            }
-            let time2 = self.read_f32_be(context)?;
-            let angle2 = self.read_f32_be(context)?;
-            let curve = self.read_curve_1(1.0, context)?;
-            frames.push(RotateFrame { time, angle, curve });
-            time = time2;
-            angle = angle2;
-        }
-        Ok(frames)
+            |r| r.read_f32_be(context),
+            |r| r.read_curve_1(1.0, context),
+            || Curve::Linear,
+            |time, angle, curve| RotateFrame { time, angle, curve },
+        )
     }
 
     pub(crate) fn read_curve_timeline2(
@@ -431,41 +409,18 @@ impl<'a> BinaryInput<'a> {
         scale: f32,
         context: &str,
     ) -> Result<Vec<Vec2Frame>, Error> {
-        self.budget.check_count(
-            "max_frames_per_timeline",
+        self.read_curved_frames(
             frame_count,
-            self.budget.limits().max_frames_per_timeline,
             context,
-        )?;
-        self.budget
-            .charge_elements::<Vec2Frame>(frame_count, context)?;
-        if frame_count == 0 {
-            return Ok(Vec::new());
-        }
-        let mut frames = Vec::with_capacity(frame_count);
-        let mut time = self.read_f32_be(context)?;
-        let mut x = self.read_f32_be(context)? * scale;
-        let mut y = self.read_f32_be(context)? * scale;
-        for frame in 0..frame_count {
-            if frame + 1 == frame_count {
-                frames.push(Vec2Frame {
-                    time,
-                    x,
-                    y,
-                    curve: [Curve::Linear; 2],
-                });
-                break;
-            }
-            let time2 = self.read_f32_be(context)?;
-            let x2 = self.read_f32_be(context)? * scale;
-            let y2 = self.read_f32_be(context)? * scale;
-            let curve = self.read_curve_n([scale, scale], context)?;
-            frames.push(Vec2Frame { time, x, y, curve });
-            time = time2;
-            x = x2;
-            y = y2;
-        }
-        Ok(frames)
+            |r| {
+                let x = r.read_f32_be(context)? * scale;
+                let y = r.read_f32_be(context)? * scale;
+                Ok((x, y))
+            },
+            |r| r.read_curve_n([scale, scale], context),
+            || [Curve::Linear; 2],
+            |time, (x, y), curve| Vec2Frame { time, x, y, curve },
+        )
     }
 }
 

@@ -301,6 +301,17 @@ impl RegionAttachmentData {
     }
 }
 
+/// Provenance metadata retained for meshes loaded as linked meshes so `.skel` encoding can
+/// re-emit compact `LINKEDMESH` entries with exact `inherit_timelines` semantics.
+#[cfg(feature = "binary")]
+#[derive(Clone, Debug)]
+pub(crate) struct LinkedMeshSource {
+    pub(crate) skin_name: Arc<str>,
+    pub(crate) slot_index: usize,
+    pub(crate) placeholder: Arc<str>,
+    pub(crate) inherit_timelines: bool,
+}
+
 /// Textured triangle mesh, optionally weighted to bones or linked to shared geometry.
 #[derive(Clone, Debug)]
 pub struct MeshAttachmentData {

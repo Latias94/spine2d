@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(feature = "binary")]
+use super::LinkedMeshSource;
 use super::{
     Animation, ConstraintDataRef, EventData, IkConstraintData, PathConstraintData,
-    PhysicsConstraintData, SkeletonDataConstraintLookup, SkeletonDataId, SkinData,
-    SliderConstraintData, TransformConstraintData,
+    PhysicsConstraintData, SkeletonDataConstraintLookup, SkeletonDataId, SkinConstraintEntry,
+    SkinConstraintKind, SkinData, SliderConstraintData, TransformConstraintData,
 };
 
 /// Controls which parts of the parent bone's transform affect a child bone.
@@ -354,6 +356,8 @@ pub struct SkeletonData {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) reference_scale: f32,
+    #[cfg(feature = "binary")]
+    pub(crate) nonessential: bool,
     pub(crate) fps: f32,
     pub(crate) images_path: String,
     pub(crate) audio_path: String,
@@ -368,7 +372,11 @@ pub struct SkeletonData {
     pub(crate) path_constraints: Vec<PathConstraintData>,
     pub(crate) physics_constraints: Vec<PhysicsConstraintData>,
     pub(crate) slider_constraints: Vec<SliderConstraintData>,
-    // First-match-wins lookup indices (never replace ordered tables).
+    #[cfg(feature = "binary")]
+    pub(crate) linked_mesh_sources: HashMap<u32, LinkedMeshSource>,
+    // First-match-wins lookup indices and canonical constraint order (never replace ordered tables).
+    indices_built: bool,
+    ordered_constraints: Vec<SkinConstraintEntry>,
     bone_index: HashMap<String, usize>,
     slot_index: HashMap<String, usize>,
     skin_index: HashMap<String, usize>,
@@ -396,6 +404,8 @@ impl SkeletonData {
             width: 0.0,
             height: 0.0,
             reference_scale: Self::DEFAULT_REFERENCE_SCALE,
+            #[cfg(feature = "binary")]
+            nonessential: false,
             fps: Self::DEFAULT_FPS,
             images_path: String::new(),
             audio_path: String::new(),
@@ -410,11 +420,81 @@ impl SkeletonData {
             path_constraints: Vec::new(),
             physics_constraints: Vec::new(),
             slider_constraints: Vec::new(),
+            #[cfg(feature = "binary")]
+            linked_mesh_sources: HashMap::new(),
+            indices_built: false,
+            ordered_constraints: Vec::new(),
             bone_index: HashMap::new(),
             slot_index: HashMap::new(),
             skin_index: HashMap::new(),
             event_index: HashMap::new(),
             animation_index: HashMap::new(),
+        }
+    }
+
+    fn compute_ordered_constraints(&self) -> Vec<SkinConstraintEntry> {
+        let total = self.ik_constraints.len()
+            + self.transform_constraints.len()
+            + self.path_constraints.len()
+            + self.physics_constraints.len()
+            + self.slider_constraints.len();
+        let mut entries = Vec::with_capacity(total);
+        entries.extend(
+            (0..self.ik_constraints.len())
+                .map(|i| SkinConstraintEntry::new(SkinConstraintKind::Ik, i)),
+        );
+        entries.extend(
+            (0..self.transform_constraints.len())
+                .map(|i| SkinConstraintEntry::new(SkinConstraintKind::Transform, i)),
+        );
+        entries.extend(
+            (0..self.path_constraints.len())
+                .map(|i| SkinConstraintEntry::new(SkinConstraintKind::Path, i)),
+        );
+        entries.extend(
+            (0..self.physics_constraints.len())
+                .map(|i| SkinConstraintEntry::new(SkinConstraintKind::Physics, i)),
+        );
+        entries.extend(
+            (0..self.slider_constraints.len())
+                .map(|i| SkinConstraintEntry::new(SkinConstraintKind::Slider, i)),
+        );
+        entries.sort_by_key(|entry| match entry.kind {
+            SkinConstraintKind::Ik => self.ik_constraints[entry.index].order,
+            SkinConstraintKind::Transform => self.transform_constraints[entry.index].order,
+            SkinConstraintKind::Path => self.path_constraints[entry.index].order,
+            SkinConstraintKind::Physics => self.physics_constraints[entry.index].order,
+            SkinConstraintKind::Slider => self.slider_constraints[entry.index].order,
+        });
+        entries
+    }
+
+    pub(crate) fn constraint_ref(&self, entry: SkinConstraintEntry) -> ConstraintDataRef<'_> {
+        match entry.kind {
+            SkinConstraintKind::Ik => {
+                ConstraintDataRef::Ik(entry.index, &self.ik_constraints[entry.index])
+            }
+            SkinConstraintKind::Transform => {
+                ConstraintDataRef::Transform(entry.index, &self.transform_constraints[entry.index])
+            }
+            SkinConstraintKind::Path => {
+                ConstraintDataRef::Path(entry.index, &self.path_constraints[entry.index])
+            }
+            SkinConstraintKind::Physics => {
+                ConstraintDataRef::Physics(entry.index, &self.physics_constraints[entry.index])
+            }
+            SkinConstraintKind::Slider => {
+                ConstraintDataRef::Slider(entry.index, &self.slider_constraints[entry.index])
+            }
+        }
+    }
+
+    #[cfg(feature = "binary")]
+    pub(crate) fn ordered_constraint_entries(&self) -> Vec<SkinConstraintEntry> {
+        if self.indices_built {
+            self.ordered_constraints.clone()
+        } else {
+            self.compute_ordered_constraints()
         }
     }
 
@@ -449,6 +529,9 @@ impl SkeletonData {
         for (i, a) in self.animations.iter().enumerate() {
             self.animation_index.entry(a.name.clone()).or_insert(i);
         }
+
+        self.ordered_constraints = self.compute_ordered_constraints();
+        self.indices_built = true;
     }
 
     /// Returns the identity shared by instances of this asset.
@@ -650,12 +733,13 @@ impl SkeletonData {
         &self.slider_constraints
     }
 
-    /// Looks up the index of the first bone matching the name.
+    /// Looks up the index of the first bone matching the name in O(1) time once indexed.
     pub fn find_bone_index(&self, name: &str) -> Option<usize> {
-        self.bone_index
-            .get(name)
-            .copied()
-            .or_else(|| self.bones.iter().position(|b| b.name == name))
+        if self.indices_built {
+            self.bone_index.get(name).copied()
+        } else {
+            self.bones.iter().position(|b| b.name == name)
+        }
     }
 
     /// Borrows the first bone definition matching the name.
@@ -663,12 +747,13 @@ impl SkeletonData {
         self.find_bone_index(name).and_then(|i| self.bones.get(i))
     }
 
-    /// Looks up the index of the first slot matching the name.
+    /// Looks up the index of the first slot matching the name in O(1) time once indexed.
     pub fn find_slot_index(&self, name: &str) -> Option<usize> {
-        self.slot_index
-            .get(name)
-            .copied()
-            .or_else(|| self.slots.iter().position(|s| s.name == name))
+        if self.indices_built {
+            self.slot_index.get(name).copied()
+        } else {
+            self.slots.iter().position(|s| s.name == name)
+        }
     }
 
     /// Borrows the first slot definition matching the name.
@@ -676,12 +761,13 @@ impl SkeletonData {
         self.find_slot_index(name).and_then(|i| self.slots.get(i))
     }
 
-    /// Looks up the index of the first skin matching the name.
+    /// Looks up the index of the first skin matching the name in O(1) time once indexed.
     pub fn find_skin_index(&self, name: &str) -> Option<usize> {
-        self.skin_index
-            .get(name)
-            .copied()
-            .or_else(|| self.skins.iter().position(|s| s.name() == name))
+        if self.indices_built {
+            self.skin_index.get(name).copied()
+        } else {
+            self.skins.iter().position(|s| s.name() == name)
+        }
     }
 
     /// Borrows the first skin matching the name.
@@ -689,12 +775,13 @@ impl SkeletonData {
         self.find_skin_index(name).and_then(|i| self.skins.get(i))
     }
 
-    /// Looks up the index of the first event definition matching the name.
+    /// Looks up the index of the first event definition matching the name in O(1) time once indexed.
     pub fn find_event_index(&self, name: &str) -> Option<usize> {
-        self.event_index
-            .get(name)
-            .copied()
-            .or_else(|| self.events.iter().position(|e| e.name() == name))
+        if self.indices_built {
+            self.event_index.get(name).copied()
+        } else {
+            self.events.iter().position(|e| e.name() == name)
+        }
     }
 
     /// Borrows the shared event definition matching the name.
@@ -702,12 +789,13 @@ impl SkeletonData {
         self.find_event_index(name).and_then(|i| self.events.get(i))
     }
 
-    /// Looks up the index of the first animation matching the name.
+    /// Looks up the index of the first animation matching the name in O(1) time once indexed.
     pub fn find_animation_index(&self, name: &str) -> Option<usize> {
-        self.animation_index
-            .get(name)
-            .copied()
-            .or_else(|| self.animations.iter().position(|a| a.name == name))
+        if self.indices_built {
+            self.animation_index.get(name).copied()
+        } else {
+            self.animations.iter().position(|a| a.name == name)
+        }
     }
 
     /// Borrows the shared animation matching the name.
@@ -723,45 +811,17 @@ impl SkeletonData {
 
     /// Returns all constraints sorted by `order` (matching upstream `SkeletonData::getConstraints`).
     pub fn constraints(&self) -> Vec<ConstraintDataRef<'_>> {
-        let mut constraints = Vec::with_capacity(
-            self.ik_constraints.len()
-                + self.transform_constraints.len()
-                + self.path_constraints.len()
-                + self.physics_constraints.len()
-                + self.slider_constraints.len(),
-        );
-        constraints.extend(
-            self.ik_constraints
+        if self.indices_built {
+            return self
+                .ordered_constraints
                 .iter()
-                .enumerate()
-                .map(|(i, d)| ConstraintDataRef::Ik(i, d)),
-        );
-        constraints.extend(
-            self.transform_constraints
-                .iter()
-                .enumerate()
-                .map(|(i, d)| ConstraintDataRef::Transform(i, d)),
-        );
-        constraints.extend(
-            self.path_constraints
-                .iter()
-                .enumerate()
-                .map(|(i, d)| ConstraintDataRef::Path(i, d)),
-        );
-        constraints.extend(
-            self.physics_constraints
-                .iter()
-                .enumerate()
-                .map(|(i, d)| ConstraintDataRef::Physics(i, d)),
-        );
-        constraints.extend(
-            self.slider_constraints
-                .iter()
-                .enumerate()
-                .map(|(i, d)| ConstraintDataRef::Slider(i, d)),
-        );
-        constraints.sort_by_key(ConstraintDataRef::order);
-        constraints
+                .map(|&entry| self.constraint_ref(entry))
+                .collect();
+        }
+        self.compute_ordered_constraints()
+            .into_iter()
+            .map(|entry| self.constraint_ref(entry))
+            .collect()
     }
 
     /// Appends references to animations driven by slider constraints in constraint-table order.
@@ -790,6 +850,8 @@ impl Default for SkeletonData {
             width: 0.0,
             height: 0.0,
             reference_scale: Self::DEFAULT_REFERENCE_SCALE,
+            #[cfg(feature = "binary")]
+            nonessential: false,
             fps: Self::DEFAULT_FPS,
             images_path: String::new(),
             audio_path: String::new(),
@@ -804,6 +866,10 @@ impl Default for SkeletonData {
             path_constraints: Vec::new(),
             physics_constraints: Vec::new(),
             slider_constraints: Vec::new(),
+            #[cfg(feature = "binary")]
+            linked_mesh_sources: HashMap::new(),
+            indices_built: false,
+            ordered_constraints: Vec::new(),
             bone_index: HashMap::new(),
             slot_index: HashMap::new(),
             skin_index: HashMap::new(),

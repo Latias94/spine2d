@@ -462,7 +462,7 @@ mod binary {
             bytes
         };
         SkeletonData::from_skel_bytes(&draw_order(1)).unwrap();
-        assert_parse_error(&draw_order(0), "drawOrder target -1 out of bounds");
+        assert_parse_error(&draw_order(0), "drawOrder target index -1 out of bounds");
 
         let deform = |start| {
             let mut bytes = fixture();
@@ -573,4 +573,133 @@ mod binary {
         assert!(matches!(SkeletonData::from_skel_bytes(&rig(true)),
             Err(Error::Validation { message }) if message.contains("cycle")));
     }
+
+    #[test]
+    fn binary_charges_decoded_budget_for_skin_constraints_and_rejects_nan_physics() {
+        // 1. Skin with many constraint references must trigger `max_decoded_bytes` budget.
+        let mut bytes = header(&[]);
+        bytes.push(1);
+        bone(&mut bytes, "root", None, 0);
+        bytes.push(0); // 0 slots
+        bytes.push(1); // 1 IK constraint
+        wire_string(&mut bytes, "ik0");
+        bytes.push(0); // CONSTRAINT_IK
+        bytes.extend([1, 0, 0, 0]); // 1 bone [0], target 0, flags 0
+        bytes.push(0); // 0 default skin slots
+        bytes.push(1); // 1 named skin
+        wire_string(&mut bytes, "heavy");
+        bytes.push(0); // 0 skin bones
+        bytes.push(200); // 200 skin constraint entries (~3200 B > 1024 B budget)
+        bytes.extend(std::iter::repeat_n(0u8, 200));
+        bytes.extend([0, 0, 0]); // 0 skin slots, 0 events, 0 animations
+        assert_limit(
+            SkeletonData::from_skel_bytes_with_limits(
+                &bytes,
+                1.0,
+                LoadLimits {
+                    max_decoded_bytes: 1024,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_decoded_bytes",
+        );
+
+        // 2. Binary physics constraint with NaN mass_inverse must fail validate().
+        let mut nan_phys = header(&[]);
+        nan_phys.push(1);
+        bone(&mut nan_phys, "root", None, 0);
+        nan_phys.push(0); // 0 slots
+        nan_phys.push(1); // 1 physics constraint
+        wire_string(&mut nan_phys, "ph");
+        nan_phys.push(3); // CONSTRAINT_PHYSICS
+        nan_phys.push(0); // bone 0
+        nan_phys.push(128); // flags: write mass_inverse
+        nan_phys.push(60); // fps
+        nan_phys.extend(0.5f32.to_be_bytes()); // inertia
+        nan_phys.extend(100.0f32.to_be_bytes()); // strength
+        nan_phys.extend(0.85f32.to_be_bytes()); // damping
+        nan_phys.extend(f32::NAN.to_be_bytes()); // mass_inverse = NaN
+        nan_phys.extend(0.0f32.to_be_bytes()); // wind
+        nan_phys.extend(0.0f32.to_be_bytes()); // gravity
+        nan_phys.push(0); // global flags
+        nan_phys.extend([0, 0, 0, 0]); // default skin, named skins, events, animations
+        assert!(matches!(
+            SkeletonData::from_skel_bytes(&nan_phys),
+            Err(Error::Validation { message }) if message.contains("mass_inverse")
+        ));
+    }
+}
+
+#[cfg(feature = "json")]
+#[test]
+fn json_curves_reject_extreme_exponent_overflow_instead_of_nan() {
+    let json = r#"{
+      "skeleton": { "spine": "4.3.00" },
+      "bones": [{ "name": "root" }],
+      "animations": {
+        "a": {
+          "bones": {
+            "root": {
+              "rotate": [
+                { "time": 0, "value": 0, "curve": [0e500, 0, 0.5, 1] },
+                { "time": 1, "value": 90 }
+              ]
+            }
+          }
+        }
+      }
+    }"#;
+    // `0e500` parses as finite `0.0` in serde_json (not NaN); `1e500` overflows to non-finite.
+    let parsed_zero = SkeletonData::from_json_str(json).expect("0e500 must be finite 0.0, not NaN");
+    let anim = parsed_zero.find_animation("a").unwrap();
+    let spine2d::Timeline::Bone(spine2d::BoneTimeline::Rotate(rot)) = &anim.timelines()[0] else {
+        panic!("expected rotate");
+    };
+    assert!(matches!(
+        rot.frames[0].curve,
+        spine2d::Curve::Bezier { cx1, .. } if cx1 == 0.0 && cx1.is_finite()
+    ));
+
+    let overflow_json = json.replace("0e500", "1e40");
+    assert!(matches!(
+        SkeletonData::from_json_str(&overflow_json),
+        Err(Error::JsonInvalidCurve { .. })
+    ));
+}
+
+#[test]
+fn atlas_handles_utf8_bom_strict_tuples_and_filter_ssot() {
+    use spine2d::{Atlas, AtlasFilter};
+
+    let bom_atlas = "\u{feff}page.png\nsize: 32, 32\nhead\n  bounds: 0, 0, 16, 16\n";
+    let atlas = Atlas::parse(bom_atlas).expect("BOM atlas must parse");
+    assert_eq!(atlas.pages()[0].name, "page.png");
+    assert!(atlas.find_region("head").is_some());
+
+    let extra_token = "page.png\nsize: 32, 32\nhead\n  bounds: 0, 0, 16, 16, 99\n";
+    assert!(matches!(
+        Atlas::parse(extra_token),
+        Err(Error::AtlasParse { .. })
+    ));
+
+    // Verify OpenGL / Spine filter SSOT across all variants.
+    assert!(!AtlasFilter::Nearest.mag_is_linear());
+    assert!(!AtlasFilter::Nearest.min_is_linear());
+    assert!(!AtlasFilter::Nearest.mipmap_is_linear());
+
+    assert!(AtlasFilter::Linear.mag_is_linear());
+    assert!(AtlasFilter::Linear.min_is_linear());
+    assert!(!AtlasFilter::Linear.mipmap_is_linear());
+
+    assert!(AtlasFilter::MipMapLinearNearest.mag_is_linear());
+    assert!(AtlasFilter::MipMapLinearNearest.min_is_linear());
+    assert!(!AtlasFilter::MipMapLinearNearest.mipmap_is_linear());
+
+    assert!(!AtlasFilter::MipMapNearestLinear.mag_is_linear());
+    assert!(!AtlasFilter::MipMapNearestLinear.min_is_linear());
+    assert!(AtlasFilter::MipMapNearestLinear.mipmap_is_linear());
+
+    assert!(AtlasFilter::MipMapLinearLinear.mag_is_linear());
+    assert!(AtlasFilter::MipMapLinearLinear.min_is_linear());
+    assert!(AtlasFilter::MipMapLinearLinear.mipmap_is_linear());
 }

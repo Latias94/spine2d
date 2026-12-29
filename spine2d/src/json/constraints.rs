@@ -57,7 +57,7 @@ pub(crate) struct TransformConstraintDef {
     #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
-    #[serde(default, alias = "target")]
+    #[serde(default)]
     pub source: String,
     #[serde(default, rename = "localSource")]
     pub local_source: bool,
@@ -121,8 +121,8 @@ pub(crate) struct PathConstraintDef {
     #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
-    #[serde(alias = "slot")]
-    pub target: String,
+    #[serde(alias = "target")]
+    pub slot: String,
     #[serde(default, rename = "positionMode")]
     pub position_mode: Option<String>,
     #[serde(default, rename = "spacingMode")]
@@ -306,6 +306,7 @@ pub(crate) fn parse_constraints(
     budget.charge_elements::<IkConstraintData>(ik_defs.len(), "ik constraints")?;
     let mut ik_constraints = Vec::with_capacity(ik_defs.len());
     for ik in ik_defs {
+        budget.charge_elements::<usize>(ik.bones.len(), "ik constraint bones")?;
         let mut bones_indices = Vec::with_capacity(ik.bones.len());
         for bone_name in ik.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -348,6 +349,7 @@ pub(crate) fn parse_constraints(
     )?;
     let mut transform_constraints = Vec::with_capacity(transform_defs.len());
     for c in transform_defs {
+        budget.charge_elements::<usize>(c.bones.len(), "transform constraint bones")?;
         let mut bones_indices = Vec::with_capacity(c.bones.len());
         for bone_name in c.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -380,12 +382,7 @@ pub(crate) fn parse_constraints(
                         message: format!("invalid transform constraint from property: {from_name}"),
                     });
                 };
-                let from_scale = if matches!(from_prop, TransformProperty::X | TransformProperty::Y)
-                {
-                    scale
-                } else {
-                    1.0
-                };
+                let from_scale = crate::codec::transform_property_scale(from_prop, scale);
                 let mut to = Vec::<TransformToProperty>::new();
                 if let Some(to_map) = from_def.to {
                     for (to_name, to_def) in to_map {
@@ -405,12 +402,7 @@ pub(crate) fn parse_constraints(
                             TransformProperty::ScaleY => used_scale_y = true,
                             TransformProperty::ShearY => used_shear_y = true,
                         }
-                        let to_scale =
-                            if matches!(to_prop, TransformProperty::X | TransformProperty::Y) {
-                                scale
-                            } else {
-                                1.0
-                            };
+                        let to_scale = crate::codec::transform_property_scale(to_prop, scale);
                         to.push(TransformToProperty {
                             property: to_prop,
                             offset: to_def.offset * to_scale,
@@ -491,6 +483,7 @@ pub(crate) fn parse_constraints(
     budget.charge_elements::<PathConstraintData>(path_defs.len(), "path constraints")?;
     let mut path_constraints = Vec::with_capacity(path_defs.len());
     for c in path_defs {
+        budget.charge_elements::<usize>(c.bones.len(), "path constraint bones")?;
         let mut bones_indices = Vec::with_capacity(c.bones.len());
         for bone_name in c.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -498,10 +491,10 @@ pub(crate) fn parse_constraints(
             })?;
             bones_indices.push(idx);
         }
-        let target = *slot_index.get(&c.target).ok_or_else(|| Error::JsonParse {
+        let target = *slot_index.get(&c.slot).ok_or_else(|| Error::JsonParse {
             message: format!(
                 "unknown target slot '{}' in path constraint '{}'",
-                c.target, c.name
+                c.slot, c.name
             ),
         })?;
         let position_mode = match c.position_mode.as_deref().unwrap_or("percent") {
@@ -663,10 +656,9 @@ pub(crate) fn parse_constraints(
                     .property
                     .as_deref()
                     .and_then(TransformProperty::from_json_name);
-                let property_scale = match property {
-                    Some(TransformProperty::X | TransformProperty::Y) => scale,
-                    _ => 1.0,
-                };
+                let property_scale = property
+                    .map(|p| crate::codec::transform_property_scale(p, scale))
+                    .unwrap_or(1.0);
                 if property.is_some() {
                     (
                         0.0,
