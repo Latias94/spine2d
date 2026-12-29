@@ -48,7 +48,6 @@ fn main() -> Result<(), Error> {
 
     let mut skeleton = Skeleton::new(Arc::clone(&data));
     let mut state = AnimationState::new(AnimationStateData::new(data));
-    state.set_animation(0, "slide", false)?;
 
     let mut events = Vec::new();
     let mut renderer = SkeletonRenderer::new();
@@ -57,11 +56,18 @@ fn main() -> Result<(), Error> {
 
     let dt = 0.25; // Seconds.
     let mut keyed_events = 0;
-    for _ in 0..2 {
+    for frame in 0..2 {
         events.clear();
+        if frame == 0 {
+            // Capture Start before update and apply append their events to the same buffer.
+            let entry = state
+                .capture_events(&mut events, |state| state.set_animation(0, "slide", false))?;
+            assert_eq!(events[0].entry, entry);
+            assert!(matches!(events[0].event, AnimationStateEvent::Start));
+        }
         state.update_with_events(dt, &mut events);
         state.try_apply_with_events(&mut skeleton, &mut events)?;
-        skeleton.update(dt);
+        skeleton.update(dt * state.time_scale());
         skeleton.update_world_transform(Physics::Update);
 
         // Render replaces the draw list contents and retains capacity for the next frame.

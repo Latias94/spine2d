@@ -523,7 +523,7 @@ impl SkeletonClipper {
                 continue;
             }
             let d = denom.recip();
-            let original = [x1, y1, x2, y2, x3, y3];
+            let tri = [[x1, y1], [x2, y2], [x3, y3]];
             let mut emit = |fragment: &[f32], unchanged: bool| {
                 let index = (self.clipped_vertices.len() / 2) as u32;
                 self.clipped_vertices.extend_from_slice(fragment);
@@ -557,18 +557,13 @@ impl SkeletonClipper {
             };
             if self.active_polygons == 0 {
                 // An empty inverse mask removes nothing.
-                emit(&original, true);
+                emit(tri.as_flattened(), true);
             } else if self.inverse {
                 clip_inverse(
                     &mut self.inverse_vertices,
                     &mut self.clip_output,
                     &mut self.scratch,
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    x3,
-                    y3,
+                    tri,
                     &self.clipping_polygons[0],
                 );
                 let mut fragments = self.inverse_vertices.as_slice();
@@ -579,18 +574,8 @@ impl SkeletonClipper {
                 }
             } else {
                 for polygon in &self.clipping_polygons[..self.active_polygons] {
-                    if !clip_triangle(
-                        &mut self.clip_output,
-                        &mut self.scratch,
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        x3,
-                        y3,
-                        polygon,
-                    ) {
-                        emit(&original, true);
+                    if !clip_triangle(&mut self.clip_output, &mut self.scratch, tri, polygon) {
+                        emit(tri.as_flattened(), true);
                         break;
                     }
                     any_clipped = true;
@@ -743,16 +728,10 @@ pub(crate) fn make_convex(polygon: &mut Vec<f32>, sorted: &mut Vec<f32>) {
     polygon.truncate(s.saturating_sub(2));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn clip_triangle(
     out: &mut Vec<f32>,
     scratch: &mut Vec<f32>,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    x3: f32,
-    y3: f32,
+    tri: [[f32; 2]; 3],
     clipping_area: &[f32],
 ) -> bool {
     let mut clipped = false;
@@ -765,7 +744,8 @@ fn clip_triangle(
     };
 
     input.clear();
-    input.extend_from_slice(&[x1, y1, x2, y2, x3, y3, x1, y1]);
+    input.extend_from_slice(tri.as_flattened());
+    input.extend_from_slice(&tri[0]);
     output.clear();
 
     let last = clipping_area.len() - 4;
@@ -864,17 +844,11 @@ fn clip_triangle(
     clipped
 }
 
-#[allow(clippy::too_many_arguments)]
 fn clip_inverse(
     inverse_vertices: &mut Vec<f32>,
     clip_output: &mut Vec<f32>,
     scratch: &mut Vec<f32>,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    x3: f32,
-    y3: f32,
+    tri: [[f32; 2]; 3],
     polygon: &[f32],
 ) {
     inverse_vertices.clear();
@@ -890,7 +864,8 @@ fn clip_inverse(
     };
 
     input.clear();
-    input.extend_from_slice(&[x1, y1, x2, y2, x3, y3, x1, y1]);
+    input.extend_from_slice(tri.as_flattened());
+    input.extend_from_slice(&tri[0]);
     output.clear();
 
     let last = polygon.len() - 4;

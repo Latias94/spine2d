@@ -222,16 +222,7 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
                 return false;
             }
             skeleton.bone_modify_local(bone);
-            apply_one(
-                skeleton,
-                bone,
-                target_x,
-                target_y,
-                pose.compress,
-                pose.stretch,
-                pose.scale_y_mode,
-                pose.mix,
-            );
+            apply_one(skeleton, bone, target_x, target_y, pose);
             true
         }
         (Some(parent), Some(child)) => {
@@ -250,35 +241,27 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             }
             skeleton.bone_modify_local(parent);
             skeleton.bone_modify_local(child);
-            apply_two(
-                skeleton,
-                parent,
-                child,
-                target_x,
-                target_y,
-                pose.bend_direction,
-                pose.softness,
-                pose.stretch,
-                pose.scale_y_mode,
-                pose.mix,
-            );
+            apply_two(skeleton, parent, child, target_x, target_y, pose);
             true
         }
         _ => false,
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_one(
     skeleton: &mut Skeleton,
     bone_index: usize,
     target_x: f32,
     target_y: f32,
-    compress: bool,
-    stretch: bool,
-    scale_y_mode: ScaleYMode,
-    alpha: f32,
+    pose: IkConstraintPose,
 ) {
+    let IkConstraintPose {
+        compress,
+        stretch,
+        scale_y_mode,
+        mix: alpha,
+        ..
+    } = pose;
     if bone_index >= skeleton.bones.len() {
         return;
     }
@@ -387,19 +370,22 @@ fn apply_one(
     applied.shear_y = bp.shear_y;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_two(
     skeleton: &mut Skeleton,
     parent_index: usize,
     child_index: usize,
     target_x: f32,
     target_y: f32,
-    bend_direction: i32,
-    softness: f32,
-    stretch: bool,
-    scale_y_mode: ScaleYMode,
-    alpha: f32,
+    pose: IkConstraintPose,
 ) {
+    let IkConstraintPose {
+        bend_direction,
+        softness,
+        stretch,
+        scale_y_mode,
+        mix: alpha,
+        ..
+    } = pose;
     const EPSILON: f32 = 1.0e-5;
     const PI: f32 = std::f32::consts::PI;
     const RAD_DEG: f32 = 180.0 / PI;
@@ -485,10 +471,11 @@ fn apply_two(
             parent_index,
             target_x,
             target_y,
-            false,
-            stretch,
-            ScaleYMode::None,
-            alpha,
+            IkConstraintPose {
+                compress: false,
+                scale_y_mode: ScaleYMode::None,
+                ..pose
+            },
         );
         let child = skeleton.bones[child_index].applied_mut();
         child.x = cx;

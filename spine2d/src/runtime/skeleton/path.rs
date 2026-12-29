@@ -256,17 +256,12 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
         return false;
     }
 
-    let (rotate_mode, spacing_mode, position_mode, data_offset_rotation) = {
-        let Some(data) = skeleton.data.path_constraints.get(data_index) else {
-            return false;
-        };
-        (
-            data.rotate_mode,
-            data.spacing_mode,
-            data.position_mode,
-            data.offset_rotation,
-        )
+    let Some(data) = skeleton.data.path_constraints.get(data_index) else {
+        return false;
     };
+    let rotate_mode = data.rotate_mode;
+    let spacing_mode = data.spacing_mode;
+    let data_offset_rotation = data.offset_rotation;
 
     let tangents = rotate_mode == RotateMode::Tangent;
     let scale = rotate_mode == RotateMode::ChainScale;
@@ -410,20 +405,13 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
             }
         }
 
-        let positions = compute_path_world_positions(
-            skeleton,
-            &mut scratch.positions,
-            &mut scratch.world,
-            &mut scratch.curves,
-            target,
-            path,
-            position_mode,
-            spacing_mode,
-            spaces_count,
-            tangents,
+        compute_path_world_positions(skeleton, &mut scratch, target, path, data, pose.position);
+        let PathConstraintScratch {
+            positions,
+            lengths,
             spaces,
-            pose.position,
-        );
+            ..
+        } = &scratch;
         if positions.len() < 2 {
             break 'applied false;
         }
@@ -548,21 +536,25 @@ pub(super) fn apply(skeleton: &mut Skeleton, constraint_index: usize) -> bool {
     applied
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_path_world_positions<'a>(
+fn compute_path_world_positions(
     skeleton: &Skeleton,
-    positions: &'a mut Vec<f32>,
-    world: &mut Vec<f32>,
-    curves: &mut Vec<f32>,
+    scratch: &mut PathConstraintScratch,
     target_slot_index: usize,
     path: &PathAttachmentData,
-    position_mode: PositionMode,
-    spacing_mode: SpacingMode,
-    spaces_count: usize,
-    tangents: bool,
-    spaces: &[f32],
+    data: &PathConstraintData,
     mut position: f32,
-) -> &'a [f32] {
+) {
+    let PathConstraintScratch {
+        positions,
+        world,
+        curves,
+        spaces,
+        ..
+    } = scratch;
+    let spaces_count = spaces.len();
+    let position_mode = data.position_mode;
+    let spacing_mode = data.spacing_mode;
+    let tangents = data.rotate_mode == RotateMode::Tangent;
     const EPSILON: f32 = 1.0e-5;
     const NONE: i32 = -1;
     const BEFORE: i32 = -2;
@@ -575,7 +567,7 @@ fn compute_path_world_positions<'a>(
     };
     if vertices_length < 6 || spaces_count == 0 {
         positions.clear();
-        return positions.as_slice();
+        return;
     }
 
     let output_len = spaces_count * 3 + 2;
@@ -586,17 +578,17 @@ fn compute_path_world_positions<'a>(
     if !path.constant_speed {
         let lengths = path.lengths.as_slice();
         if lengths.is_empty() {
-            return positions.as_slice();
+            return;
         }
 
         let mut curve_count = (vertices_length / 6) as i32;
         curve_count -= if closed { 1 } else { 2 };
         if curve_count < 0 {
-            return positions.as_slice();
+            return;
         }
         let curve_count_usize = curve_count as usize;
         if curve_count_usize >= lengths.len() {
-            return positions.as_slice();
+            return;
         }
 
         let path_length = lengths[curve_count_usize];
@@ -713,21 +705,14 @@ fn compute_path_world_positions<'a>(
             let ws = world.as_slice();
             add_curve_position(
                 p,
-                ws[0],
-                ws[1],
-                ws[2],
-                ws[3],
-                ws[4],
-                ws[5],
-                ws[6],
-                ws[7],
+                [ws[0], ws[1], ws[2], ws[3], ws[4], ws[5], ws[6], ws[7]],
                 output,
                 i * 3,
                 tangents || (i > 0 && space.abs() < EPSILON),
             );
         }
 
-        return positions.as_slice();
+        return;
     }
 
     let mut curve_count = vertices_length / 6;
@@ -949,22 +934,13 @@ fn compute_path_world_positions<'a>(
 
         add_curve_position(
             p * 0.1,
-            x1,
-            y1,
-            cx1,
-            cy1,
-            cx2,
-            cy2,
-            x2,
-            y2,
+            [x1, y1, cx1, cy1, cx2, cy2, x2, y2],
             output,
             i * 3,
             tangents || (i > 0 && space.abs() < EPSILON),
         );
         i += 1;
     }
-
-    positions.as_slice()
 }
 
 fn add_before_position(p: f32, temp: &[f32], i: usize, output: &mut [f32], o: usize) {
@@ -989,17 +965,9 @@ fn add_after_position(p: f32, temp: &[f32], i: usize, output: &mut [f32], o: usi
     output[o + 2] = r;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn add_curve_position(
     p: f32,
-    x1: f32,
-    y1: f32,
-    cx1: f32,
-    cy1: f32,
-    cx2: f32,
-    cy2: f32,
-    x2: f32,
-    y2: f32,
+    [x1, y1, cx1, cy1, cx2, cy2, x2, y2]: [f32; 8],
     output: &mut [f32],
     o: usize,
     tangents: bool,

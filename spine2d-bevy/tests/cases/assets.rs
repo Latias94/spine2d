@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     render::render_resource::TextureFormat,
 };
-use spine2d::{Error, LoadLimits};
+use spine2d::{Error, LoadLimits, SkeletonData};
 use spine2d_bevy::*;
 use std::{
     io::Cursor,
@@ -49,6 +49,7 @@ pub(super) fn await_asset<A: Asset>(
 ) -> Result<(), Arc<AssetLoadError>> {
     let server = app.world().resource::<AssetServer>().clone();
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut yields = 0;
     loop {
         app.update();
         match server.load_state(handle.id()) {
@@ -60,27 +61,21 @@ pub(super) fn await_asset<A: Asset>(
             Instant::now() < deadline,
             "asset load timed out: {handle:?}"
         );
-        thread::sleep(Duration::from_millis(1));
+        if yields < 32 {
+            yields += 1;
+            thread::yield_now();
+        } else {
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
 /// Minimal Spine 4.3 binary skeleton with a single root bone and empty remaining tables.
 fn binary_skeleton() -> Vec<u8> {
-    let mut bytes = vec![0; 8]; // hash
-    bytes.push(7); // string length + 1
-    bytes.extend(b"4.3.00");
-    for value in [0.0_f32, 0.0, 0.0, 0.0, 100.0] {
-        bytes.extend(value.to_be_bytes());
-    }
-    bytes.extend([0, 0, 1, 5]); // nonessential, string table, bone count, name length
-    bytes.extend(b"root");
-    for value in [0.0_f32, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0] {
-        bytes.extend(value.to_be_bytes());
-    }
-    bytes.push(0); // inherit
-    bytes.extend(0.0_f32.to_be_bytes()); // length
-    bytes.extend([0, 0, 0, 0, 0, 0, 0]); // skin required, slots, constraints, default skin, skins, events, animations
-    bytes
+    SkeletonData::from_json_str(r#"{"skeleton":{"spine":"4.3.00"},"bones":[{"name":"root"}]}"#)
+        .unwrap()
+        .to_skel_bytes()
+        .unwrap()
 }
 
 #[test]

@@ -189,16 +189,8 @@ impl SkeletonRenderer {
                         );
                         let atlas_region_opt = atlas.and_then(|a| a.find_region(attachment_path));
 
-                        let local = region_local_vertices_with_atlas_region(
-                            region.x,
-                            region.y,
-                            region.rotation,
-                            region.width,
-                            region.height,
-                            region.scale_x,
-                            region.scale_y,
-                            atlas_region_opt,
-                        );
+                        let local =
+                            region_local_vertices_with_atlas_region(region, atlas_region_opt);
                         let world = local.map(|(x, y)| {
                             (
                                 bone.a() * x + bone.b() * y + bone.world_x(),
@@ -212,18 +204,18 @@ impl SkeletonRenderer {
                             .get(slot.data_index())
                             .map_or(BlendMode::Normal, |d| d.blend_mode());
 
-                        let RegionMaterial {
-                            atlas_id,
-                            page_index,
-                            texture_path,
-                            uvs,
-                            premultiplied_alpha,
-                        } = resolve_region_material(
+                        let (key, resolved) = resolve_material(
                             &mut self.fallback_paths,
                             atlas,
                             atlas_region_opt,
                             attachment_path,
+                            blend,
                         );
+                        let uvs = resolved.map_or(
+                            [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
+                            |(region, _)| atlas_region_uvs_for_region_attachment(region),
+                        );
+                        let premultiplied_alpha = key.premultiplied_alpha;
 
                         let light_unpma = multiply_rgba(
                             multiply_rgba(skeleton.color(), slot_color),
@@ -261,17 +253,7 @@ impl SkeletonRenderer {
                                     dark_color,
                                 },
                             ];
-                            append_batch(
-                                out,
-                                &self.options,
-                                atlas_id,
-                                page_index,
-                                texture_path,
-                                blend,
-                                premultiplied_alpha,
-                                &quad,
-                                &[0_u32, 1, 2, 2, 3, 0],
-                            );
+                            append_batch(out, &self.options, key, &quad, &[0_u32, 1, 2, 2, 3, 0]);
                         } else {
                             let positions: [f32; 8] = [
                                 world[0].0, world[0].1, world[1].0, world[1].1, world[2].0,
@@ -289,11 +271,7 @@ impl SkeletonRenderer {
                                 out,
                                 &self.options,
                                 &self.clipper,
-                                atlas_id,
-                                page_index,
-                                texture_path,
-                                blend,
-                                premultiplied_alpha,
+                                key,
                                 color,
                                 dark_color,
                             );
@@ -365,13 +343,14 @@ impl SkeletonRenderer {
                             &mut self.path_buf,
                         );
 
-                        let MeshMaterial {
-                            atlas_id,
-                            page_index,
-                            texture_path,
-                            region_and_page: atlas_region_and_page,
-                            premultiplied_alpha: pma,
-                        } = resolve_mesh_material(&mut self.fallback_paths, atlas, attachment_path);
+                        let (key, atlas_region_and_page) = resolve_material(
+                            &mut self.fallback_paths,
+                            atlas,
+                            atlas.and_then(|a| a.find_region(attachment_path)),
+                            attachment_path,
+                            blend,
+                        );
+                        let pma = key.premultiplied_alpha;
 
                         let light_unpma =
                             multiply_rgba(multiply_rgba(skeleton.color(), slot_color), mesh.color);
@@ -419,11 +398,7 @@ impl SkeletonRenderer {
                                 out,
                                 &self.options,
                                 base,
-                                atlas_id,
-                                page_index,
-                                texture_path,
-                                blend,
-                                pma,
+                                key,
                                 &mesh.geometry.triangles,
                             );
                         } else {
@@ -448,11 +423,7 @@ impl SkeletonRenderer {
                                 out,
                                 &self.options,
                                 &self.clipper,
-                                atlas_id,
-                                page_index,
-                                texture_path,
-                                blend,
-                                pma,
+                                key,
                                 color,
                                 dark_color,
                             );
@@ -508,104 +479,55 @@ fn shared_path(paths: &mut HashSet<Arc<str>>, path: &str) -> Arc<str> {
     shared
 }
 
-struct RegionMaterial {
-    atlas_id: Option<AtlasId>,
-    page_index: Option<usize>,
-    texture_path: Arc<str>,
-    uvs: [[f32; 2]; 4],
-    premultiplied_alpha: bool,
-}
-
-struct MeshMaterial<'a> {
-    atlas_id: Option<AtlasId>,
-    page_index: Option<usize>,
-    texture_path: Arc<str>,
-    region_and_page: Option<(&'a AtlasRegion, &'a AtlasPage)>,
-    premultiplied_alpha: bool,
-}
-
-#[inline]
-fn resolve_region_material(
-    paths: &mut HashSet<Arc<str>>,
-    atlas: Option<&Atlas>,
-    atlas_region_opt: Option<&AtlasRegion>,
-    fallback_path: &str,
-) -> RegionMaterial {
-    const FALLBACK_UVS: [[f32; 2]; 4] = [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]];
-    if let (Some(atlas), Some(atlas_region)) = (atlas, atlas_region_opt) {
-        let page_idx = atlas_region.page();
-        if let Some(page) = atlas.pages().get(page_idx)
-            && page.width > 0
-            && page.height > 0
-        {
-            let path = atlas
-                .page_path_arc(page_idx)
-                .cloned()
-                .unwrap_or_else(|| shared_path(paths, page.texture_path.as_str()));
-            return RegionMaterial {
-                atlas_id: Some(atlas.id()),
-                page_index: Some(page_idx),
-                texture_path: path,
-                uvs: atlas_region_uvs_for_region_attachment(atlas_region),
-                premultiplied_alpha: page.pma,
-            };
-        }
-    }
-    RegionMaterial {
-        atlas_id: None,
-        page_index: None,
-        texture_path: shared_path(paths, fallback_path),
-        uvs: FALLBACK_UVS,
-        premultiplied_alpha: false,
-    }
-}
-
-#[inline]
-fn resolve_mesh_material<'a>(
-    paths: &mut HashSet<Arc<str>>,
-    atlas: Option<&'a Atlas>,
-    attachment_path: &str,
-) -> MeshMaterial<'a> {
-    if let Some(atlas) = atlas
-        && let Some(atlas_region) = atlas.find_region(attachment_path)
-    {
-        let page_idx = atlas_region.page();
-        if let Some(page) = atlas.pages().get(page_idx)
-            && page.width > 0
-            && page.height > 0
-        {
-            let path = atlas
-                .page_path_arc(page_idx)
-                .cloned()
-                .unwrap_or_else(|| shared_path(paths, page.texture_path.as_str()));
-            return MeshMaterial {
-                atlas_id: Some(atlas.id()),
-                page_index: Some(page_idx),
-                texture_path: path,
-                region_and_page: Some((atlas_region, page)),
-                premultiplied_alpha: page.pma,
-            };
-        }
-    }
-    MeshMaterial {
-        atlas_id: None,
-        page_index: None,
-        texture_path: shared_path(paths, attachment_path),
-        region_and_page: None,
-        premultiplied_alpha: false,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_clipped_batch(
-    out: &mut DrawList,
-    options: &DrawListOptions,
-    clipper: &SkeletonClipper,
+struct DrawKey {
     atlas_id: Option<AtlasId>,
     page_index: Option<usize>,
     texture_path: Arc<str>,
     blend: BlendMode,
     premultiplied_alpha: bool,
+}
+
+#[inline]
+fn resolve_material<'a>(
+    paths: &mut HashSet<Arc<str>>,
+    atlas: Option<&'a Atlas>,
+    region: Option<&'a AtlasRegion>,
+    attachment_path: &str,
+    blend: BlendMode,
+) -> (DrawKey, Option<(&'a AtlasRegion, &'a AtlasPage)>) {
+    if let (Some(atlas), Some(region)) = (atlas, region)
+        && let Some(page) = atlas.pages().get(region.page())
+        && page.width > 0
+        && page.height > 0
+    {
+        let page_index = region.page();
+        let key = DrawKey {
+            atlas_id: Some(atlas.id()),
+            page_index: Some(page_index),
+            texture_path: atlas
+                .page_path_arc(page_index)
+                .cloned()
+                .unwrap_or_else(|| shared_path(paths, page.texture_path.as_str())),
+            blend,
+            premultiplied_alpha: page.pma,
+        };
+        return (key, Some((region, page)));
+    }
+    let key = DrawKey {
+        atlas_id: None,
+        page_index: None,
+        texture_path: shared_path(paths, attachment_path),
+        blend,
+        premultiplied_alpha: false,
+    };
+    (key, None)
+}
+
+fn append_clipped_batch(
+    out: &mut DrawList,
+    options: &DrawListOptions,
+    clipper: &SkeletonClipper,
+    key: DrawKey,
     color: [f32; 4],
     dark_color: [f32; 4],
 ) {
@@ -627,28 +549,13 @@ fn append_clipped_batch(
             dark_color,
         });
     }
-    append_indices_and_draw(
-        out,
-        options,
-        base,
-        atlas_id,
-        page_index,
-        texture_path,
-        blend,
-        premultiplied_alpha,
-        idx,
-    );
+    append_indices_and_draw(out, options, base, key, idx);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn append_batch(
     out: &mut DrawList,
     options: &DrawListOptions,
-    atlas_id: Option<AtlasId>,
-    page_index: Option<usize>,
-    texture_path: Arc<str>,
-    blend: BlendMode,
-    premultiplied_alpha: bool,
+    key: DrawKey,
     vertices: &[Vertex],
     indices: &[u32],
 ) {
@@ -657,17 +564,7 @@ fn append_batch(
     }
     let base = out.vertices.len() as u32;
     out.vertices.extend_from_slice(vertices);
-    append_indices_and_draw(
-        out,
-        options,
-        base,
-        atlas_id,
-        page_index,
-        texture_path,
-        blend,
-        premultiplied_alpha,
-        indices,
-    );
+    append_indices_and_draw(out, options, base, key, indices);
 }
 
 #[inline]
@@ -679,22 +576,24 @@ fn pack_rgba8(color: [f32; 4]) -> u32 {
     (a << 24) | (r << 16) | (g << 8) | b
 }
 
-#[allow(clippy::too_many_arguments)]
 fn append_indices_and_draw(
     out: &mut DrawList,
     options: &DrawListOptions,
     base: u32,
-    atlas_id: Option<AtlasId>,
-    page_index: Option<usize>,
-    texture_path: Arc<str>,
-    blend: BlendMode,
-    premultiplied_alpha: bool,
+    key: DrawKey,
     indices: &[u32],
 ) {
     if indices.is_empty() {
         return;
     }
 
+    let DrawKey {
+        atlas_id,
+        page_index,
+        texture_path,
+        blend,
+        premultiplied_alpha,
+    } = key;
     let chunk_limit = options.max_indices_per_draw.map(|max| (max.max(3) / 3) * 3);
     let mut offset = 0usize;
     while offset < indices.len() {
@@ -893,11 +792,13 @@ mod batch_tests {
                     &mut out,
                     &options,
                     0,
-                    None,
-                    None,
-                    Arc::from("a"),
-                    BlendMode::Normal,
-                    false,
+                    DrawKey {
+                        atlas_id: None,
+                        page_index: None,
+                        texture_path: Arc::from("a"),
+                        blend: BlendMode::Normal,
+                        premultiplied_alpha: false,
+                    },
                     &vec![0; count],
                 );
             }

@@ -113,11 +113,10 @@ impl ConstraintRefMut<'_> {
             Self::Slider(c, _) => c.is_active(),
         }
     }
-}
 
-struct OrderedConstraintRefMut<'a> {
-    order: i32,
-    constraint: ConstraintRefMut<'a>,
+    fn order(&self) -> i32 {
+        self.data().order()
+    }
 }
 
 /// Type-specific name lookup for live constraints on [`Skeleton`].
@@ -730,41 +729,28 @@ impl Skeleton {
         );
         constraints.extend(self.ik_constraints.iter_mut().map(|c| {
             let d = &data.ik_constraints[c.data_index];
-            OrderedConstraintRefMut {
-                order: d.order,
-                constraint: ConstraintRefMut::Ik(c, d),
-            }
+            ConstraintRefMut::Ik(c, d)
         }));
         constraints.extend(self.transform_constraints.iter_mut().map(|c| {
             let d = &data.transform_constraints[c.data_index];
-            OrderedConstraintRefMut {
-                order: d.order,
-                constraint: ConstraintRefMut::Transform(c, d),
-            }
+            ConstraintRefMut::Transform(c, d)
         }));
         constraints.extend(self.path_constraints.iter_mut().map(|c| {
             let d = &data.path_constraints[c.data_index];
-            OrderedConstraintRefMut {
-                order: d.order,
-                constraint: ConstraintRefMut::Path(c, d),
-            }
+            ConstraintRefMut::Path(c, d)
         }));
         constraints.extend(self.physics_constraints.iter_mut().map(|c| {
             let d = &data.physics_constraints[c.data_index];
-            OrderedConstraintRefMut {
-                order: d.order,
-                constraint: ConstraintRefMut::Physics(c, d),
-            }
+            ConstraintRefMut::Physics(c, d)
         }));
         constraints.extend(self.slider_constraints.iter_mut().map(|c| {
             let d = &data.slider_constraints[c.data_index];
-            OrderedConstraintRefMut {
-                order: d.order,
-                constraint: ConstraintRefMut::Slider(c, d),
-            }
+            ConstraintRefMut::Slider(c, d)
         }));
-        constraints.sort_by_key(|entry| entry.order);
-        constraints.into_iter().map(|e| e.constraint).collect()
+        if !constraints.is_sorted_by_key(ConstraintRefMut::order) {
+            constraints.sort_by_key(ConstraintRefMut::order);
+        }
+        constraints
     }
 
     /// Rebuilds the world update order and recomputes active items from the current skin and

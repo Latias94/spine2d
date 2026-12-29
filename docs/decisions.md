@@ -1,6 +1,7 @@
 # Architecture Decisions
 
 These decisions describe the v0.6.0 workspace and the contract for future Spine 4.3 parity work.
+For implementation examples and a pre-ship checklist, see [Host Integration Best Practices](host-integration.md).
 
 ## 0. Upstream Source-of-Truth & Named Deviations
 
@@ -26,7 +27,7 @@ The [upstream audit](upstream-audit-4.3-latest.md) records U1–U7 and the corre
 | `spine2d-bevy` | Bevy 0.20 asset loading, instance lifecycle, ECS systems, control components, events and 2D materials. |
 | `spine2d-web` | Unpublished WebAssembly viewer, browser input and asset fetching, surface management and WebGPU/WebGL2 selection. |
 
-Rust 1.98 and the 2024 edition are the shared build contract. Native targets and `wasm32-unknown-unknown` use the Rust implementation directly. The core accepts `&str` and `&[u8]` inputs and leaves file, network, GPU and engine operations to hosts. `#![forbid(unsafe_code)]` is enforced by the core and wgpu libraries.
+Rust 1.98 and the 2024 edition are the shared build contract. Native targets and `wasm32-unknown-unknown` use the Rust implementation directly. The core accepts `&str` and `&[u8]` inputs and leaves file, network, GPU and engine operations to hosts. All four libraries enforce `#![forbid(unsafe_code)]`.
 
 ## 2. Shared asset ownership and local identities
 

@@ -97,17 +97,20 @@ pub(crate) fn compute_attachment_world_vertices(
 
 /// Computes the 4 local region corners in upstream order `[BR, BL, UL, UR]`, incorporating atlas
 /// trim offsets when `atlas_region` is provided.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn region_local_vertices_with_atlas_region(
-    attachment_x: f32,
-    attachment_y: f32,
-    rotation_degrees: f32,
-    width: f32,
-    height: f32,
-    scale_x: f32,
-    scale_y: f32,
+    region: &RegionAttachmentData,
     atlas_region: Option<&AtlasRegion>,
 ) -> [(f32, f32); 4] {
+    let RegionAttachmentData {
+        x: attachment_x,
+        y: attachment_y,
+        rotation: rotation_degrees,
+        width,
+        height,
+        scale_x,
+        scale_y,
+        ..
+    } = *region;
     let (region_scale_x, region_scale_y) = if let Some(r) = atlas_region {
         let ow = r.original_width().max(1) as f32;
         let oh = r.original_height().max(1) as f32;
@@ -165,16 +168,7 @@ pub(crate) fn region_world_vertices(
     bone: &Bone,
     atlas_region: Option<&AtlasRegion>,
 ) -> [f32; 8] {
-    let local = region_local_vertices_with_atlas_region(
-        region.x,
-        region.y,
-        region.rotation,
-        region.width,
-        region.height,
-        region.scale_x,
-        region.scale_y,
-        atlas_region,
-    );
+    let local = region_local_vertices_with_atlas_region(region, atlas_region);
     let mut out = [0.0f32; 8];
     for (i, (x, y)) in local.into_iter().enumerate() {
         out[i * 2] = bone.a * x + bone.b * y + bone.world_x;

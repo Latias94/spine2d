@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Browser viewer for Spine 4.3 exports built on `spine2d-wgpu`.
 //!
 //! On WebAssembly, the viewer tries WebGPU first and falls back to WebGL2 on a backend

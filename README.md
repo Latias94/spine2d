@@ -26,7 +26,7 @@ Version **0.6.0** targets [Spine 4.3@`75a8048c`](https://github.com/EsotericSoft
 ## Why `spine2d` v0.6?
 
 - **Verified Spine 4.3 parity.** Implements JSON & binary `.skel`, skins & linked meshes, attachment sequences, deformation, draw-order folders, two-color tinting, clipping, and all five constraints (IK, Transform, Path, Physics, Slider). Verified against **358 recorded `spine-cpp@75a8048c` pose and render oracle goldens** plus U1–U7 behavioral regressions. See the [parity matrix](https://github.com/Latias94/spine2d/blob/main/docs/parity.md) and [upstream audit](https://github.com/Latias94/spine2d/blob/main/docs/upstream-audit-4.3-latest.md).
-- **Safe & concurrent by construction.** `#![forbid(unsafe_code)]` across `spine2d`, `spine2d-wgpu`, and `spine2d-bevy`. All primary data, runtime, renderer, and bounds types are compile-time asserted `Send + Sync`. Share immutable `Arc<SkeletonData>` and `Arc<Atlas>` across threads with independent per-skeleton `y_down` conventions.
+- **Safe & concurrent by construction.** `#![forbid(unsafe_code)]` across `spine2d`, `spine2d-wgpu`, `spine2d-bevy`, and `spine2d-web`. All primary data, runtime, renderer, and bounds types are compile-time asserted `Send + Sync`. Share immutable `Arc<SkeletonData>` and `Arc<Atlas>` across threads with independent per-skeleton `y_down` conventions.
 - **Zero steady-state heap allocations.** After warm-up, the core `update → apply → update_world_transform → render` loop performs **0 heap allocations** (measured across 200+ frames on embedded fixtures, alternating atlases/string events, and official Spineboy/Tank/Snowglobe exports).
 - **Bounded & validated loading.** Unified `LoadLimits` caps raw input sizes, decoded payload budgets, tables, geometry, timelines, sequences, and linked-mesh depth; `SkeletonData::validate()` runs automatically on load, and `SkeletonDataId` / `AtlasId` reject mismatched bindings.
 
@@ -53,6 +53,8 @@ Measured on official Spine 4.3 JSON exports over 500 steady-state frames (`updat
 | `spine2d-wgpu/{json,binary,webgl}` | Forwards core loaders and enables `wgpu/webgl` for WebGL2. Automatically enables `spine2d/bytemuck` and re-exports `spine2d_wgpu::wgpu`. |
 
 ## Quick Start
+
+See [Host Integration Best Practices](https://github.com/Latias94/spine2d/blob/main/docs/host-integration.md) for asset cooking, event capture, hot reload, GPU blending, and hit-testing.
 
 ### 1. Core Runtime (`spine2d`)
 

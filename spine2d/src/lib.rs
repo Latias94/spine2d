@@ -97,6 +97,8 @@
 //! ```
 //!
 //! Run the full example with `cargo run -p spine2d --example quickstart --features json`.
+//! See [Host Integration Best Practices](https://github.com/Latias94/spine2d/blob/main/docs/host-integration.md)
+//! for command-phase events, physics movement, hot reload, and the GPU rendering contract.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
