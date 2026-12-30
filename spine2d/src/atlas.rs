@@ -69,6 +69,76 @@ impl Atlas {
         &self.regions
     }
 
+    /// Returns the first region index matching a name in O(1) time.
+    pub fn find_region_index(&self, name: &str) -> Option<usize> {
+        self.region_index.get(name).copied()
+    }
+
+    /// Returns the region at an index, if it exists.
+    pub fn region(&self, index: usize) -> Option<&AtlasRegion> {
+        self.regions.get(index)
+    }
+
+    /// Returns the region indices belonging to a page in atlas order.
+    pub fn page_region_indices(&self, page_index: usize) -> &[usize] {
+        self.page_regions.get(page_index).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns whether any page still needs its image dimensions resolved.
+    pub fn has_unresolved_page_sizes(&self) -> bool {
+        self.pages
+            .iter()
+            .any(|page| page.width == 0 || page.height == 0)
+    }
+
+    /// Validates this already parsed atlas against the supplied limits.
+    pub fn check_limits(&self, limits: &LoadLimits) -> Result<(), Error> {
+        let mut budget = LoadBudget::new(*limits);
+        budget.check_count(
+            "max_atlas_pages",
+            self.pages.len(),
+            limits.max_atlas_pages,
+            "atlas pages",
+        )?;
+        budget.check_count(
+            "max_atlas_regions",
+            self.regions.len(),
+            limits.max_atlas_regions,
+            "atlas regions",
+        )?;
+
+        for page in &self.pages {
+            budget.charge_bytes(std::mem::size_of::<AtlasPage>(), "atlas page")?;
+            budget.charge_bytes(
+                page.name.len() + page.texture_path.len(),
+                "atlas page names",
+            )?;
+            for (key, value) in &page.custom_fields {
+                budget.charge_bytes(
+                    std::mem::size_of::<(String, String)>() + key.len() + value.len(),
+                    "atlas page custom field",
+                )?;
+            }
+        }
+        for region in &self.regions {
+            budget.charge_bytes(
+                std::mem::size_of::<AtlasRegion>() + region.name.len(),
+                "atlas region",
+            )?;
+            for name in &region.custom_names {
+                budget.charge_bytes(
+                    std::mem::size_of::<String>() + name.len(),
+                    "atlas region custom field",
+                )?;
+            }
+            budget.charge_bytes(
+                region.custom_values.len() * std::mem::size_of::<f32>(),
+                "atlas region custom field values",
+            )?;
+        }
+        Ok(())
+    }
+
     /// Reports whether the region V coordinates are flipped relative to the atlas file.
     pub fn is_v_flipped(&self) -> bool {
         self.v_flipped
@@ -407,6 +477,47 @@ impl AtlasRegion {
         self.v2
     }
 
+    /// Returns normalized `[u_min, v_min, u_max, v_max]` UV bounds for the packed region on its
+    /// atlas page, always ordered with `u_min <= u_max` and `v_min <= v_max` in the atlas's
+    /// current V convention (including after [`Atlas::flip_v`]).
+    ///
+    /// Requires the containing page to have resolved nonzero pixel dimensions
+    /// (`!atlas.has_unresolved_page_sizes()`); when a page omits `size:`, UVs remain unnormalized
+    /// placeholders until [`Atlas::set_page_size`] is called.
+    pub fn uv_bounds(&self) -> [f32; 4] {
+        [
+            self.u.min(self.u2),
+            self.v.min(self.v2),
+            self.u.max(self.u2),
+            self.v.max(self.v2),
+        ]
+    }
+
+    /// Returns UV bounds inset inward by the requested number of page texels for safe bilinear or
+    /// normal-map clamping on multi-region atlas pages.
+    ///
+    /// If `page.width == 0 || page.height == 0` (unresolved page size), or `inset_texels` is
+    /// non-finite or non-positive, returns [`Self::uv_bounds`] unchanged. When the inset exceeds
+    /// half the region span (for example on a `1×1` texel region), that axis collapses cleanly to
+    /// its midpoint so `u_min <= u_max` and `v_min <= v_max` always hold.
+    pub fn uv_bounds_inset(&self, page: &AtlasPage, inset_texels: f32) -> [f32; 4] {
+        let bounds = self.uv_bounds();
+        if page.width == 0 || page.height == 0 || !inset_texels.is_finite() || inset_texels <= 0.0 {
+            return bounds;
+        }
+
+        let inset_u = inset_texels / page.width as f32;
+        let inset_v = inset_texels / page.height as f32;
+        let u_mid = (bounds[0] + bounds[2]) * 0.5;
+        let v_mid = (bounds[1] + bounds[3]) * 0.5;
+        [
+            (bounds[0] + inset_u).min(u_mid),
+            (bounds[1] + inset_v).min(v_mid),
+            (bounds[2] - inset_u).max(u_mid),
+            (bounds[3] - inset_v).max(v_mid),
+        ]
+    }
+
     /// Returns the packed region width in pixels, equal to [`Self::packed_width`].
     pub fn region_width(&self) -> u32 {
         self.region_width
@@ -431,7 +542,7 @@ fn parse_atlas(input: &str, limits: &LoadLimits) -> Result<Atlas, Error> {
             region.original_width = region.packed_width;
             region.original_height = region.packed_height;
         }
-        if region.degrees == 90 {
+        if matches!(region.degrees, 90 | 270) {
             std::mem::swap(&mut region.packed_width, &mut region.packed_height);
         }
         if region.x.checked_add(region.packed_width).is_none()
@@ -893,5 +1004,157 @@ head
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn atlas_region_indices_sizes_and_uv_bounds_are_stable() {
+        let mut atlas = r#"
+page.png
+size: 100,200
+custom: page-value
+small
+  xy: 10,20
+  size: 1,1
+rotated
+  rotate: 90
+  xy: 30,40
+  size: 20,10
+  custom: 1,2
+"#
+        .parse::<Atlas>()
+        .unwrap();
+
+        assert_eq!(atlas.find_region_index("small"), Some(0));
+        assert_eq!(atlas.region(0).map(AtlasRegion::name), Some("small"));
+        assert_eq!(atlas.page_region_indices(0), &[0, 1]);
+        assert!(atlas.page_region_indices(1).is_empty());
+        assert!(!atlas.has_unresolved_page_sizes());
+        atlas.check_limits(&LoadLimits::default()).unwrap();
+
+        let small = atlas.region(0).unwrap();
+        assert_eq!(small.uv_bounds(), [0.1, 0.1, 0.11, 0.105]);
+        let inset = small.uv_bounds_inset(&atlas.pages()[0], 0.5);
+        assert!(
+            inset
+                .into_iter()
+                .zip([0.105, 0.1025, 0.105, 0.1025])
+                .all(|(actual, expected)| (actual - expected).abs() <= 1.0e-6)
+        );
+        let collapsed = small.uv_bounds_inset(&atlas.pages()[0], 2.0);
+        assert!(
+            collapsed
+                .into_iter()
+                .zip([0.105, 0.1025, 0.105, 0.1025])
+                .all(|(actual, expected)| (actual - expected).abs() <= 1.0e-6)
+        );
+        assert_eq!(
+            small.uv_bounds_inset(&atlas.pages()[0], -1.0),
+            small.uv_bounds()
+        );
+        assert_eq!(
+            small.uv_bounds_inset(&atlas.pages()[0], f32::NAN),
+            small.uv_bounds()
+        );
+
+        let before_flip = atlas.region(1).unwrap().uv_bounds();
+        atlas.flip_v();
+        let after_flip = atlas.region(1).unwrap().uv_bounds();
+        assert!(after_flip[0] <= after_flip[2] && after_flip[1] <= after_flip[3]);
+        assert!(
+            after_flip
+                .into_iter()
+                .zip([
+                    before_flip[0],
+                    1.0 - before_flip[3],
+                    before_flip[2],
+                    1.0 - before_flip[1],
+                ])
+                .all(|(actual, expected)| (actual - expected).abs() <= 1.0e-6)
+        );
+        // Flipping V twice restores the exact original UV bounds.
+        atlas.flip_v();
+        assert!(
+            atlas
+                .region(1)
+                .unwrap()
+                .uv_bounds()
+                .into_iter()
+                .zip(before_flip)
+                .all(|(actual, expected)| (actual - expected).abs() <= 1.0e-6)
+        );
+
+        let unresolved = "page.png\nregion\n  bounds: 0,0,1,1\n"
+            .parse::<Atlas>()
+            .unwrap();
+        assert!(unresolved.has_unresolved_page_sizes());
+        let region = unresolved.region(0).unwrap();
+        assert_eq!(
+            region.uv_bounds_inset(&unresolved.pages()[0], 0.5),
+            region.uv_bounds()
+        );
+    }
+
+    #[test]
+    fn atlas_check_limits_rechecks_decoded_bytes() {
+        let atlas = "page.png\nsize: 32,32\nregion\n  bounds: 0,0,4,4\n"
+            .parse::<Atlas>()
+            .unwrap();
+        let limits = LoadLimits {
+            max_decoded_bytes: 1,
+            ..LoadLimits::default()
+        };
+        assert!(matches!(
+            atlas.check_limits(&limits),
+            Err(Error::LimitExceeded {
+                limit: "max_decoded_bytes",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn atlas_region_180_and_270_uv_bounds_match_packed_footprint() {
+        let mut atlas = r#"
+page.png
+size: 100,200
+r180
+  rotate: 180
+  xy: 30,40
+  size: 20,10
+r270
+  rotate: 270
+  xy: 30,40
+  size: 20,10
+"#
+        .parse::<Atlas>()
+        .unwrap();
+
+        let r180 = atlas.find_region("r180").unwrap();
+        assert_eq!(r180.packed_size(), [20, 10]);
+        assert!(
+            r180.uv_bounds()
+                .into_iter()
+                .zip([0.3, 0.2, 0.5, 0.25])
+                .all(|(a, b)| (a - b).abs() <= 1.0e-6)
+        );
+
+        let r270 = atlas.find_region("r270").unwrap();
+        assert_eq!(r270.packed_size(), [10, 20]);
+        let before = r270.uv_bounds();
+        assert!(
+            before
+                .into_iter()
+                .zip([0.3, 0.2, 0.4, 0.3])
+                .all(|(a, b)| (a - b).abs() <= 1.0e-6)
+        );
+
+        atlas.flip_v();
+        let flipped = atlas.find_region("r270").unwrap().uv_bounds();
+        assert!(
+            flipped
+                .into_iter()
+                .zip([0.3, 0.7, 0.4, 0.8])
+                .all(|(a, b)| (a - b).abs() <= 1.0e-6)
+        );
     }
 }

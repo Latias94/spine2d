@@ -383,6 +383,20 @@ impl Drop for ListenerGuard<'_> {
 }
 
 impl AnimationState {
+    /// Returns the number of queued event entries currently awaiting drain.
+    ///
+    /// Note that flushing a queued [`AnimationStateEvent::End`] entry dispatches both `End` and
+    /// `Dispose`, and listeners may enqueue additional events during dispatch, so the final number
+    /// of emitted [`AnimationEventRecord`]s can exceed this queue length.
+    pub fn pending_event_count(&self) -> usize {
+        self.event_queue.len()
+    }
+
+    /// Returns whether event dispatch is currently deferred or disabled.
+    pub fn is_queue_deferred(&self) -> bool {
+        self.dispatching || self.defer_depth != 0 || self.manual_queue_disabled
+    }
+
     /// Defers dispatch until this and all enclosing scopes have ended.
     /// Dropping the guard only restores the depth. Pending events remain in FIFO order.
     ///

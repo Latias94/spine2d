@@ -310,3 +310,33 @@ fn command_capture_recycles_entry_buffers_and_fallback_paths() {
     }
     assert_eq!(ALLOCATIONS.replace(None), Some(0));
 }
+
+#[test]
+fn renderer_emit_render_bounds_and_draw_bounds_are_allocation_free() {
+    let data = SkeletonData::from_json_str(SYNTHETIC_RIG).unwrap();
+    let atlas = Atlas::parse(SYNTHETIC_ATLAS).unwrap();
+    let mut skeleton = Skeleton::new(Arc::clone(&data));
+    skeleton.setup_pose();
+    skeleton.update_world_transform(Physics::None);
+    let mut renderer = SkeletonRenderer::new();
+    let mut draws = DrawList::new();
+
+    for _ in 0..16 {
+        renderer.render(&skeleton, Some(&atlas), &mut draws);
+        renderer.emit(&skeleton, Some(&atlas), |part| {
+            black_box(part.vertex_count());
+        });
+        black_box(renderer.render_bounds(&skeleton, Some(&atlas)));
+        black_box(draws.bounds());
+    }
+
+    ALLOCATIONS.set(Some(0));
+    for _ in 0..MEASURED_FRAMES {
+        renderer.emit(&skeleton, Some(&atlas), |part| {
+            black_box((part.slot_index, part.vertex_count(), part.indices.len()));
+        });
+        black_box(renderer.render_bounds(&skeleton, Some(&atlas)));
+        black_box(draws.bounds());
+    }
+    assert_eq!(ALLOCATIONS.replace(None), Some(0));
+}

@@ -210,28 +210,48 @@ impl crate::PointAttachmentData {
 }
 
 impl AttachmentData {
+    /// Computes world vertices into the supplied buffer, reusing its allocation when possible.
+    ///
+    /// Returns `true` for vertex-bearing attachments when `slot_index` and its driving bone are
+    /// valid. Non-vertex attachments (`Region`, `Point`) or out-of-bounds slot/bone indices clear
+    /// `out` and return `false` so stale coordinates are never observed.
+    pub fn compute_world_vertices_into(
+        &self,
+        skeleton: &Skeleton,
+        slot_index: usize,
+        out: &mut Vec<f32>,
+    ) -> bool {
+        let Some(vertices) = self.vertices() else {
+            out.clear();
+            return false;
+        };
+        let Some(slot) = skeleton.slots.get(slot_index) else {
+            out.clear();
+            return false;
+        };
+        if skeleton.bones.get(slot.bone).is_none() {
+            out.clear();
+            return false;
+        }
+        let len = vertices.world_vertices_len();
+        out.resize(len, 0.0);
+        if len != 0 {
+            vertices::compute_attachment_world_vertices(
+                skeleton, slot_index, vertices, 0, len, out, 0, 2,
+            );
+        }
+        true
+    }
+
     /// Computes world vertices for vertex-bearing attachments using the current skeleton pose.
     pub fn compute_world_vertices(
         &self,
         skeleton: &Skeleton,
         slot_index: usize,
     ) -> Option<Vec<f32>> {
-        let vertices = match self {
-            Self::Mesh(a) => &a.geometry.vertices,
-            Self::Path(a) => &a.vertices,
-            Self::BoundingBox(a) => &a.vertices,
-            Self::Clipping(a) => &a.vertices,
-            Self::Region(_) | Self::Point(_) => return None,
-        };
-        let len = vertices.world_vertices_len();
-        if len == 0 {
-            return Some(Vec::new());
-        }
-        let mut out = vec![0.0f32; len];
-        vertices::compute_attachment_world_vertices(
-            skeleton, slot_index, vertices, 0, len, &mut out, 0, 2,
-        );
-        Some(out)
+        let mut out = Vec::new();
+        self.compute_world_vertices_into(skeleton, slot_index, &mut out)
+            .then_some(out)
     }
 }
 

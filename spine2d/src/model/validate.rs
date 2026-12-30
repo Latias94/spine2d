@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::Error;
+use crate::limits::{LoadBudget, LoadLimits};
 
 use super::{
     AttachmentData, BoneTimeline, Curve, FloatFrame, MeshVertices, PathConstraintTimeline,
@@ -182,7 +183,367 @@ fn validate_mesh_vertices(
     Ok(())
 }
 
+fn charge_slice<T>(budget: &mut LoadBudget, values: &[T], context: &str) -> Result<(), Error> {
+    budget.charge_elements::<T>(values.len(), context)
+}
+
+fn charge_string(budget: &mut LoadBudget, value: &str, context: &str) -> Result<(), Error> {
+    budget.charge_bytes(value.len(), context)
+}
+
+fn charge_vertices(
+    budget: &mut LoadBudget,
+    vertices: &MeshVertices,
+    context: &str,
+) -> Result<(), Error> {
+    match vertices {
+        MeshVertices::Unweighted(values) => charge_slice(budget, values, context),
+        MeshVertices::Weighted(values) => {
+            charge_slice(budget, values, context)?;
+            for row in values {
+                charge_slice(budget, row, context)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn charge_timeline(
+    budget: &mut LoadBudget,
+    timeline: &Timeline,
+    seen_event_data: &mut HashSet<usize>,
+    context: &str,
+) -> Result<(), Error> {
+    charge_slice(budget, std::slice::from_ref(timeline), context)?;
+    match timeline {
+        Timeline::Event(t) => {
+            charge_slice(budget, t.events(), context)?;
+            for event in t.events() {
+                let data_ptr = Arc::as_ptr(event.data_arc()) as usize;
+                if seen_event_data.insert(data_ptr) {
+                    charge_slice(budget, std::slice::from_ref(event.data()), context)?;
+                    charge_string(budget, event.data().name(), context)?;
+                    charge_string(budget, event.data().audio_path(), context)?;
+                    charge_string(budget, event.data().setup_pose().string(), context)?;
+                }
+                if !Arc::ptr_eq(event.string_arc(), event.data().setup_pose().string_arc()) {
+                    charge_string(budget, event.string(), context)?;
+                }
+            }
+        }
+        Timeline::SlotAttachment(t) => {
+            charge_slice(budget, &t.frames, context)?;
+            for frame in &t.frames {
+                if let Some(name) = &frame.name {
+                    charge_string(budget, name, context)?;
+                }
+            }
+        }
+        Timeline::Deform(t) => {
+            charge_string(budget, &t.skin, context)?;
+            charge_string(budget, &t.attachment, context)?;
+            charge_slice(budget, &t.frames, context)?;
+            if let Some(values) = &t.setup_vertices {
+                charge_slice(budget, values, context)?;
+            }
+            for frame in &t.frames {
+                charge_slice(budget, &frame.vertices, context)?;
+            }
+        }
+        Timeline::Sequence(t) => {
+            charge_string(budget, &t.skin, context)?;
+            charge_string(budget, &t.attachment, context)?;
+            charge_slice(budget, &t.frames, context)?;
+        }
+        Timeline::Bone(t) => match t {
+            BoneTimeline::Rotate(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::Translate(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::TranslateX(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::TranslateY(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::Scale(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::ScaleX(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::ScaleY(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::Shear(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::ShearX(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::ShearY(t) => charge_slice(budget, &t.frames, context)?,
+            BoneTimeline::Inherit(t) => charge_slice(budget, &t.frames, context)?,
+        },
+        Timeline::SlotColor(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::SlotRgb(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::SlotAlpha(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::SlotRgba2(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::SlotRgb2(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::IkConstraint(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::TransformConstraint(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::PathConstraint(t) => match t {
+            PathConstraintTimeline::Position(t) => charge_slice(budget, &t.frames, context)?,
+            PathConstraintTimeline::Spacing(t) => charge_slice(budget, &t.frames, context)?,
+            PathConstraintTimeline::Mix(t) => charge_slice(budget, &t.frames, context)?,
+        },
+        Timeline::PhysicsConstraint(t) => match t {
+            PhysicsConstraintTimeline::Inertia(t)
+            | PhysicsConstraintTimeline::Strength(t)
+            | PhysicsConstraintTimeline::Damping(t)
+            | PhysicsConstraintTimeline::Mass(t)
+            | PhysicsConstraintTimeline::Wind(t)
+            | PhysicsConstraintTimeline::Gravity(t)
+            | PhysicsConstraintTimeline::Mix(t) => charge_slice(budget, &t.frames, context)?,
+        },
+        Timeline::PhysicsReset(t) => charge_slice(budget, &t.frames, context)?,
+        Timeline::SliderTime(t) | Timeline::SliderMix(t) => {
+            charge_slice(budget, &t.frames, context)?
+        }
+        Timeline::DrawOrder(t) => {
+            charge_slice(budget, &t.frames, context)?;
+            for frame in &t.frames {
+                if let Some(order) = &frame.draw_order_to_setup_index {
+                    charge_slice(budget, order, context)?;
+                }
+            }
+        }
+        Timeline::DrawOrderFolder(t) => {
+            charge_slice(budget, &t.slots, context)?;
+            charge_slice(budget, &t.frames, context)?;
+            for frame in &t.frames {
+                if let Some(order) = &frame.folder_draw_order {
+                    charge_slice(budget, order, context)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl SkeletonData {
+    /// Checks this already-loaded model against host-facing load limits.
+    ///
+    /// Input-size and JSON-depth limits are enforced by the respective loaders. Linked-mesh depth
+    /// is enforced while resolving JSON and binary linked meshes. Atlas page and region limits are
+    /// checked by the atlas loader and [`crate::Atlas::check_limits`].
+    pub fn check_limits(&self, limits: &LoadLimits) -> Result<(), Error> {
+        let mut budget = LoadBudget::new(*limits);
+        limits.check_count(
+            "max_bones",
+            self.bones.len(),
+            limits.max_bones,
+            "skeleton bones",
+        )?;
+        limits.check_count(
+            "max_slots",
+            self.slots.len(),
+            limits.max_slots,
+            "skeleton slots",
+        )?;
+        limits.check_count(
+            "max_skins",
+            self.skins.len(),
+            limits.max_skins,
+            "skeleton skins",
+        )?;
+        limits.check_count(
+            "max_animations",
+            self.animations.len(),
+            limits.max_animations,
+            "skeleton animations",
+        )?;
+
+        charge_string(&mut budget, &self.name, "skeleton name")?;
+        charge_string(
+            &mut budget,
+            self.version().unwrap_or_default(),
+            "skeleton version",
+        )?;
+        charge_string(&mut budget, &self.hash, "skeleton hash")?;
+        charge_string(&mut budget, &self.images_path, "skeleton images path")?;
+        charge_string(&mut budget, &self.audio_path, "skeleton audio path")?;
+        charge_slice(&mut budget, &self.bones, "skeleton bones")?;
+        charge_slice(&mut budget, &self.slots, "skeleton slots")?;
+        charge_slice(&mut budget, &self.skins, "skeleton skins")?;
+        charge_slice(&mut budget, &self.events, "skeleton events")?;
+        charge_slice(&mut budget, &self.animations, "skeleton animations")?;
+
+        for bone in &self.bones {
+            charge_string(&mut budget, &bone.name, "bone name")?;
+            charge_string(&mut budget, &bone.icon, "bone icon")?;
+        }
+        for slot in &self.slots {
+            charge_string(&mut budget, &slot.name, "slot name")?;
+            if let Some(attachment) = &slot.attachment {
+                charge_string(&mut budget, attachment, "slot attachment name")?;
+            }
+        }
+
+        let mut seen_mesh_geometry = HashSet::new();
+        for skin in &self.skins {
+            let attachment_count = skin.attachments().count();
+            limits.check_count(
+                "max_attachments_per_skin",
+                attachment_count,
+                limits.max_attachments_per_skin,
+                &format!("skin '{}' attachments", skin.name()),
+            )?;
+            charge_string(&mut budget, skin.name(), "skin name")?;
+            charge_slice(&mut budget, &skin.bones, "skin bones")?;
+            charge_slice(&mut budget, &skin.constraints, "skin constraints")?;
+            let non_empty_buckets = skin.attachments.values().filter(|b| !b.is_empty()).count();
+            budget.charge_elements::<indexmap::IndexMap<String, Arc<AttachmentData>>>(
+                non_empty_buckets,
+                "skin slot buckets",
+            )?;
+
+            for entry in skin.attachments() {
+                let attachment = entry.attachment();
+                let context = format!("skin '{}' attachment '{}'", skin.name(), attachment.name());
+                charge_string(&mut budget, entry.placeholder(), &context)?;
+                let vertex_count = attachment.vertex_count();
+                limits.check_count(
+                    "max_vertices_per_attachment",
+                    vertex_count,
+                    limits.max_vertices_per_attachment,
+                    &context,
+                )?;
+                charge_slice(&mut budget, std::slice::from_ref(attachment), &context)?;
+                charge_slice(&mut budget, attachment.timeline_slots(), &context)?;
+                charge_string(&mut budget, attachment.name(), &context)?;
+                if let Some(path) = attachment.path() {
+                    charge_string(&mut budget, path, &context)?;
+                }
+                if let Some(sequence) = attachment.sequence()
+                    && sequence.has_path_suffix()
+                {
+                    limits.check_count(
+                        "max_sequence_count",
+                        sequence.count(),
+                        limits.max_sequence_count,
+                        &context,
+                    )?;
+                    limits.check_count(
+                        "max_sequence_digits",
+                        sequence.digits(),
+                        limits.max_sequence_digits,
+                        &context,
+                    )?;
+                }
+                match attachment {
+                    AttachmentData::Mesh(mesh) => {
+                        let geometry_id = Arc::as_ptr(&mesh.geometry) as usize;
+                        if seen_mesh_geometry.insert(geometry_id) {
+                            charge_vertices(&mut budget, &mesh.geometry.vertices, &context)?;
+                            charge_slice(&mut budget, &mesh.geometry.uvs, &context)?;
+                            charge_slice(&mut budget, &mesh.geometry.triangles, &context)?;
+                            charge_slice(&mut budget, &mesh.geometry.edges, &context)?;
+                        }
+                    }
+                    AttachmentData::Path(path) => {
+                        charge_vertices(&mut budget, &path.vertices, &context)?;
+                        charge_slice(&mut budget, &path.lengths, &context)?;
+                    }
+                    AttachmentData::BoundingBox(box_attachment) => {
+                        charge_vertices(&mut budget, &box_attachment.vertices, &context)?;
+                    }
+                    AttachmentData::Clipping(clipping) => {
+                        charge_vertices(&mut budget, &clipping.vertices, &context)?;
+                    }
+                    AttachmentData::Region(_) | AttachmentData::Point(_) => {}
+                }
+            }
+        }
+
+        charge_slice(&mut budget, &self.ik_constraints, "ik constraints")?;
+        charge_slice(
+            &mut budget,
+            &self.transform_constraints,
+            "transform constraints",
+        )?;
+        charge_slice(&mut budget, &self.path_constraints, "path constraints")?;
+        charge_slice(
+            &mut budget,
+            &self.physics_constraints,
+            "physics constraints",
+        )?;
+        charge_slice(&mut budget, &self.slider_constraints, "slider constraints")?;
+        for constraint in &self.ik_constraints {
+            charge_string(&mut budget, &constraint.name, "ik constraint name")?;
+            charge_slice(&mut budget, &constraint.bones, "ik constraint bones")?;
+        }
+        for constraint in &self.transform_constraints {
+            charge_string(&mut budget, &constraint.name, "transform constraint name")?;
+            charge_slice(&mut budget, &constraint.bones, "transform constraint bones")?;
+            charge_slice(
+                &mut budget,
+                &constraint.properties,
+                "transform constraint properties",
+            )?;
+            for property in &constraint.properties {
+                charge_slice(
+                    &mut budget,
+                    &property.to,
+                    "transform constraint property targets",
+                )?;
+            }
+        }
+        for constraint in &self.path_constraints {
+            charge_string(&mut budget, &constraint.name, "path constraint name")?;
+            charge_slice(&mut budget, &constraint.bones, "path constraint bones")?;
+        }
+        for constraint in &self.physics_constraints {
+            charge_string(&mut budget, &constraint.name, "physics constraint name")?;
+        }
+        for constraint in &self.slider_constraints {
+            charge_string(&mut budget, &constraint.name, "slider constraint name")?;
+            if let Some(anim_name) = &constraint.animation_name {
+                charge_string(&mut budget, anim_name, "slider constraint animation name")?;
+            }
+        }
+        let mut seen_event_data = HashSet::with_capacity(self.events.len());
+        for event in &self.events {
+            seen_event_data.insert(Arc::as_ptr(event) as usize);
+            charge_slice(
+                &mut budget,
+                std::slice::from_ref(event.as_ref()),
+                "event definition",
+            )?;
+            charge_string(&mut budget, event.name(), "event name")?;
+            charge_string(&mut budget, event.audio_path(), "event audio path")?;
+            charge_string(
+                &mut budget,
+                event.setup_pose().string(),
+                "event setup string",
+            )?;
+        }
+
+        for animation in &self.animations {
+            charge_slice(
+                &mut budget,
+                std::slice::from_ref(animation.as_ref()),
+                "animation definition",
+            )?;
+            charge_string(&mut budget, animation.name(), "animation name")?;
+            charge_slice(&mut budget, animation.bones(), "animation affected bones")?;
+            limits.check_count(
+                "max_timelines_per_animation",
+                animation.timelines().len(),
+                limits.max_timelines_per_animation,
+                &format!("animation '{}' timelines", animation.name()),
+            )?;
+            for timeline in animation.timelines() {
+                limits.check_count(
+                    "max_frames_per_timeline",
+                    timeline.frame_count(),
+                    limits.max_frames_per_timeline,
+                    &format!("animation '{}' timeline", animation.name()),
+                )?;
+                charge_timeline(
+                    &mut budget,
+                    timeline,
+                    &mut seen_event_data,
+                    "animation timeline",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Validates structural, topological, and numeric invariants of this [`SkeletonData`].
     ///
     /// Invoked automatically by JSON and binary loaders before returning an `Arc<SkeletonData>`,

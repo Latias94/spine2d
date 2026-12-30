@@ -766,8 +766,8 @@ impl AttachmentData {
         }
     }
 
-    #[cfg(any(feature = "json", feature = "binary"))]
-    pub(crate) fn sequence(&self) -> Option<&SequenceDef> {
+    /// Returns the sequence definition for region and mesh attachments.
+    pub fn sequence(&self) -> Option<&SequenceDef> {
         match self {
             Self::Region(a) => Some(&a.sequence),
             Self::Mesh(a) => Some(&a.sequence),
@@ -778,6 +778,31 @@ impl AttachmentData {
     #[cfg(any(feature = "json", feature = "binary"))]
     pub(crate) fn sequence_id(&self) -> Option<u32> {
         self.sequence().map(SequenceDef::id)
+    }
+
+    /// Returns the atlas path for textured attachments.
+    pub fn path(&self) -> Option<&str> {
+        match self {
+            Self::Region(a) => Some(a.path()),
+            Self::Mesh(a) => Some(a.path()),
+            Self::Point(_) | Self::Path(_) | Self::BoundingBox(_) | Self::Clipping(_) => None,
+        }
+    }
+
+    /// Returns setup vertices for attachments that carry vertex geometry.
+    pub fn vertices(&self) -> Option<&MeshVertices> {
+        match self {
+            Self::Mesh(a) => Some(a.vertices()),
+            Self::Path(a) => Some(a.vertices()),
+            Self::BoundingBox(a) => Some(a.vertices()),
+            Self::Clipping(a) => Some(a.vertices()),
+            Self::Region(_) | Self::Point(_) => None,
+        }
+    }
+
+    /// Returns the number of setup vertices, or zero for non-vertex attachments.
+    pub fn vertex_count(&self) -> usize {
+        self.vertices().map_or(0, MeshVertices::vertex_count)
     }
 
     pub(crate) fn copy_for_skin(&self, new_attachment_id: u32) -> Self {

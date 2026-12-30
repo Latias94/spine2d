@@ -12,6 +12,332 @@ fn assert_approx(actual: f32, expected: f32) {
 }
 
 #[test]
+fn emit_reconstructs_clipped_pma_dark_geometry() {
+    let data = SkeletonData::from_json_str(
+        r#"
+{
+  "skeleton": { "spine": "4.3.00" },
+  "bones": [ { "name": "root" } ],
+  "slots": [
+    { "name": "clip", "bone": "root", "attachment": "mask" },
+    { "name": "mesh", "bone": "root", "attachment": "fabric", "dark": "808080" }
+  ],
+  "skins": {
+    "default": {
+      "clip": { "mask": { "type": "clipping", "end": "mesh", "vertexCount": 6,
+        "vertices": [-1,-1, 3,-1, 3,3, 1,3, 1,-1, -1,3] } },
+      "mesh": { "fabric": { "type": "mesh", "path": "fabric",
+        "uvs": [0,0, 1,0, 1,1, 0,1],
+        "vertices": [0,0, 2,0, 2,2, 0,2], "triangles": [0,1,2, 2,3,0] } }
+    }
+  },
+  "animations": {}
+}
+"#,
+    )
+    .unwrap();
+    let mut skeleton = crate::Skeleton::new(data);
+    skeleton.setup_pose();
+    skeleton.update_world_transform(crate::Physics::None);
+    let atlas = r#"page.png
+size: 16,16
+pma: true
+fabric
+  bounds: 0,0,8,8
+"#
+    .parse::<Atlas>()
+    .unwrap();
+
+    let mut renderer = SkeletonRenderer::new();
+    let mut expected = crate::DrawList::default();
+    renderer.render(&skeleton, Some(&atlas), &mut expected);
+
+    let mut actual = crate::DrawList::default();
+    renderer.emit(&skeleton, Some(&atlas), |part| {
+        let base = actual.vertices.len() as u32;
+        for (&position, &uv) in part.positions.iter().zip(part.uvs.iter()) {
+            actual.vertices.push(crate::Vertex {
+                position,
+                uv,
+                color: part.color,
+                dark_color: part.dark_color,
+            });
+        }
+        let first_index = actual.indices.len();
+        actual
+            .indices
+            .extend(part.indices.iter().map(|index| base + *index));
+        actual.draws.push(crate::Draw {
+            atlas_id: part.atlas_id,
+            page_index: part.page_index,
+            texture_path: part.texture_path.clone(),
+            blend: part.blend,
+            premultiplied_alpha: part.premultiplied_alpha,
+            first_index,
+            index_count: part.indices.len(),
+        });
+    });
+
+    assert_eq!(actual, expected);
+    assert_eq!(expected.draws.len(), 1);
+    assert!(
+        expected
+            .vertices
+            .iter()
+            .all(|vertex| vertex.dark_color[3] == 1.0)
+    );
+    assert!(expected.vertices.iter().all(|vertex| vertex.color[3] > 0.0));
+}
+
+#[test]
+fn draw_and_renderer_bounds_match_skeleton_render_bounds() {
+    let data = SkeletonData::from_json_str(
+        r#"
+{
+  "skeleton": { "spine": "4.3.00" },
+  "bones": [ { "name": "root" } ],
+  "slots": [ { "name": "slot0", "bone": "root", "attachment": "head" } ],
+  "skins": { "default": { "slot0": {
+    "head": { "type": "region", "path": "head", "x": 1, "y": 2, "width": 4, "height": 6 }
+  } } },
+  "animations": {}
+}
+"#,
+    )
+    .unwrap();
+    let mut skeleton = crate::Skeleton::new(data);
+    skeleton.setup_pose();
+    skeleton.update_world_transform(crate::Physics::None);
+    let atlas = r#"page.png
+size: 32,32
+head
+  bounds: 0,0,8,8
+"#
+    .parse::<Atlas>()
+    .unwrap();
+    let mut renderer = SkeletonRenderer::new();
+    let mut draw_list = crate::DrawList::default();
+    renderer.render(&skeleton, Some(&atlas), &mut draw_list);
+    let mut clipper = crate::SkeletonClipper::new();
+
+    assert_eq!(
+        draw_list.bounds(),
+        skeleton.render_bounds(Some(&atlas), &mut clipper)
+    );
+    assert_eq!(
+        renderer.render_bounds(&skeleton, Some(&atlas)),
+        skeleton.render_bounds(Some(&atlas), &mut clipper)
+    );
+}
+
+#[test]
+fn region_attachment_uvs_and_bounds_match_mesh_for_all_four_rotations() {
+    for degrees in [0, 90, 180, 270] {
+        let mut atlas = format!(
+            "page.png\nsize: 100,200\nimg\n  rotate: {degrees}\n  xy: 20,30\n  size: 20,10\n"
+        )
+        .parse::<Atlas>()
+        .unwrap();
+
+        let data = SkeletonData::from_json_str(
+            r#"{
+              "skeleton": { "spine": "4.3.00" },
+              "bones": [ { "name": "root" } ],
+              "slots": [
+                { "name": "rslot", "bone": "root", "attachment": "r" },
+                { "name": "mslot", "bone": "root", "attachment": "m" }
+              ],
+              "skins": { "default": {
+                "rslot": { "r": { "type": "region", "path": "img", "width": 20, "height": 10 } },
+                "mslot": { "m": {
+                  "type": "mesh", "path": "img",
+                  "uvs": [1,1, 0,1, 0,0, 1,0],
+                  "vertices": [10,-5, -10,-5, -10,5, 10,5],
+                  "triangles": [0,1,2, 2,3,0]
+                } }
+              } },
+              "animations": {}
+            }"#,
+        )
+        .unwrap();
+
+        for flip in [false, true] {
+            if flip {
+                atlas.flip_v();
+            }
+            let mut skeleton = crate::Skeleton::new(std::sync::Arc::clone(&data));
+            skeleton.setup_pose();
+            skeleton.update_world_transform(crate::Physics::None);
+
+            let mut renderer = SkeletonRenderer::new();
+            let mut emitted_uvs: Vec<Vec<[f32; 2]>> = Vec::new();
+            let mut emitted_bounds: Vec<[f32; 4]> = Vec::new();
+            renderer.emit(&skeleton, Some(&atlas), |part| {
+                emitted_uvs.push(part.uvs.to_vec());
+                emitted_bounds.push(part.uv_bounds().unwrap());
+            });
+            assert_eq!(emitted_uvs.len(), 2, "degrees={degrees} flip={flip}");
+            assert_eq!(emitted_bounds[0], emitted_bounds[1]);
+            for (r_uv, m_uv) in emitted_uvs[0].iter().zip(&emitted_uvs[1]) {
+                assert_approx(r_uv[0], m_uv[0]);
+                assert_approx(r_uv[1], m_uv[1]);
+                assert!(r_uv[0] >= emitted_bounds[0][0] - 1.0e-6);
+                assert!(r_uv[0] <= emitted_bounds[0][2] + 1.0e-6);
+                assert!(r_uv[1] >= emitted_bounds[0][1] - 1.0e-6);
+                assert!(r_uv[1] <= emitted_bounds[0][3] + 1.0e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn draw_list_and_render_bounds_ignore_unreferenced_vertices_and_reject_mixed_nan() {
+    // 1. DrawList ignores unreferenced vertices (even NaN/huge) and rejects referenced NaN.
+    let mut list = crate::DrawList::new();
+    let v = |position| crate::Vertex {
+        position,
+        uv: [0.0, 0.0],
+        color: [1.0; 4],
+        dark_color: [0.0, 0.0, 0.0, 1.0],
+    };
+    list.vertices = vec![
+        v([0.0, 1.0]),
+        v([4.0, 5.0]),
+        v([2.0, 3.0]),
+        v([f32::NAN, 999.0]), // unreferenced
+    ];
+    list.indices = vec![0, 1, 2];
+    assert_eq!(list.bounds_min_max(), Some(([0.0, 1.0], [4.0, 5.0])));
+    assert_eq!(list.bounds(), Some((0.0, 1.0, 4.0, 4.0)));
+
+    // Referenced NaN returns None even when other vertices are finite.
+    list.indices.push(3);
+    assert_eq!(list.bounds_min_max(), None);
+    assert_eq!(list.bounds(), None);
+
+    // Extreme finite coordinates where max - min overflows f32: bounds_min_max succeeds, bounds returns None.
+    list.vertices = vec![v([-3.0e38, -1.0]), v([3.0e38, 1.0]), v([0.0, 0.0])];
+    list.indices = vec![0, 1, 2];
+    assert_eq!(
+        list.bounds_min_max(),
+        Some(([-3.0e38, -1.0], [3.0e38, 1.0]))
+    );
+    assert_eq!(list.bounds(), None);
+
+    // 2. Mixed finite + NaN slots return None across render_bounds, renderer.render_bounds, estimate_bounds.
+    let data = SkeletonData::from_json_str(
+        r#"{
+          "skeleton": { "spine": "4.3.00" },
+          "bones": [ { "name": "ok" }, { "name": "bad" } ],
+          "slots": [
+            { "name": "s0", "bone": "ok", "attachment": "r0" },
+            { "name": "s1", "bone": "bad", "attachment": "r1" }
+          ],
+          "skins": { "default": {
+            "s0": { "r0": { "type": "region", "path": "a", "width": 2, "height": 2 } },
+            "s1": { "r1": { "type": "region", "path": "b", "width": 2, "height": 2 } }
+          } },
+          "animations": {}
+        }"#,
+    )
+    .unwrap();
+    let mut skeleton = crate::Skeleton::new(data);
+    skeleton.setup_pose();
+    skeleton.bones_mut()[1].set_x(f32::NAN);
+    skeleton.update_world_transform(crate::Physics::None);
+
+    let mut clipper = crate::SkeletonClipper::new();
+    let mut renderer = SkeletonRenderer::new();
+    let mut draw_list = crate::DrawList::new();
+    renderer.render(&skeleton, None, &mut draw_list);
+    assert_eq!(skeleton.estimate_bounds(), None);
+    assert_eq!(skeleton.render_bounds(None, &mut clipper), None);
+    assert_eq!(renderer.render_bounds(&skeleton, None), None);
+    assert_eq!(draw_list.bounds(), None);
+}
+
+#[test]
+fn emit_supports_one_page_normal_map_batches_with_region_metadata() {
+    let data = SkeletonData::from_json_str(
+        r#"
+{
+  "skeleton": { "spine": "4.3.00" },
+  "bones": [ { "name": "root" } ],
+  "slots": [
+    { "name": "a", "bone": "root", "attachment": "a" },
+    { "name": "b", "bone": "root", "attachment": "b" }
+  ],
+  "skins": { "default": {
+    "a": { "a": { "type": "region", "path": "a", "width": 4, "height": 8 } },
+    "b": { "b": { "type": "region", "path": "b", "x": 5, "width": 8, "height": 4 } }
+  } },
+  "animations": {}
+}
+"#,
+    )
+    .unwrap();
+    let mut skeleton = crate::Skeleton::new(data);
+    skeleton.setup_pose();
+    skeleton.update_world_transform(crate::Physics::None);
+    let atlas = r#"page.png
+size: 100,100
+a
+  bounds: 0,0,10,20
+b
+  rotate: 90
+  bounds: 20,0,20,10
+"#
+    .parse::<Atlas>()
+    .unwrap();
+
+    #[derive(Debug)]
+    struct NormalMapVertex {
+        position: [f32; 2],
+        uv: [f32; 2],
+        region_uv_bounds: [f32; 4],
+        region_index: usize,
+    }
+
+    let mut renderer = SkeletonRenderer::new();
+    let mut normal_map_vertices = Vec::new();
+    let mut active_page = None;
+    let mut page_draw_calls = 0;
+    renderer.emit(&skeleton, Some(&atlas), |part| {
+        let page_key = (part.atlas_id, part.page_index);
+        if active_page != Some(page_key) {
+            active_page = Some(page_key);
+            page_draw_calls += 1;
+        }
+        let bounds = part.uv_bounds_inset(0.5).unwrap();
+        let region_index = part.region_index.unwrap();
+        for (&position, &uv) in part.positions.iter().zip(part.uvs.iter()) {
+            normal_map_vertices.push(NormalMapVertex {
+                position,
+                uv,
+                region_uv_bounds: bounds,
+                region_index,
+            });
+        }
+    });
+
+    assert_eq!(page_draw_calls, 1);
+    assert_eq!(normal_map_vertices.len(), 8);
+    assert_eq!(
+        normal_map_vertices
+            .iter()
+            .map(|vertex| vertex.region_index)
+            .collect::<std::collections::BTreeSet<_>>(),
+        [0, 1].into_iter().collect()
+    );
+    assert!(normal_map_vertices.iter().all(|vertex| {
+        vertex.position.iter().all(|value| value.is_finite())
+            && vertex.uv.iter().all(|value| value.is_finite())
+            && vertex.region_uv_bounds[0] <= vertex.region_uv_bounds[2]
+            && vertex.region_uv_bounds[1] <= vertex.region_uv_bounds[3]
+    }));
+}
+
+#[test]
 fn build_draw_list_region_attachment_quad() {
     let data = SkeletonData::from_json_str(
         r#"

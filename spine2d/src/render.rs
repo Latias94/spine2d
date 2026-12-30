@@ -73,6 +73,46 @@ impl DrawList {
         self.indices.clear();
         self.draws.clear();
     }
+
+    /// Returns finite world-space minimum and maximum coordinates across indexed vertices.
+    ///
+    /// Iterates [`Self::indices`] in `O(I)` time so unreferenced vertices are ignored, matching
+    /// [`Skeleton::render_bounds`]. Returns `None` if no indexed vertices are present or any
+    /// referenced vertex coordinate is non-finite.
+    pub fn bounds_min_max(&self) -> Option<([f32; 2], [f32; 2])> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut has_vertices = false;
+        for &index in &self.indices {
+            let Some(vertex) = self.vertices.get(index as usize) else {
+                continue;
+            };
+            let [x, y] = vertex.position;
+            if !x.is_finite() || !y.is_finite() {
+                return None;
+            }
+            has_vertices = true;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        has_vertices.then_some(([min_x, min_y], [max_x, max_y]))
+    }
+
+    /// Returns finite world-space bounds as `(min_x, min_y, width, height)` across indexed
+    /// vertices.
+    ///
+    /// Iterates [`Self::indices`] in `O(I)` time, returning `None` when empty, when any
+    /// referenced vertex coordinate is non-finite, or when `width`/`height` overflows `f32`.
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let ([min_x, min_y], [max_x, max_y]) = self.bounds_min_max()?;
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        (width.is_finite() && height.is_finite()).then_some((min_x, min_y, width, height))
+    }
 }
 
 /// Configuration controlling draw-call batching inside [`SkeletonRenderer`].
@@ -85,6 +125,62 @@ pub struct DrawListOptions {
     /// Merges may reach the limit, except for the exact [Self::oracle_compatible] settings,
     /// which require a combined count strictly below 65,535.
     pub max_indices_per_draw: Option<usize>,
+}
+
+/// One visible, post-clipping attachment emitted in draw order.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug)]
+pub struct RenderPart<'a> {
+    /// Zero-based setup slot index in [`Skeleton::slots`]; parts are emitted in
+    /// [`Skeleton::draw_order`] order.
+    pub slot_index: usize,
+    /// Attachment that produced this geometry.
+    pub attachment: &'a AttachmentData,
+    /// Identity of the resolved atlas, if any.
+    pub atlas_id: Option<AtlasId>,
+    /// Index of the resolved atlas page, if any.
+    pub page_index: Option<usize>,
+    /// Index into the resolved atlas region table, if any.
+    pub region_index: Option<usize>,
+    /// Resolved atlas region, if any.
+    pub atlas_region: Option<&'a AtlasRegion>,
+    /// Resolved atlas page, if any.
+    pub atlas_page: Option<&'a AtlasPage>,
+    /// Shared texture path for the material.
+    pub texture_path: &'a Arc<str>,
+    /// Blend mode for the geometry.
+    pub blend: BlendMode,
+    /// Whether the light tint uses premultiplied-alpha encoding.
+    pub premultiplied_alpha: bool,
+    /// World-space position pairs.
+    pub positions: &'a [[f32; 2]],
+    /// Normalized texture-coordinate pairs.
+    pub uvs: &'a [[f32; 2]],
+    /// Zero-based triangle indices into positions and uvs.
+    pub indices: &'a [u32],
+    /// Light RGBA tint.
+    pub color: [f32; 4],
+    /// Two-color dark tint with Spine's alpha flag in the fourth component.
+    pub dark_color: [f32; 4],
+}
+
+impl RenderPart<'_> {
+    /// Returns the number of emitted position pairs.
+    pub fn vertex_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    /// Returns the packed atlas region's normalized UV bounds, if resolved.
+    pub fn uv_bounds(&self) -> Option<[f32; 4]> {
+        self.atlas_region.map(AtlasRegion::uv_bounds)
+    }
+
+    /// Returns packed atlas UV bounds inset by page texels, if both are resolved.
+    pub fn uv_bounds_inset(&self, inset_texels: f32) -> Option<[f32; 4]> {
+        self.atlas_region
+            .zip(self.atlas_page)
+            .map(|(region, page)| region.uv_bounds_inset(page, inset_texels))
+    }
 }
 
 impl DrawListOptions {
@@ -151,8 +247,52 @@ impl SkeletonRenderer {
         self.append(skeleton, atlas, out);
     }
 
+    /// Returns renderable world-space bounds using the renderer's reusable scratch buffers.
+    pub fn render_bounds(
+        &mut self,
+        skeleton: &Skeleton,
+        atlas: Option<&Atlas>,
+    ) -> Option<(f32, f32, f32, f32)> {
+        skeleton.render_bounds_with_scratch(
+            atlas,
+            &mut self.clipper,
+            &mut self.world_positions,
+            &mut self.path_buf,
+        )
+    }
+
     /// Appends draw calls for `skeleton` into `out` without clearing existing vertices/draws.
     pub fn append(&mut self, skeleton: &Skeleton, atlas: Option<&Atlas>, out: &mut DrawList) {
+        let options = self.options;
+        self.emit(skeleton, atlas, |part| {
+            let key = DrawKey {
+                atlas_id: part.atlas_id,
+                page_index: part.page_index,
+                texture_path: Arc::clone(part.texture_path),
+                blend: part.blend,
+                premultiplied_alpha: part.premultiplied_alpha,
+            };
+            let base = out.vertices.len() as u32;
+            out.vertices.reserve(part.vertex_count());
+            for (&position, &uv) in part.positions.iter().zip(part.uvs.iter()) {
+                out.vertices.push(Vertex {
+                    position,
+                    uv,
+                    color: part.color,
+                    dark_color: part.dark_color,
+                });
+            }
+            append_indices_and_draw(out, &options, base, key, part.indices);
+        });
+    }
+
+    /// Emits visible, post-clipping geometry in skeleton draw order.
+    pub fn emit(
+        &mut self,
+        skeleton: &Skeleton,
+        atlas: Option<&Atlas>,
+        mut on_part: impl FnMut(RenderPart<'_>),
+    ) {
         if self.fallback_asset != Some(skeleton.data().id()) {
             self.fallback_paths.clear();
             self.fallback_asset = Some(skeleton.data().id());
@@ -187,100 +327,53 @@ impl SkeletonRenderer {
                             slot.applied_sequence_index(),
                             &mut self.path_buf,
                         );
-                        let atlas_region_opt = atlas.and_then(|a| a.find_region(attachment_path));
-
+                        let region_index_opt =
+                            atlas.and_then(|a| a.find_region_index(attachment_path));
+                        let atlas_region_opt = atlas
+                            .zip(region_index_opt)
+                            .and_then(|(a, idx)| a.region(idx));
                         let local =
                             region_local_vertices_with_atlas_region(region, atlas_region_opt);
                         let world = local.map(|(x, y)| {
-                            (
+                            [
                                 bone.a() * x + bone.b() * y + bone.world_x(),
                                 bone.c() * x + bone.d() * y + bone.world_y(),
-                            )
+                            ]
                         });
 
                         let blend = skeleton
                             .data()
                             .slots()
                             .get(slot.data_index())
-                            .map_or(BlendMode::Normal, |d| d.blend_mode());
-
-                        let (key, resolved) = resolve_material(
+                            .map_or(BlendMode::Normal, |data| data.blend_mode());
+                        let material = resolve_part_material(
                             &mut self.fallback_paths,
                             atlas,
+                            region_index_opt,
                             atlas_region_opt,
                             attachment_path,
                             blend,
-                        );
-                        let uvs = resolved.map_or(
-                            [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
-                            |(region, _)| atlas_region_uvs_for_region_attachment(region),
-                        );
-                        let premultiplied_alpha = key.premultiplied_alpha;
-
-                        let light_unpma = multiply_rgba(
-                            multiply_rgba(skeleton.color(), slot_color),
+                            skeleton.color(),
+                            slot,
+                            slot_color,
                             region.color,
                         );
-                        let light_alpha = light_unpma[3];
-                        let color = apply_pma(light_unpma, premultiplied_alpha);
-                        let dark_color =
-                            slot_dark_color_rgba(slot, premultiplied_alpha, light_alpha);
-
-                        if !self.clipper.is_clipping() {
-                            let quad = [
-                                Vertex {
-                                    position: [world[0].0, world[0].1],
-                                    uv: uvs[0],
-                                    color,
-                                    dark_color,
-                                },
-                                Vertex {
-                                    position: [world[1].0, world[1].1],
-                                    uv: uvs[1],
-                                    color,
-                                    dark_color,
-                                },
-                                Vertex {
-                                    position: [world[2].0, world[2].1],
-                                    uv: uvs[2],
-                                    color,
-                                    dark_color,
-                                },
-                                Vertex {
-                                    position: [world[3].0, world[3].1],
-                                    uv: uvs[3],
-                                    color,
-                                    dark_color,
-                                },
-                            ];
-                            append_batch(out, &self.options, key, &quad, &[0_u32, 1, 2, 2, 3, 0]);
-                        } else {
-                            let positions: [f32; 8] = [
-                                world[0].0, world[0].1, world[1].0, world[1].1, world[2].0,
-                                world[2].1, world[3].0, world[3].1,
-                            ];
-                            let uvs_flat: [f32; 8] = [
-                                uvs[0][0], uvs[0][1], uvs[1][0], uvs[1][1], uvs[2][0], uvs[2][1],
-                                uvs[3][0], uvs[3][1],
-                            ];
-                            let indices: [u32; 6] = [0, 1, 2, 2, 3, 0];
-
-                            self.clipper
-                                .clip_triangles(&positions, &indices, &uvs_flat, 2);
-                            append_clipped_batch(
-                                out,
-                                &self.options,
-                                &self.clipper,
-                                key,
-                                color,
-                                dark_color,
-                            );
-                        }
+                        let uvs = material.atlas_region.map_or(
+                            [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
+                            atlas_region_uvs_for_region_attachment,
+                        );
+                        emit_part(
+                            &mut self.clipper,
+                            slot_index,
+                            attachment,
+                            &material,
+                            &world,
+                            &uvs,
+                            &[0_u32, 1, 2, 2, 3, 0],
+                            &mut on_part,
+                        );
                     }
                     AttachmentData::Clipping(clip) => {
-                        // Named deviation U6 (spine-ts 966736b7a, matching spine-cpp getBounds):
-                        // If this slot is the active clipper's end slot, end the previous clip
-                        // before starting the new clip on the same slot.
                         if self.clipper.is_clipping() {
                             if clip_end_slot == Some(slot_index) {
                                 self.clipper.clip_end();
@@ -335,28 +428,29 @@ impl SkeletonRenderer {
                             .data()
                             .slots()
                             .get(slot.data_index())
-                            .map_or(BlendMode::Normal, |d| d.blend_mode());
-
+                            .map_or(BlendMode::Normal, |data| data.blend_mode());
                         let attachment_path = mesh.sequence.resolve_path(
                             mesh.path.as_str(),
                             slot.applied_sequence_index(),
                             &mut self.path_buf,
                         );
-
-                        let (key, atlas_region_and_page) = resolve_material(
+                        let region_index_opt =
+                            atlas.and_then(|a| a.find_region_index(attachment_path));
+                        let atlas_region_opt = atlas
+                            .zip(region_index_opt)
+                            .and_then(|(a, idx)| a.region(idx));
+                        let material = resolve_part_material(
                             &mut self.fallback_paths,
                             atlas,
-                            atlas.and_then(|a| a.find_region(attachment_path)),
+                            region_index_opt,
+                            atlas_region_opt,
                             attachment_path,
                             blend,
+                            skeleton.color(),
+                            slot,
+                            slot_color,
+                            mesh.color,
                         );
-                        let pma = key.premultiplied_alpha;
-
-                        let light_unpma =
-                            multiply_rgba(multiply_rgba(skeleton.color(), slot_color), mesh.color);
-                        let light_alpha = light_unpma[3];
-                        let color = apply_pma(light_unpma, pma);
-                        let dark_color = slot_dark_color_rgba(slot, pma, light_alpha);
 
                         let world_len = mesh.geometry.vertices.world_vertices_len();
                         let vcount = world_len / 2;
@@ -374,60 +468,32 @@ impl SkeletonRenderer {
                             0,
                             2,
                         );
-
-                        if !self.clipper.is_clipping() {
-                            let base = out.vertices.len() as u32;
-                            out.vertices.reserve(vcount);
-                            for i in 0..vcount {
-                                let raw_uv =
-                                    mesh.geometry.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                                let uv = atlas_region_and_page
-                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p, v_flipped))
-                                    .unwrap_or(raw_uv);
-                                out.vertices.push(Vertex {
-                                    position: [
-                                        self.world_positions[i * 2],
-                                        self.world_positions[i * 2 + 1],
-                                    ],
-                                    uv,
-                                    color,
-                                    dark_color,
-                                });
-                            }
-                            append_indices_and_draw(
-                                out,
-                                &self.options,
-                                base,
-                                key,
-                                &mesh.geometry.triangles,
-                            );
-                        } else {
-                            self.uvs_scratch.clear();
-                            self.uvs_scratch.reserve(world_len);
-                            for i in 0..vcount {
-                                let raw_uv =
-                                    mesh.geometry.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                                let uv = atlas_region_and_page
-                                    .map(|(r, p)| map_mesh_uv_to_page(raw_uv, r, p, v_flipped))
-                                    .unwrap_or(raw_uv);
-                                self.uvs_scratch.push(uv[0]);
-                                self.uvs_scratch.push(uv[1]);
-                            }
-                            self.clipper.clip_triangles(
-                                &self.world_positions[..world_len],
-                                &mesh.geometry.triangles,
-                                &self.uvs_scratch,
-                                2,
-                            );
-                            append_clipped_batch(
-                                out,
-                                &self.options,
-                                &self.clipper,
-                                key,
-                                color,
-                                dark_color,
-                            );
+                        self.uvs_scratch.clear();
+                        self.uvs_scratch.reserve(world_len);
+                        for i in 0..vcount {
+                            let raw_uv = mesh.geometry.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                            let uv = material
+                                .atlas_region
+                                .zip(material.atlas_page)
+                                .map(|(region, page)| {
+                                    map_mesh_uv_to_page(raw_uv, region, page, v_flipped)
+                                })
+                                .unwrap_or(raw_uv);
+                            self.uvs_scratch.extend_from_slice(&uv);
                         }
+
+                        let (positions, _) = self.world_positions[..world_len].as_chunks::<2>();
+                        let (uvs, _) = self.uvs_scratch.as_chunks::<2>();
+                        emit_part(
+                            &mut self.clipper,
+                            slot_index,
+                            attachment,
+                            &material,
+                            positions,
+                            uvs,
+                            &mesh.geometry.triangles,
+                            &mut on_part,
+                        );
                     }
                     AttachmentData::Point(_)
                     | AttachmentData::Path(_)
@@ -487,15 +553,103 @@ struct DrawKey {
     premultiplied_alpha: bool,
 }
 
+struct ResolvedPartMaterial<'a> {
+    key: DrawKey,
+    region_index: Option<usize>,
+    atlas_region: Option<&'a AtlasRegion>,
+    atlas_page: Option<&'a AtlasPage>,
+    color: [f32; 4],
+    dark_color: [f32; 4],
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn resolve_part_material<'a>(
+    paths: &mut HashSet<Arc<str>>,
+    atlas: Option<&'a Atlas>,
+    region_index: Option<usize>,
+    region: Option<&'a AtlasRegion>,
+    attachment_path: &str,
+    blend: BlendMode,
+    skeleton_color: [f32; 4],
+    slot: &crate::runtime::Slot,
+    slot_color: [f32; 4],
+    attachment_color: [f32; 4],
+) -> ResolvedPartMaterial<'a> {
+    let (key, resolved) =
+        resolve_material(paths, atlas, region_index, region, attachment_path, blend);
+    let (region_index, atlas_region, atlas_page) = match resolved {
+        Some((idx, r, p)) => (Some(idx), Some(r), Some(p)),
+        None => (None, None, None),
+    };
+    let light_unpma = multiply_rgba(multiply_rgba(skeleton_color, slot_color), attachment_color);
+    let light_alpha = light_unpma[3];
+    let color = apply_pma(light_unpma, key.premultiplied_alpha);
+    let dark_color = slot_dark_color_rgba(slot, key.premultiplied_alpha, light_alpha);
+    ResolvedPartMaterial {
+        key,
+        region_index,
+        atlas_region,
+        atlas_page,
+        color,
+        dark_color,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_part(
+    clipper: &mut SkeletonClipper,
+    slot_index: usize,
+    attachment: &AttachmentData,
+    material: &ResolvedPartMaterial<'_>,
+    positions: &[[f32; 2]],
+    uvs: &[[f32; 2]],
+    indices: &[u32],
+    on_part: &mut impl FnMut(RenderPart<'_>),
+) {
+    let (out_positions, out_uvs, out_indices) = if !clipper.is_clipping() {
+        (positions, uvs, indices)
+    } else {
+        clipper.clip_triangles(positions.as_flattened(), indices, uvs.as_flattened(), 2);
+        let clipped_pos = clipper.clipped_vertices();
+        let clipped_uvs = clipper.clipped_uvs();
+        let clipped_idx = clipper.clipped_triangles();
+        if clipped_pos.is_empty() || clipped_uvs.is_empty() || clipped_idx.is_empty() {
+            return;
+        }
+        let (clipped_positions, _) = clipped_pos.as_chunks::<2>();
+        let (clipped_uvs, _) = clipped_uvs.as_chunks::<2>();
+        (clipped_positions, clipped_uvs, clipped_idx)
+    };
+    on_part(RenderPart {
+        slot_index,
+        attachment,
+        atlas_id: material.key.atlas_id,
+        page_index: material.key.page_index,
+        region_index: material.region_index,
+        atlas_region: material.atlas_region,
+        atlas_page: material.atlas_page,
+        texture_path: &material.key.texture_path,
+        blend: material.key.blend,
+        premultiplied_alpha: material.key.premultiplied_alpha,
+        positions: out_positions,
+        uvs: out_uvs,
+        indices: out_indices,
+        color: material.color,
+        dark_color: material.dark_color,
+    });
+}
+
 #[inline]
 fn resolve_material<'a>(
     paths: &mut HashSet<Arc<str>>,
     atlas: Option<&'a Atlas>,
+    region_index: Option<usize>,
     region: Option<&'a AtlasRegion>,
     attachment_path: &str,
     blend: BlendMode,
-) -> (DrawKey, Option<(&'a AtlasRegion, &'a AtlasPage)>) {
-    if let (Some(atlas), Some(region)) = (atlas, region)
+) -> (DrawKey, Option<(usize, &'a AtlasRegion, &'a AtlasPage)>) {
+    if let (Some(atlas), Some(region_index), Some(region)) = (atlas, region_index, region)
         && let Some(page) = atlas.pages().get(region.page())
         && page.width > 0
         && page.height > 0
@@ -511,7 +665,7 @@ fn resolve_material<'a>(
             blend,
             premultiplied_alpha: page.pma,
         };
-        return (key, Some((region, page)));
+        return (key, Some((region_index, region, page)));
     }
     let key = DrawKey {
         atlas_id: None,
@@ -521,50 +675,6 @@ fn resolve_material<'a>(
         premultiplied_alpha: false,
     };
     (key, None)
-}
-
-fn append_clipped_batch(
-    out: &mut DrawList,
-    options: &DrawListOptions,
-    clipper: &SkeletonClipper,
-    key: DrawKey,
-    color: [f32; 4],
-    dark_color: [f32; 4],
-) {
-    let pos = clipper.clipped_vertices();
-    let uvs = clipper.clipped_uvs();
-    let idx = clipper.clipped_triangles();
-    if pos.is_empty() || uvs.is_empty() || idx.is_empty() {
-        return;
-    }
-
-    let base = out.vertices.len() as u32;
-    let count = pos.len() / 2;
-    out.vertices.reserve(count);
-    for i in 0..count {
-        out.vertices.push(Vertex {
-            position: [pos[i * 2], pos[i * 2 + 1]],
-            uv: [uvs[i * 2], uvs[i * 2 + 1]],
-            color,
-            dark_color,
-        });
-    }
-    append_indices_and_draw(out, options, base, key, idx);
-}
-
-fn append_batch(
-    out: &mut DrawList,
-    options: &DrawListOptions,
-    key: DrawKey,
-    vertices: &[Vertex],
-    indices: &[u32],
-) {
-    if vertices.is_empty() || indices.is_empty() {
-        return;
-    }
-    let base = out.vertices.len() as u32;
-    out.vertices.extend_from_slice(vertices);
-    append_indices_and_draw(out, options, base, key, indices);
 }
 
 #[inline]
@@ -669,10 +779,11 @@ fn atlas_region_uvs_for_region_attachment(region: &AtlasRegion) -> [[f32; 2]; 4]
     let v = region.v();
     let u2 = region.u2();
     let v2 = region.v2();
-    if region.degrees() == 90 {
-        [[u2, v], [u2, v2], [u, v2], [u, v]]
-    } else {
-        [[u2, v2], [u, v2], [u, v], [u2, v]]
+    match region.degrees() {
+        90 => [[u2, v], [u2, v2], [u, v2], [u, v]],
+        180 => [[u, v], [u2, v], [u2, v2], [u, v2]],
+        270 => [[u, v2], [u, v], [u2, v], [u2, v2]],
+        _ => [[u2, v2], [u, v2], [u, v], [u2, v]],
     }
 }
 

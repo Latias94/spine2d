@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use spine2d::{
@@ -95,6 +96,60 @@ fn complete_listener_can_start_an_animation_and_event_snapshots_outlive_disposal
             && matches!(dispose.event, AnimationStateEvent::Dispose)
             && dispose.entry == intro_entry
             && Arc::ptr_eq(&dispose.animation, &intro)));
+}
+
+#[test]
+fn animation_state_queue_observability_tracks_scopes_disable_and_unwind() {
+    let data = Arc::new(SkeletonData::default());
+    let mut state = AnimationState::new(AnimationStateData::new(Arc::clone(&data)));
+    let animation = Arc::new(Animation::new("idle"));
+
+    {
+        let mut scope = state.defer_events();
+        scope.set_animation(0, &animation, true).unwrap();
+        assert_eq!(scope.pending_event_count(), 1);
+        assert!(scope.is_queue_deferred());
+    }
+    assert_eq!(state.pending_event_count(), 1);
+    assert!(!state.is_queue_deferred());
+    state.flush_events(&mut Vec::new());
+    assert_eq!(state.pending_event_count(), 0);
+
+    state.disable_queue();
+    state.set_animation(0, &animation, true).unwrap();
+    assert!(state.is_queue_deferred());
+    assert!(state.pending_event_count() > 0);
+    state.enable_queue();
+    state.flush_events(&mut Vec::new());
+    assert_eq!(state.pending_event_count(), 0);
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut scope = state.defer_events();
+        scope.set_animation(0, &animation, true).unwrap();
+        assert!(scope.is_queue_deferred());
+        panic!("leave events queued");
+    }));
+    assert!(result.is_err());
+    assert!(state.pending_event_count() > 0);
+    assert!(!state.is_queue_deferred());
+    state.flush_events(&mut Vec::new());
+    assert_eq!(state.pending_event_count(), 0);
+
+    // Clearing a track queues one `End` entry that dispatches both `End` and `Dispose`.
+    let mut records = Vec::new();
+    {
+        let mut scope = state.defer_events();
+        scope.clear_track(0);
+        assert_eq!(scope.pending_event_count(), 1);
+        scope.flush_events(&mut records);
+    }
+    assert_eq!(state.pending_event_count(), 0);
+    assert!(matches!(
+        records.as_slice(),
+        [end, dispose]
+            if matches!(end.event, AnimationStateEvent::End)
+                && matches!(dispose.event, AnimationStateEvent::Dispose)
+    ));
 }
 
 #[test]

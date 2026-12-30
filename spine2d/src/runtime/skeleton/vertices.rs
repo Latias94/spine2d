@@ -124,7 +124,7 @@ pub(crate) fn region_local_vertices_with_atlas_region(
         let oy = r.offset_y();
         let local_x = -width * 0.5 * scale_x + ox * region_scale_x;
         let local_y = -height * 0.5 * scale_y + oy * region_scale_y;
-        let (packed_x, packed_y) = if r.degrees() == 90 {
+        let (packed_x, packed_y) = if matches!(r.degrees(), 90 | 270) {
             (r.packed_height(), r.packed_width())
         } else {
             (r.packed_width(), r.packed_height())

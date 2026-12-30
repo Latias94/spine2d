@@ -55,7 +55,6 @@ impl EventSetupPose {
         self.string.as_ref()
     }
 
-    #[cfg(any(feature = "json", feature = "binary"))]
     pub(crate) fn string_arc(&self) -> &Arc<str> {
         &self.string
     }
@@ -217,6 +216,10 @@ impl Event {
     /// Borrows the key's text payload.
     pub fn string(&self) -> &str {
         self.string.as_ref()
+    }
+
+    pub(crate) fn string_arc(&self) -> &Arc<str> {
+        &self.string
     }
 
     /// Sets the key's shared text payload.

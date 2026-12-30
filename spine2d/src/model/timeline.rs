@@ -287,6 +287,34 @@ pub enum PhysicsConstraintTimeline {
     Mix(PhysicsConstraintFloatTimeline),
 }
 
+impl PhysicsConstraintTimeline {
+    /// Returns the number of keyframes in this physics timeline.
+    pub fn frame_count(&self) -> usize {
+        match self {
+            Self::Inertia(t)
+            | Self::Strength(t)
+            | Self::Damping(t)
+            | Self::Mass(t)
+            | Self::Wind(t)
+            | Self::Gravity(t)
+            | Self::Mix(t) => t.frames.len(),
+        }
+    }
+
+    /// Returns the timestamp of the last keyframe, or zero for an empty timeline.
+    pub fn duration(&self) -> f32 {
+        match self {
+            Self::Inertia(t)
+            | Self::Strength(t)
+            | Self::Damping(t)
+            | Self::Mass(t)
+            | Self::Wind(t)
+            | Self::Gravity(t)
+            | Self::Mix(t) => t.frames.last().map_or(0.0, |f| f.time),
+        }
+    }
+}
+
 /// Animates the start position along the target path.
 #[derive(Clone, Debug)]
 pub struct PathConstraintPositionTimeline {
@@ -339,6 +367,26 @@ pub enum PathConstraintTimeline {
     Spacing(PathConstraintSpacingTimeline),
     /// Rotation and translation blend weights.
     Mix(PathConstraintMixTimeline),
+}
+
+impl PathConstraintTimeline {
+    /// Returns the number of keyframes in this path timeline.
+    pub fn frame_count(&self) -> usize {
+        match self {
+            Self::Position(t) => t.frames.len(),
+            Self::Spacing(t) => t.frames.len(),
+            Self::Mix(t) => t.frames.len(),
+        }
+    }
+
+    /// Returns the timestamp of the last keyframe, or zero for an empty timeline.
+    pub fn duration(&self) -> f32 {
+        match self {
+            Self::Position(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Spacing(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Mix(t) => t.frames.last().map_or(0.0, |f| f.time),
+        }
+    }
 }
 
 /// Scalar animation of a slider's sample time or blend weight.
@@ -796,6 +844,40 @@ impl BoneTimeline {
             Self::Inherit(t) => t.bone_index,
         }
     }
+
+    /// Returns the number of keyframes in this bone timeline.
+    pub fn frame_count(&self) -> usize {
+        match self {
+            Self::Rotate(t) => t.frames.len(),
+            Self::Translate(t) => t.frames.len(),
+            Self::TranslateX(t) => t.frames.len(),
+            Self::TranslateY(t) => t.frames.len(),
+            Self::Scale(t) => t.frames.len(),
+            Self::ScaleX(t) => t.frames.len(),
+            Self::ScaleY(t) => t.frames.len(),
+            Self::Shear(t) => t.frames.len(),
+            Self::ShearX(t) => t.frames.len(),
+            Self::ShearY(t) => t.frames.len(),
+            Self::Inherit(t) => t.frames.len(),
+        }
+    }
+
+    /// Returns the timestamp of the last keyframe, or zero for an empty timeline.
+    pub fn duration(&self) -> f32 {
+        match self {
+            Self::Rotate(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Translate(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::TranslateX(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::TranslateY(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Scale(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::ScaleX(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::ScaleY(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Shear(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::ShearX(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::ShearY(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Inherit(t) => t.frames.last().map_or(0.0, |f| f.time),
+        }
+    }
 }
 
 /// Time-ordered keys for an animation property or group of related properties.
@@ -842,6 +924,54 @@ pub enum Timeline {
 }
 
 impl Timeline {
+    /// Returns the number of keyframes in this timeline.
+    pub fn frame_count(&self) -> usize {
+        match self {
+            Self::Event(t) => t.frame_count(),
+            Self::SlotAttachment(t) => t.frames.len(),
+            Self::Deform(t) => t.frames.len(),
+            Self::Sequence(t) => t.frames.len(),
+            Self::Bone(t) => t.frame_count(),
+            Self::SlotColor(t) => t.frames.len(),
+            Self::SlotRgb(t) => t.frames.len(),
+            Self::SlotAlpha(t) => t.frames.len(),
+            Self::SlotRgba2(t) => t.frames.len(),
+            Self::SlotRgb2(t) => t.frames.len(),
+            Self::IkConstraint(t) => t.frames.len(),
+            Self::TransformConstraint(t) => t.frames.len(),
+            Self::PathConstraint(t) => t.frame_count(),
+            Self::PhysicsConstraint(t) => t.frame_count(),
+            Self::PhysicsReset(t) => t.frames.len(),
+            Self::SliderTime(t) | Self::SliderMix(t) => t.frames.len(),
+            Self::DrawOrder(t) => t.frames.len(),
+            Self::DrawOrderFolder(t) => t.frames.len(),
+        }
+    }
+
+    /// Returns the timestamp of the last keyframe, or zero for an empty timeline.
+    pub fn duration(&self) -> f32 {
+        match self {
+            Self::Event(t) => t.events().last().map_or(0.0, Event::time),
+            Self::SlotAttachment(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Deform(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Sequence(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::Bone(t) => t.duration(),
+            Self::SlotColor(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::SlotRgb(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::SlotAlpha(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::SlotRgba2(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::SlotRgb2(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::IkConstraint(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::TransformConstraint(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::PathConstraint(t) => t.duration(),
+            Self::PhysicsConstraint(t) => t.duration(),
+            Self::PhysicsReset(t) => t.frames.last().copied().unwrap_or(0.0),
+            Self::SliderTime(t) | Self::SliderMix(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::DrawOrder(t) => t.frames.last().map_or(0.0, |f| f.time),
+            Self::DrawOrderFolder(t) => t.frames.last().map_or(0.0, |f| f.time),
+        }
+    }
+
     /// Zero-allocation property IDs for this timeline.
     pub fn property_ids(&self) -> TimelinePropertyIds<'_> {
         match self {

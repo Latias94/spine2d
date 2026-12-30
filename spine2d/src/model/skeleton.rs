@@ -356,7 +356,6 @@ pub struct SkeletonData {
     pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) reference_scale: f32,
-    #[cfg(feature = "binary")]
     pub(crate) nonessential: bool,
     pub(crate) fps: f32,
     pub(crate) images_path: String,
@@ -404,7 +403,6 @@ impl SkeletonData {
             width: 0.0,
             height: 0.0,
             reference_scale: Self::DEFAULT_REFERENCE_SCALE,
-            #[cfg(feature = "binary")]
             nonessential: false,
             fps: Self::DEFAULT_FPS,
             images_path: String::new(),
@@ -616,6 +614,11 @@ impl SkeletonData {
     /// Returns the reference size used to scale physics forces, in skeleton units.
     pub fn reference_scale(&self) -> f32 {
         self.reference_scale
+    }
+
+    /// Returns whether the source export retained editor-only nonessential data.
+    pub fn is_nonessential(&self) -> bool {
+        self.nonessential
     }
 
     /// Sets the reference size used by physics, in skeleton units.
@@ -847,7 +850,6 @@ impl Default for SkeletonData {
             width: 0.0,
             height: 0.0,
             reference_scale: Self::DEFAULT_REFERENCE_SCALE,
-            #[cfg(feature = "binary")]
             nonessential: false,
             fps: Self::DEFAULT_FPS,
             images_path: String::new(),

@@ -131,7 +131,6 @@ impl LoadBudget {
         Ok(())
     }
 
-    #[cfg(any(feature = "json", feature = "binary"))]
     pub(crate) fn charge_elements<T>(&mut self, count: usize, context: &str) -> Result<(), Error> {
         let elem_size = std::mem::size_of::<T>().max(1);
         let bytes = count
