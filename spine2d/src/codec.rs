@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 #[cfg(feature = "binary")]
 use crate::LinkedMeshSource;
-use crate::{
-    AttachmentData, Error, LoadBudget, MeshVertices, SkinData, Timeline, TransformProperty,
-};
+#[cfg(feature = "binary")]
+use crate::Timeline;
+use crate::{AttachmentData, Error, LoadBudget, MeshVertices, SkinData, TransformProperty};
 
 pub(crate) fn validate_load_scale(scale: f32) -> Result<(), Error> {
     if !scale.is_finite() || scale <= 0.0 {
@@ -50,6 +50,7 @@ pub(crate) fn validate_sequence_params(
     )
 }
 
+#[cfg(feature = "binary")]
 pub(crate) fn check_timeline_budget(
     timelines: &[Timeline],
     budget: &LoadBudget,
@@ -63,6 +64,7 @@ pub(crate) fn check_timeline_budget(
     )
 }
 
+#[cfg(feature = "binary")]
 pub(crate) fn check_frame_budget<T>(
     count: usize,
     budget: &mut LoadBudget,

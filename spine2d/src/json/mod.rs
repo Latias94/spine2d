@@ -3,13 +3,12 @@
 
 mod animations;
 mod attachments;
+mod bounded;
 mod constraints;
 mod curves;
 mod skeleton;
 
 use std::sync::Arc;
-
-use serde::de::DeserializeOwned;
 
 use crate::{Error, LoadLimits, SkeletonData};
 
@@ -85,15 +84,6 @@ pub(crate) fn check_json_nesting_depth(input: &str, max_depth: usize) -> Result<
         }
     }
     Ok(())
-}
-
-pub(crate) fn from_json_value<T: DeserializeOwned>(
-    value: serde_json::Value,
-    context: &str,
-) -> Result<T, Error> {
-    serde_json::from_value(value).map_err(|e| Error::JsonParse {
-        message: format!("{context}: {e}"),
-    })
 }
 
 pub(crate) fn parse_hex_color_rgba(input: &str, context: &str) -> Result<[f32; 4], Error> {

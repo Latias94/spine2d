@@ -1,8 +1,11 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::{
     AttachmentData, BoundingBoxAttachmentData, ClippingAttachmentData, Error, IdAllocator,
@@ -11,34 +14,23 @@ use crate::{
     SkinConstraintEntry, SkinConstraintKind, SkinData, VertexWeight,
 };
 
+use super::bounded::{
+    BoundedCopyVecSeed, BoundedMeshUvsSeed, BoundedStringVecSeed, BudgetedStringSeed,
+    GuardedKeySeed, JsonBudget, OptSeed,
+};
 use super::constraints::ParsedConstraints;
 use super::{default_one, default_true, parse_hex_color_rgba};
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum SkinsDef {
-    Map(IndexMap<String, IndexMap<String, IndexMap<String, AttachmentDef>>>),
-    Array(Vec<SkinDef>),
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct SkinDef {
     pub name: String,
-    #[serde(default)]
     pub color: Option<String>,
-    #[serde(default)]
     pub attachments: IndexMap<String, IndexMap<String, AttachmentDef>>,
-    #[serde(default)]
     pub bones: Vec<String>,
-    #[serde(default)]
     pub ik: Vec<String>,
-    #[serde(default)]
     pub transform: Vec<String>,
-    #[serde(default)]
     pub path: Vec<String>,
-    #[serde(default)]
     pub physics: Vec<String>,
-    #[serde(default)]
     pub slider: Vec<String>,
 }
 
@@ -57,67 +49,613 @@ pub(crate) struct AttachmentSequenceDef {
     pub setup: i32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct AttachmentDef {
-    #[serde(default, rename = "type")]
     pub kind: Option<String>,
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub path: Option<String>,
-    #[serde(default)]
     pub sequence: Option<AttachmentSequenceDef>,
-    #[serde(default)]
     pub color: Option<String>,
-    #[serde(default)]
     pub x: f32,
-    #[serde(default)]
     pub y: f32,
-    #[serde(default)]
     pub rotation: f32,
-    #[serde(default = "default_one", rename = "scaleX")]
     pub scale_x: f32,
-    #[serde(default = "default_one", rename = "scaleY")]
     pub scale_y: f32,
-    #[serde(default)]
     pub width: f32,
-    #[serde(default)]
     pub height: f32,
-    #[serde(default)]
     pub uvs: Vec<f32>,
-    #[serde(default)]
     pub triangles: Vec<u32>,
-    #[serde(default)]
     pub vertices: Vec<f32>,
-    #[serde(default, rename = "vertexCount")]
     pub vertex_count: Option<usize>,
-    #[serde(default)]
     pub hull: usize,
-    #[serde(default)]
     pub edges: Vec<u32>,
-    #[serde(default)]
     pub source: Option<String>,
-    #[serde(default)]
     pub parent: Option<String>,
-    #[serde(default)]
     pub skin: Option<String>,
-    #[serde(default)]
     pub slot: Option<String>,
-    #[serde(default = "default_true")]
     pub timelines: bool,
-    #[serde(default)]
     pub closed: bool,
-    #[serde(default = "default_true", rename = "constantSpeed")]
     pub constant_speed: bool,
-    #[serde(default)]
     pub lengths: Vec<f32>,
-    #[serde(default)]
     pub end: Option<String>,
-    #[serde(default)]
     pub convex: bool,
-    #[serde(default)]
     pub inverse: bool,
 }
+
+// ---------------------------------------------------------------------------
+// Streaming DeserializeSeed for skins & attachments (no #[serde(untagged)])
+// ---------------------------------------------------------------------------
+
+struct AttachmentDefSeed<'a> {
+    state: &'a mut JsonBudget,
+    context: &'a str,
+}
+
+impl<'de> DeserializeSeed<'de> for AttachmentDefSeed<'_> {
+    type Value = AttachmentDef;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct AttVisitor<'a> {
+            state: &'a mut JsonBudget,
+            context: &'a str,
+        }
+
+        impl<'de> Visitor<'de> for AttVisitor<'_> {
+            type Value = AttachmentDef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Spine attachment JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                self.state
+                    .charge_elements::<AttachmentData, A::Error>(1, self.context)?;
+
+                let mut def = AttachmentDef {
+                    kind: None,
+                    name: None,
+                    path: None,
+                    sequence: None,
+                    color: None,
+                    x: 0.0,
+                    y: 0.0,
+                    rotation: 0.0,
+                    scale_x: default_one(),
+                    scale_y: default_one(),
+                    width: 0.0,
+                    height: 0.0,
+                    uvs: Vec::new(),
+                    triangles: Vec::new(),
+                    vertices: Vec::new(),
+                    vertex_count: None,
+                    hull: 0,
+                    edges: Vec::new(),
+                    source: None,
+                    parent: None,
+                    skin: None,
+                    slot: None,
+                    timelines: default_true(),
+                    closed: false,
+                    constant_speed: default_true(),
+                    lengths: Vec::new(),
+                    end: None,
+                    convex: false,
+                    inverse: false,
+                };
+
+                while let Some(field) = map.next_key::<Cow<'de, str>>()? {
+                    match field.as_ref() {
+                        "type" => {
+                            def.kind = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "name" => {
+                            def.name = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "path" => {
+                            def.path = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "sequence" => {
+                            let seq: Option<AttachmentSequenceDef> = map.next_value()?;
+                            if let Some(ref s) = seq {
+                                let max_count = self.state.limits().max_sequence_count;
+                                let max_digits = self.state.limits().max_sequence_digits;
+                                self.state.check_count(
+                                    "max_sequence_count",
+                                    s.count,
+                                    max_count,
+                                    self.context,
+                                )?;
+                                self.state.check_count(
+                                    "max_sequence_digits",
+                                    s.digits,
+                                    max_digits,
+                                    self.context,
+                                )?;
+                            }
+                            def.sequence = seq;
+                        }
+                        "color" => {
+                            def.color = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "x" => def.x = map.next_value()?,
+                        "y" => def.y = map.next_value()?,
+                        "rotation" => def.rotation = map.next_value()?,
+                        "scaleX" => def.scale_x = map.next_value()?,
+                        "scaleY" => def.scale_y = map.next_value()?,
+                        "width" => def.width = map.next_value()?,
+                        "height" => def.height = map.next_value()?,
+                        "uvs" => {
+                            def.uvs = map
+                                .next_value_seed(OptSeed(BoundedMeshUvsSeed {
+                                    state: self.state,
+                                    context: self.context,
+                                }))?
+                                .unwrap_or_default();
+                        }
+                        "triangles" => {
+                            def.triangles = map
+                                .next_value_seed(OptSeed(BoundedCopyVecSeed::<u32>::new(
+                                    self.state,
+                                    self.context,
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "vertices" => {
+                            def.vertices = map
+                                .next_value_seed(OptSeed(BoundedCopyVecSeed::<f32>::new(
+                                    self.state,
+                                    self.context,
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "vertexCount" => {
+                            let vc: Option<usize> = map.next_value()?;
+                            if let Some(count) = vc {
+                                let max_verts = self.state.limits().max_vertices_per_attachment;
+                                self.state.check_count(
+                                    "max_vertices_per_attachment",
+                                    count,
+                                    max_verts,
+                                    self.context,
+                                )?;
+                            }
+                            def.vertex_count = vc;
+                        }
+                        "hull" => def.hull = map.next_value()?,
+                        "edges" => {
+                            def.edges = map
+                                .next_value_seed(OptSeed(BoundedCopyVecSeed::<u32>::new(
+                                    self.state,
+                                    self.context,
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "source" => {
+                            def.source = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "parent" => {
+                            def.parent = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "skin" => {
+                            def.skin = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "slot" => {
+                            def.slot = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "timelines" => def.timelines = map.next_value()?,
+                        "closed" => def.closed = map.next_value()?,
+                        "constantSpeed" => def.constant_speed = map.next_value()?,
+                        "lengths" => {
+                            def.lengths = map
+                                .next_value_seed(OptSeed(BoundedCopyVecSeed::<f32>::new(
+                                    self.state,
+                                    self.context,
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "end" => {
+                            def.end = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: self.context,
+                            }))?;
+                        }
+                        "convex" => def.convex = map.next_value()?,
+                        "inverse" => def.inverse = map.next_value()?,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                Ok(def)
+            }
+        }
+
+        deserializer.deserialize_map(AttVisitor {
+            state: self.state,
+            context: self.context,
+        })
+    }
+}
+
+struct SlotAttachmentsMapSeed<'a> {
+    state: &'a mut JsonBudget,
+    skin_attachment_count: &'a mut usize,
+    context: &'a str,
+}
+
+impl<'de> DeserializeSeed<'de> for SlotAttachmentsMapSeed<'_> {
+    type Value = IndexMap<String, AttachmentDef>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct BucketVisitor<'a> {
+            state: &'a mut JsonBudget,
+            skin_attachment_count: &'a mut usize,
+            context: &'a str,
+        }
+
+        impl<'de> Visitor<'de> for BucketVisitor<'_> {
+            type Value = IndexMap<String, AttachmentDef>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of attachment placeholders to attachment objects")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let max_att = self.state.limits().max_attachments_per_skin;
+                let mut out = IndexMap::new();
+                while let Some(placeholder) = map.next_key_seed(GuardedKeySeed {
+                    state: self.state,
+                    context: self.context,
+                    next_index: *self.skin_attachment_count + 1,
+                    count_limit: Some(super::bounded::CountLimit {
+                        limit: "max_attachments_per_skin",
+                        max: max_att,
+                    }),
+                })? {
+                    *self.skin_attachment_count += 1;
+                    let def = map.next_value_seed(AttachmentDefSeed {
+                        state: self.state,
+                        context: self.context,
+                    })?;
+                    out.insert(placeholder, def);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(BucketVisitor {
+            state: self.state,
+            skin_attachment_count: self.skin_attachment_count,
+            context: self.context,
+        })
+    }
+}
+
+struct SkinAttachmentsSeed<'a> {
+    state: &'a mut JsonBudget,
+    context: &'a str,
+}
+
+impl<'de> DeserializeSeed<'de> for SkinAttachmentsSeed<'_> {
+    type Value = IndexMap<String, IndexMap<String, AttachmentDef>>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct AttachmentsVisitor<'a> {
+            state: &'a mut JsonBudget,
+            context: &'a str,
+        }
+
+        impl<'de> Visitor<'de> for AttachmentsVisitor<'_> {
+            type Value = IndexMap<String, IndexMap<String, AttachmentDef>>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of slot names to attachment maps")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut out = IndexMap::new();
+                let mut skin_attachment_count = 0usize;
+                while let Some(slot_name) = map.next_key_seed(GuardedKeySeed {
+                    state: self.state,
+                    context: self.context,
+                    next_index: out.len() + 1,
+                    count_limit: None,
+                })? {
+                    self.state.charge_bytes(
+                        std::mem::size_of::<IndexMap<String, Arc<AttachmentData>>>(),
+                        self.context,
+                    )?;
+                    let bucket = map.next_value_seed(SlotAttachmentsMapSeed {
+                        state: self.state,
+                        skin_attachment_count: &mut skin_attachment_count,
+                        context: self.context,
+                    })?;
+                    out.insert(slot_name, bucket);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(AttachmentsVisitor {
+            state: self.state,
+            context: self.context,
+        })
+    }
+}
+
+struct SkinObjectSeed<'a> {
+    state: &'a mut JsonBudget,
+    next_index: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for SkinObjectSeed<'_> {
+    type Value = SkinDef;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let max_skins = self.state.limits().max_skins;
+        self.state
+            .check_count("max_skins", self.next_index, max_skins, "json skins")?;
+        self.state
+            .charge_elements::<SkinData, D::Error>(1, "json skins")?;
+
+        struct SkinVisitor<'a>(&'a mut JsonBudget);
+
+        impl<'de> Visitor<'de> for SkinVisitor<'_> {
+            type Value = SkinDef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Spine skin JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut name: Option<String> = None;
+                let mut color: Option<String> = None;
+                let mut attachments = IndexMap::new();
+                let mut bones = Vec::new();
+                let mut ik = Vec::new();
+                let mut transform = Vec::new();
+                let mut path = Vec::new();
+                let mut physics = Vec::new();
+                let mut slider = Vec::new();
+
+                while let Some(field) = map.next_key::<Cow<'de, str>>()? {
+                    match field.as_ref() {
+                        "name" => {
+                            name = Some(map.next_value_seed(BudgetedStringSeed {
+                                state: self.0,
+                                context: "json skins",
+                            })?);
+                        }
+                        "color" => {
+                            color = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.0,
+                                context: "json skins",
+                            }))?;
+                        }
+                        "attachments" => {
+                            attachments = map
+                                .next_value_seed(OptSeed(SkinAttachmentsSeed {
+                                    state: self.0,
+                                    context: "json skin attachments",
+                                }))?
+                                .unwrap_or_default();
+                        }
+                        "bones" => {
+                            bones = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<usize>::new(
+                                    self.0,
+                                    "json skin bones",
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "ik" => {
+                            ik = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<
+                                    SkinConstraintEntry,
+                                >::new(
+                                    self.0, "json skin constraints"
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "transform" => {
+                            transform = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<
+                                    SkinConstraintEntry,
+                                >::new(
+                                    self.0, "json skin constraints"
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "path" => {
+                            path = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<
+                                    SkinConstraintEntry,
+                                >::new(
+                                    self.0, "json skin constraints"
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "physics" => {
+                            physics = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<
+                                    SkinConstraintEntry,
+                                >::new(
+                                    self.0, "json skin constraints"
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "slider" => {
+                            slider = map
+                                .next_value_seed(OptSeed(BoundedStringVecSeed::<
+                                    SkinConstraintEntry,
+                                >::new(
+                                    self.0, "json skin constraints"
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let name = name.ok_or_else(|| de::Error::missing_field("name"))?;
+                Ok(SkinDef {
+                    name,
+                    color,
+                    attachments,
+                    bones,
+                    ik,
+                    transform,
+                    path,
+                    physics,
+                    slider,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(SkinVisitor(self.state))
+    }
+}
+
+/// Streams Spine `skins` in either Spine 4.x array format or legacy map format directly without
+/// `#[serde(untagged)]` content buffering.
+pub(crate) struct SkinsSeed<'a> {
+    pub(crate) state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for SkinsSeed<'_> {
+    type Value = Vec<SkinDef>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct SkinsVisitor<'a>(&'a mut JsonBudget);
+
+        impl<'de> Visitor<'de> for SkinsVisitor<'_> {
+            type Value = Vec<SkinDef>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Spine skins array or legacy skins map")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut out = Vec::new();
+                while let Some(skin) = seq.next_element_seed(SkinObjectSeed {
+                    state: self.0,
+                    next_index: out.len() + 1,
+                })? {
+                    out.push(skin);
+                }
+                Ok(out)
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let max_skins = self.0.limits().max_skins;
+                let mut out: Vec<SkinDef> = Vec::new();
+                let mut seen_names: HashMap<String, usize> = HashMap::new();
+                let mut skins_seen = 0usize;
+                while let Some(name) = map.next_key_seed(GuardedKeySeed {
+                    state: self.0,
+                    context: "json skins",
+                    next_index: skins_seen + 1,
+                    count_limit: Some(super::bounded::CountLimit {
+                        limit: "max_skins",
+                        max: max_skins,
+                    }),
+                })? {
+                    skins_seen += 1;
+                    self.0
+                        .charge_elements::<SkinData, A::Error>(1, "json skins")?;
+                    let attachments = map.next_value_seed(SkinAttachmentsSeed {
+                        state: self.0,
+                        context: "json skin attachments",
+                    })?;
+                    let skin = SkinDef {
+                        name: name.clone(),
+                        color: None,
+                        attachments,
+                        bones: Vec::new(),
+                        ik: Vec::new(),
+                        transform: Vec::new(),
+                        path: Vec::new(),
+                        physics: Vec::new(),
+                        slider: Vec::new(),
+                    };
+                    if let Some(&idx) = seen_names.get(&name) {
+                        out[idx] = skin;
+                    } else {
+                        seen_names.insert(name, out.len());
+                        out.push(skin);
+                    }
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_any(SkinsVisitor(self.state))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resolution into SkeletonData skins & attachments
+// ---------------------------------------------------------------------------
 
 struct PendingLinkedMesh {
     skin_index: usize,
@@ -174,7 +712,6 @@ fn parse_vertices(
         })?;
 
     if raw.len() == expected_unweighted {
-        budget.charge_elements::<[f32; 2]>(vertex_count, context)?;
         let mut out = Vec::with_capacity(vertex_count);
         for &[x, y] in raw.as_chunks::<2>().0 {
             out.push([x * scale, y * scale]);
@@ -182,7 +719,12 @@ fn parse_vertices(
         return Ok(MeshVertices::Unweighted(out));
     }
 
+    // `raw` floats were already charged during streaming; charge only the additional per-row Vec
+    // header and per-weight struct overhead beyond the 4 raw floats (16 B) per weight.
     budget.charge_elements::<Vec<VertexWeight>>(vertex_count, context)?;
+    let weight_delta =
+        std::mem::size_of::<VertexWeight>().saturating_sub(4 * std::mem::size_of::<f32>());
+
     let mut rows: Vec<Vec<VertexWeight>> = Vec::with_capacity(vertex_count);
     let mut i = 0usize;
     let mut total_weights = 0usize;
@@ -211,7 +753,9 @@ fn parse_vertices(
             });
         }
         total_weights = total_weights.saturating_add(bone_count);
-        budget.charge_elements::<VertexWeight>(bone_count, context)?;
+        if weight_delta > 0 {
+            budget.charge_bytes(bone_count.saturating_mul(weight_delta), context)?;
+        }
         let mut weights = Vec::with_capacity(bone_count);
         for _ in 0..bone_count {
             let bone_f = raw[i];
@@ -251,7 +795,7 @@ fn parse_vertices(
     reason = "parses all skins, attachments, constraints, and linked mesh resolution in one pass"
 )]
 pub(crate) fn parse_skins_and_attachments(
-    skins_def: Option<SkinsDef>,
+    skins_def: Option<Vec<SkinDef>>,
     data_id: SkeletonDataId,
     _slot_count: usize,
     bone_index: &HashMap<String, usize>,
@@ -261,32 +805,7 @@ pub(crate) fn parse_skins_and_attachments(
     id_alloc: &mut IdAllocator,
     budget: &mut LoadBudget,
 ) -> Result<ParsedSkins, Error> {
-    let skin_defs: Vec<SkinDef> = match skins_def {
-        None => Vec::new(),
-        Some(SkinsDef::Array(arr)) => arr,
-        Some(SkinsDef::Map(map)) => map
-            .into_iter()
-            .map(|(name, attachments)| SkinDef {
-                name,
-                color: None,
-                attachments,
-                bones: Vec::new(),
-                ik: Vec::new(),
-                transform: Vec::new(),
-                path: Vec::new(),
-                physics: Vec::new(),
-                slider: Vec::new(),
-            })
-            .collect(),
-    };
-
-    budget.check_count(
-        "max_skins",
-        skin_defs.len(),
-        budget.limits().max_skins,
-        "json skins",
-    )?;
-    budget.charge_elements::<SkinData>(skin_defs.len(), "json skins")?;
+    let skin_defs = skins_def.unwrap_or_default();
 
     let mut skins: Vec<SkinData> = Vec::with_capacity(skin_defs.len());
     let mut skin_index_map: HashMap<String, usize> = HashMap::with_capacity(skin_defs.len());
@@ -310,10 +829,6 @@ pub(crate) fn parse_skins_and_attachments(
         }
 
         // Skin bones.
-        budget.charge_elements::<usize>(
-            skin_def.bones.len(),
-            &format!("skin '{}' bones", skin_def.name),
-        )?;
         skin.bones.reserve(skin_def.bones.len());
         for bone_name in skin_def.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -328,10 +843,6 @@ pub(crate) fn parse_skins_and_attachments(
             + skin_def.path.len()
             + skin_def.physics.len()
             + skin_def.slider.len();
-        budget.charge_elements::<SkinConstraintEntry>(
-            skin_constraint_total,
-            &format!("skin '{}' constraints", skin_def.name),
-        )?;
         skin.constraints.reserve(skin_constraint_total);
         for name in skin_def.ik {
             let idx = *constraints
@@ -396,27 +907,12 @@ pub(crate) fn parse_skins_and_attachments(
                 .push(SkinConstraintEntry::new(SkinConstraintKind::Slider, idx));
         }
 
-        let mut attachment_count = 0usize;
         for (slot_name, slot_attachments) in skin_def.attachments {
             let slot_idx = *slot_index.get(&slot_name).ok_or_else(|| Error::JsonParse {
                 message: format!("unknown slot '{slot_name}' in skin '{}'", skin_def.name),
             })?;
-            if !slot_attachments.is_empty() && !skin.attachments.contains_key(&slot_idx) {
-                budget.charge_bytes(
-                    std::mem::size_of::<IndexMap<String, Arc<AttachmentData>>>(),
-                    &format!("skin '{}' slot bucket", skin_def.name),
-                )?;
-            }
 
             for (placeholder, def) in slot_attachments {
-                attachment_count += 1;
-                budget.check_count(
-                    "max_attachments_per_skin",
-                    attachment_count,
-                    budget.limits().max_attachments_per_skin,
-                    &format!("skin '{}'", skin_def.name),
-                )?;
-
                 let ctx = format!(
                     "skin '{}', slot '{slot_name}', attachment '{placeholder}'",
                     skin_def.name
@@ -540,13 +1036,10 @@ pub(crate) fn parse_skins_and_attachments(
                             let vertex_count = def.uvs.len() / 2;
                             let vertices =
                                 parse_vertices(&def.vertices, vertex_count, scale, budget, &ctx)?;
-                            budget.charge_elements::<[f32; 2]>(vertex_count, &ctx)?;
                             let mut uvs = Vec::with_capacity(vertex_count);
                             for &[u, v] in def.uvs.as_chunks::<2>().0 {
                                 uvs.push([u, v]);
                             }
-                            budget.charge_elements::<u32>(def.triangles.len(), &ctx)?;
-                            budget.charge_elements::<u32>(def.edges.len(), &ctx)?;
 
                             AttachmentData::Mesh(MeshAttachmentData {
                                 attachment_id: att_id,
@@ -573,7 +1066,6 @@ pub(crate) fn parse_skins_and_attachments(
                         let vertex_count = def.vertex_count.unwrap_or(0);
                         let vertices =
                             parse_vertices(&def.vertices, vertex_count, scale, budget, &ctx)?;
-                        budget.charge_elements::<f32>(def.lengths.len(), &ctx)?;
                         let lengths = def.lengths.into_iter().map(|v| v * scale).collect();
                         let color = def
                             .color

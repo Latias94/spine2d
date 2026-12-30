@@ -29,7 +29,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 
 [features]
 default = []
-json = ["dep:serde", "dep:serde_json", "indexmap/serde"]
+json = ["dep:serde", "dep:serde_json"]
 binary = []
 bytemuck = ["dep:bytemuck"]
 upstream-smoke = []

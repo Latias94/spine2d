@@ -1,40 +1,44 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
-use serde_json::Value;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
-    BlendMode, BoneData, Error, EventData, EventDataId, IdAllocator, Inherit, LoadBudget,
-    LoadLimits, SkeletonData, SkeletonDataId, SlotData, SlotSetupPose, export_version,
+    BlendMode, BoneData, Error, EventData, EventDataId, IdAllocator, Inherit, LoadLimits,
+    SkeletonData, SkeletonDataId, SlotData, SlotSetupPose, export_version,
 };
 
-use super::animations::parse_animation;
-use super::attachments::{SkinsDef, parse_skins_and_attachments};
+use super::animations::{AnimationsMapSeed, RawAnimationDef, parse_animation};
+use super::attachments::{SkinDef, SkinsSeed, parse_skins_and_attachments};
+use super::bounded::{
+    BoundedRecordMapSeed, BoundedRecordVecSeed, CountLimit, JsonBudget, OptSeed,
+    charge_opt_str_direct, charge_str_direct,
+};
 use super::constraints::{
-    ConstraintDef, IkConstraintDef, PathConstraintDef, PhysicsConstraintDef, SliderConstraintDef,
-    TransformConstraintDef, parse_constraints,
+    ConstraintDef, IkConstraintDef, IkConstraintsSeed, PathConstraintDef, PathConstraintsSeed,
+    PhysicsConstraintDef, PhysicsConstraintsSeed, SliderConstraintDef, SliderConstraintsSeed,
+    TransformConstraintDef, TransformConstraintsSeed, UnifiedConstraintsSeed, parse_constraints,
 };
 use super::{default_one, default_true, parse_hex_color_rgb, parse_hex_color_rgba};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default)]
 struct Root {
     skeleton: Option<SkeletonHeader>,
     bones: Option<Vec<BoneDef>>,
     slots: Option<Vec<SlotDef>>,
-    skins: Option<SkinsDef>,
-    #[serde(default)]
+    skins: Option<Vec<SkinDef>>,
     events: IndexMap<String, EventDef>,
-    #[serde(default)]
     constraints: Option<Vec<ConstraintDef>>,
     ik: Option<Vec<IkConstraintDef>>,
     transform: Option<Vec<TransformConstraintDef>>,
     path: Option<Vec<PathConstraintDef>>,
     physics: Option<Vec<PhysicsConstraintDef>>,
     slider: Option<Vec<SliderConstraintDef>>,
-    #[serde(default)]
-    animations: IndexMap<String, Value>,
+    animations: IndexMap<String, RawAnimationDef>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +136,168 @@ struct EventDef {
     balance: f32,
 }
 
+fn charge_bone_strings(b: &BoneDef, state: &mut JsonBudget, ctx: &str) -> Result<(), Error> {
+    charge_str_direct(state, &b.name, ctx)?;
+    charge_opt_str_direct(state, b.parent.as_deref(), ctx)?;
+    charge_opt_str_direct(state, b.inherit.as_deref(), ctx)?;
+    charge_opt_str_direct(state, b.color.as_deref(), ctx)?;
+    charge_opt_str_direct(state, b.icon.as_deref(), ctx)
+}
+
+fn charge_slot_strings(s: &SlotDef, state: &mut JsonBudget, ctx: &str) -> Result<(), Error> {
+    charge_str_direct(state, &s.name, ctx)?;
+    charge_str_direct(state, &s.bone, ctx)?;
+    charge_opt_str_direct(state, s.attachment.as_deref(), ctx)?;
+    charge_opt_str_direct(state, s.color.as_deref(), ctx)?;
+    charge_opt_str_direct(state, s.dark.as_deref(), ctx)?;
+    charge_opt_str_direct(state, s.blend.as_deref(), ctx)
+}
+
+fn charge_event_strings(e: &EventDef, state: &mut JsonBudget, ctx: &str) -> Result<(), Error> {
+    charge_opt_str_direct(state, e.string.as_deref(), ctx)?;
+    charge_opt_str_direct(state, e.audio.as_deref(), ctx)
+}
+
+struct RootSeed<'a> {
+    state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for RootSeed<'_> {
+    type Value = Root;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RootVisitor<'a>(&'a mut JsonBudget);
+
+        impl<'de> Visitor<'de> for RootVisitor<'_> {
+            type Value = Root;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Spine 4.3 skeleton JSON root object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut root = Root::default();
+                let limits = *self.0.limits();
+
+                while let Some(field) = map.next_key::<Cow<'de, str>>()? {
+                    match field.as_ref() {
+                        "skeleton" => {
+                            let header: Option<SkeletonHeader> = map.next_value()?;
+                            if let Some(ref h) = header {
+                                if let Err(err) = export_version::validate_spine_version(
+                                    h.spine.as_deref().unwrap_or(""),
+                                    |value| Error::JsonSpineVersion { value },
+                                ) {
+                                    return Err(self.0.fail(err));
+                                }
+                                self.0.charge_opt_str(h.spine.as_deref(), "json header")?;
+                                self.0.charge_opt_str(h.hash.as_deref(), "json header")?;
+                                self.0.charge_opt_str(h.images.as_deref(), "json header")?;
+                                self.0.charge_opt_str(h.audio.as_deref(), "json header")?;
+                            }
+                            root.skeleton = header;
+                        }
+                        "bones" => {
+                            root.bones = map.next_value_seed(OptSeed(BoundedRecordVecSeed::<
+                                BoneDef,
+                                BoneData,
+                            >::new(
+                                self.0,
+                                "json bones",
+                                Some(CountLimit {
+                                    limit: "max_bones",
+                                    max: limits.max_bones,
+                                }),
+                                charge_bone_strings,
+                            )))?;
+                        }
+                        "slots" => {
+                            root.slots = map.next_value_seed(OptSeed(BoundedRecordVecSeed::<
+                                SlotDef,
+                                SlotData,
+                            >::new(
+                                self.0,
+                                "json slots",
+                                Some(CountLimit {
+                                    limit: "max_slots",
+                                    max: limits.max_slots,
+                                }),
+                                charge_slot_strings,
+                            )))?;
+                        }
+                        "skins" => {
+                            root.skins =
+                                map.next_value_seed(OptSeed(SkinsSeed { state: self.0 }))?;
+                        }
+                        "events" => {
+                            root.events = map
+                                .next_value_seed(OptSeed(BoundedRecordMapSeed::<
+                                    EventDef,
+                                    EventData,
+                                >::new(
+                                    self.0,
+                                    "json events",
+                                    None,
+                                    charge_event_strings,
+                                )))?
+                                .unwrap_or_default();
+                        }
+                        "constraints" => {
+                            root.constraints =
+                                map.next_value_seed(OptSeed(UnifiedConstraintsSeed {
+                                    state: self.0,
+                                }))?;
+                        }
+                        "ik" => {
+                            root.ik =
+                                map.next_value_seed(OptSeed(IkConstraintsSeed { state: self.0 }))?;
+                        }
+                        "transform" => {
+                            root.transform =
+                                map.next_value_seed(OptSeed(TransformConstraintsSeed {
+                                    state: self.0,
+                                }))?;
+                        }
+                        "path" => {
+                            root.path = map
+                                .next_value_seed(OptSeed(PathConstraintsSeed { state: self.0 }))?;
+                        }
+                        "physics" => {
+                            root.physics =
+                                map.next_value_seed(OptSeed(PhysicsConstraintsSeed {
+                                    state: self.0,
+                                }))?;
+                        }
+                        "slider" => {
+                            root.slider = map.next_value_seed(OptSeed(SliderConstraintsSeed {
+                                state: self.0,
+                            }))?;
+                        }
+                        "animations" => {
+                            root.animations = map
+                                .next_value_seed(OptSeed(AnimationsMapSeed { state: self.0 }))?
+                                .unwrap_or_default();
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                Ok(root)
+            }
+        }
+
+        deserializer.deserialize_map(RootVisitor(self.state))
+    }
+}
+
 pub(crate) fn parse_inherit(value: &str) -> Result<Inherit, Error> {
     match value {
         "normal" => Ok(Inherit::Normal),
@@ -164,20 +330,36 @@ pub(crate) fn load_json_skeleton(
 ) -> Result<Arc<SkeletonData>, Error> {
     crate::codec::validate_load_scale(scale)?;
 
-    let root: Root = serde_json::from_str(input).map_err(|e| Error::JsonParse {
-        message: e.to_string(),
-    })?;
+    let mut json_budget = JsonBudget::new(limits);
+    let mut de = serde_json::Deserializer::from_str(input);
+    let root = match (RootSeed {
+        state: &mut json_budget,
+    })
+    .deserialize(&mut de)
+    {
+        Ok(root) => {
+            de.end().map_err(|e| Error::JsonParse {
+                message: e.to_string(),
+            })?;
+            root
+        }
+        Err(e) => {
+            if let Some(err) = json_budget.take_error() {
+                return Err(err);
+            }
+            return Err(Error::JsonParse {
+                message: e.to_string(),
+            });
+        }
+    };
 
-    let mut budget = LoadBudget::new(limits);
+    let mut budget = json_budget.into_budget();
     let data_id = SkeletonDataId::next();
     let mut id_alloc = IdAllocator::new();
 
     // 1. Header.
     let mut data = SkeletonData::new_with_id(data_id);
-    #[cfg(feature = "binary")]
-    {
-        data.nonessential = true;
-    }
+    data.nonessential = true;
     if let Some(header) = root.skeleton {
         export_version::validate_spine_version(header.spine.as_deref().unwrap_or(""), |value| {
             Error::JsonSpineVersion { value }
@@ -201,9 +383,6 @@ pub(crate) fn load_json_skeleton(
 
     // 2. Bones.
     let bone_defs = root.bones.unwrap_or_default();
-    budget.check_count("max_bones", bone_defs.len(), limits.max_bones, "json bones")?;
-    budget.charge_elements::<BoneData>(bone_defs.len(), "json bones")?;
-
     let mut bone_index: HashMap<String, usize> = HashMap::with_capacity(bone_defs.len());
     data.bones.reserve(bone_defs.len());
     for (i, b) in bone_defs.into_iter().enumerate() {
@@ -254,9 +433,6 @@ pub(crate) fn load_json_skeleton(
 
     // 3. Slots.
     let slot_defs = root.slots.unwrap_or_default();
-    budget.check_count("max_slots", slot_defs.len(), limits.max_slots, "json slots")?;
-    budget.charge_elements::<SlotData>(slot_defs.len(), "json slots")?;
-
     let mut slot_index: HashMap<String, usize> = HashMap::with_capacity(slot_defs.len());
     data.slots.reserve(slot_defs.len());
     for (i, s) in slot_defs.into_iter().enumerate() {
@@ -306,7 +482,6 @@ pub(crate) fn load_json_skeleton(
         &bone_index,
         &slot_index,
         scale,
-        &mut budget,
     )?;
 
     // 5. Skins & Attachments.
@@ -329,7 +504,6 @@ pub(crate) fn load_json_skeleton(
     }
 
     // 6. Events.
-    budget.charge_elements::<EventData>(root.events.len(), "json events")?;
     let mut event_index: HashMap<String, usize> = HashMap::with_capacity(root.events.len());
     data.events.reserve(root.events.len());
     for (i, (ev_name, ev)) in root.events.into_iter().enumerate() {
@@ -355,17 +529,11 @@ pub(crate) fn load_json_skeleton(
     }
 
     // 7. Animations.
-    budget.check_count(
-        "max_animations",
-        root.animations.len(),
-        limits.max_animations,
-        "json animations",
-    )?;
     data.animations.reserve(root.animations.len());
-    for (anim_name, anim_val) in root.animations {
+    for (anim_name, anim_def) in root.animations {
         let animation = parse_animation(
             anim_name,
-            anim_val,
+            anim_def,
             data_id,
             data.slots.len(),
             &bone_index,

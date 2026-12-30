@@ -1,105 +1,75 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 
 use indexmap::IndexMap;
 use serde::Deserialize;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::{
-    Error, IkConstraintData, LoadBudget, PathConstraintData, PhysicsConstraintData, PositionMode,
-    RotateMode, ScaleYMode, SliderConstraintData, SpacingMode, TransformConstraintData,
-    TransformFromProperty, TransformProperty, TransformToProperty,
+    Error, IkConstraintData, PathConstraintData, PhysicsConstraintData, PositionMode, RotateMode,
+    ScaleYMode, SliderConstraintData, SpacingMode, TransformConstraintData, TransformFromProperty,
+    TransformProperty, TransformToProperty,
 };
 
+use super::bounded::{
+    BoundedStringVecSeed, BudgetedStringSeed, GuardedKeySeed, JsonBudget, OptSeed,
+};
 use super::{default_one, default_true};
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
+#[derive(Debug)]
 pub(crate) enum ConstraintDef {
-    #[serde(rename = "ik")]
     Ik(IkConstraintDef),
-    #[serde(rename = "transform")]
     Transform(TransformConstraintDef),
-    #[serde(rename = "path")]
     Path(PathConstraintDef),
-    #[serde(rename = "physics")]
     Physics(PhysicsConstraintDef),
-    #[serde(rename = "slider")]
     Slider(SliderConstraintDef),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct IkConstraintDef {
     pub name: String,
-    #[serde(default)]
     pub order: i32,
-    #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
     pub target: String,
-    #[serde(default = "default_one")]
     pub mix: f32,
-    #[serde(default)]
     pub softness: f32,
-    #[serde(default)]
     pub compress: bool,
-    #[serde(default)]
     pub stretch: bool,
-    #[serde(default, rename = "scaleY")]
     pub scale_y: Option<String>,
-    #[serde(default = "default_true", rename = "bendPositive")]
     pub bend_positive: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct TransformConstraintDef {
     pub name: String,
-    #[serde(default)]
     pub order: i32,
-    #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
-    #[serde(default)]
     pub source: String,
-    #[serde(default, rename = "localSource")]
     pub local_source: bool,
-    #[serde(default, rename = "localTarget")]
     pub local_target: bool,
-    #[serde(default)]
     pub additive: bool,
-    #[serde(default)]
     pub clamp: bool,
-    #[serde(default)]
     pub x: f32,
-    #[serde(default)]
     pub y: f32,
-    #[serde(default)]
     pub rotation: f32,
-    #[serde(default, rename = "scaleX")]
     pub scale_x: f32,
-    #[serde(default, rename = "scaleY")]
     pub scale_y: f32,
-    #[serde(default, rename = "shearY")]
     pub shear_y: f32,
-    #[serde(default)]
     pub properties: Option<IndexMap<String, TransformFromDef>>,
-    #[serde(default, rename = "mixRotate")]
     pub mix_rotate: Option<f32>,
-    #[serde(default, rename = "mixX")]
     pub mix_x: Option<f32>,
-    #[serde(default, rename = "mixY")]
     pub mix_y: Option<f32>,
-    #[serde(default, rename = "mixScaleX")]
     pub mix_scale_x: Option<f32>,
-    #[serde(default, rename = "mixScaleY")]
     pub mix_scale_y: Option<f32>,
-    #[serde(default, rename = "mixShearY")]
     pub mix_shear_y: Option<f32>,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct TransformFromDef {
-    #[serde(default)]
     pub offset: f32,
-    #[serde(default)]
     pub to: Option<IndexMap<String, TransformToDef>>,
 }
 
@@ -113,121 +83,924 @@ pub(crate) struct TransformToDef {
     pub scale: f32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct PathConstraintDef {
     pub name: String,
-    #[serde(default)]
     pub order: i32,
-    #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bones: Vec<String>,
     pub slot: String,
-    #[serde(default, rename = "positionMode")]
     pub position_mode: Option<String>,
-    #[serde(default, rename = "spacingMode")]
     pub spacing_mode: Option<String>,
-    #[serde(default, rename = "rotateMode")]
     pub rotate_mode: Option<String>,
-    #[serde(default, rename = "rotation")]
     pub offset_rotation: f32,
-    #[serde(default)]
     pub position: f32,
-    #[serde(default)]
     pub spacing: f32,
-    #[serde(default = "default_one", rename = "mixRotate")]
     pub mix_rotate: f32,
-    #[serde(default = "default_one", rename = "mixX")]
     pub mix_x: f32,
-    #[serde(default, rename = "mixY")]
     pub mix_y: Option<f32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct PhysicsConstraintDef {
     pub name: String,
-    #[serde(default)]
     pub order: i32,
-    #[serde(default, rename = "skin")]
     pub skin_required: bool,
     pub bone: String,
-    #[serde(default)]
     pub x: f32,
-    #[serde(default)]
     pub y: f32,
-    #[serde(default)]
     pub rotate: f32,
-    #[serde(default, rename = "scaleX")]
     pub scale_x: f32,
-    #[serde(default, rename = "scaleY")]
     pub scale_y: Option<String>,
-    #[serde(default, rename = "shearX")]
     pub shear_x: f32,
-    #[serde(default)]
     pub limit: Option<f32>,
-    #[serde(default)]
     pub fps: Option<i32>,
-    #[serde(default)]
     pub inertia: Option<f32>,
-    #[serde(default)]
     pub strength: Option<f32>,
-    #[serde(default)]
     pub damping: Option<f32>,
-    #[serde(default)]
     pub mass: Option<f32>,
-    #[serde(default)]
     pub wind: Option<f32>,
-    #[serde(default)]
     pub gravity: Option<f32>,
-    #[serde(default)]
     pub mix: Option<f32>,
-    #[serde(default, rename = "inertiaGlobal")]
     pub inertia_global: bool,
-    #[serde(default, rename = "strengthGlobal")]
     pub strength_global: bool,
-    #[serde(default, rename = "dampingGlobal")]
     pub damping_global: bool,
-    #[serde(default, rename = "massGlobal")]
     pub mass_global: bool,
-    #[serde(default, rename = "windGlobal")]
     pub wind_global: bool,
-    #[serde(default, rename = "gravityGlobal")]
     pub gravity_global: bool,
-    #[serde(default, rename = "mixGlobal")]
     pub mix_global: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct SliderConstraintDef {
     pub name: String,
-    #[serde(default)]
     pub order: i32,
-    #[serde(default, rename = "skin")]
     pub skin_required: bool,
-    #[serde(default)]
     pub additive: bool,
-    #[serde(default, rename = "loop")]
     pub looped: bool,
-    #[serde(default)]
     pub time: f32,
-    #[serde(default = "default_one")]
     pub mix: f32,
-    #[serde(default)]
     pub max: f32,
-    #[serde(default)]
     pub animation: Option<String>,
-    #[serde(default)]
     pub bone: Option<String>,
-    #[serde(default)]
     pub property: Option<String>,
-    #[serde(default)]
     pub from: f32,
-    #[serde(default)]
     pub to: f32,
-    #[serde(default = "default_one")]
     pub scale: f32,
-    #[serde(default)]
     pub local: bool,
 }
+
+// ---------------------------------------------------------------------------
+// Streaming DeserializeSeed implementations (zero serde::Content buffering)
+// ---------------------------------------------------------------------------
+
+struct TransformToMapSeed<'a> {
+    state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for TransformToMapSeed<'_> {
+    type Value = IndexMap<String, TransformToDef>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct MapVisitor<'a> {
+            state: &'a mut JsonBudget,
+        }
+
+        impl<'de> Visitor<'de> for MapVisitor<'_> {
+            type Value = IndexMap<String, TransformToDef>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a transform constraint 'to' property map")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut out = IndexMap::new();
+                while let Some(key) = map.next_key_seed(GuardedKeySeed {
+                    state: self.state,
+                    context: "transform constraint properties",
+                    next_index: out.len() + 1,
+                    count_limit: None,
+                })? {
+                    self.state
+                        .charge_elements::<TransformToProperty, A::Error>(
+                            1,
+                            "transform constraint properties",
+                        )?;
+                    let val = map.next_value::<TransformToDef>()?;
+                    out.insert(key, val);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(MapVisitor { state: self.state })
+    }
+}
+
+struct TransformFromDefSeed<'a> {
+    state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for TransformFromDefSeed<'_> {
+    type Value = TransformFromDef;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct FromVisitor<'a> {
+            state: &'a mut JsonBudget,
+        }
+
+        impl<'de> Visitor<'de> for FromVisitor<'_> {
+            type Value = TransformFromDef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a transform constraint 'from' property object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut offset = 0.0f32;
+                let mut to = None;
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "offset" => offset = map.next_value()?,
+                        "to" => {
+                            to = map.next_value_seed(OptSeed(TransformToMapSeed {
+                                state: self.state,
+                            }))?;
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(TransformFromDef { offset, to })
+            }
+        }
+
+        deserializer.deserialize_map(FromVisitor { state: self.state })
+    }
+}
+
+struct TransformPropertiesMapSeed<'a> {
+    state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for TransformPropertiesMapSeed<'_> {
+    type Value = IndexMap<String, TransformFromDef>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct PropsVisitor<'a> {
+            state: &'a mut JsonBudget,
+        }
+
+        impl<'de> Visitor<'de> for PropsVisitor<'_> {
+            type Value = IndexMap<String, TransformFromDef>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a transform constraint properties map")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut out = IndexMap::new();
+                while let Some(key) = map.next_key_seed(GuardedKeySeed {
+                    state: self.state,
+                    context: "transform constraint properties",
+                    next_index: out.len() + 1,
+                    count_limit: None,
+                })? {
+                    self.state
+                        .charge_elements::<TransformFromProperty, A::Error>(
+                            1,
+                            "transform constraint properties",
+                        )?;
+                    let val = map.next_value_seed(TransformFromDefSeed { state: self.state })?;
+                    out.insert(key, val);
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(PropsVisitor { state: self.state })
+    }
+}
+
+/// Flat streaming seed used for both Spine 4.3 unified `constraints` objects (avoiding
+/// `#[serde(tag = "type")]` `Content` buffering) and legacy typed arrays (`ik`/`transform`/...).
+#[derive(Copy, Clone)]
+enum ConstraintExpect {
+    Unified,
+    Ik,
+    Transform,
+    Path,
+    Physics,
+    Slider,
+}
+
+fn constraint_accepts_field(expect: ConstraintExpect, field: &str) -> bool {
+    if matches!(expect, ConstraintExpect::Unified) || matches!(field, "name" | "order" | "skin") {
+        return true;
+    }
+    match expect {
+        ConstraintExpect::Unified => true,
+        ConstraintExpect::Ik => matches!(
+            field,
+            "bones"
+                | "target"
+                | "mix"
+                | "softness"
+                | "compress"
+                | "stretch"
+                | "scaleY"
+                | "bendPositive"
+        ),
+        ConstraintExpect::Transform => matches!(
+            field,
+            "bones"
+                | "source"
+                | "localSource"
+                | "localTarget"
+                | "additive"
+                | "clamp"
+                | "x"
+                | "y"
+                | "rotation"
+                | "scaleX"
+                | "scaleY"
+                | "shearY"
+                | "properties"
+                | "mixRotate"
+                | "mixX"
+                | "mixY"
+                | "mixScaleX"
+                | "mixScaleY"
+                | "mixShearY"
+        ),
+        ConstraintExpect::Path => matches!(
+            field,
+            "bones"
+                | "slot"
+                | "positionMode"
+                | "spacingMode"
+                | "rotateMode"
+                | "rotation"
+                | "position"
+                | "spacing"
+                | "mixRotate"
+                | "mixX"
+                | "mixY"
+        ),
+        ConstraintExpect::Physics => matches!(
+            field,
+            "bone"
+                | "x"
+                | "y"
+                | "rotate"
+                | "scaleX"
+                | "scaleY"
+                | "shearX"
+                | "limit"
+                | "fps"
+                | "inertia"
+                | "strength"
+                | "damping"
+                | "mass"
+                | "wind"
+                | "gravity"
+                | "mix"
+                | "inertiaGlobal"
+                | "strengthGlobal"
+                | "dampingGlobal"
+                | "massGlobal"
+                | "windGlobal"
+                | "gravityGlobal"
+                | "mixGlobal"
+        ),
+        ConstraintExpect::Slider => matches!(
+            field,
+            "additive"
+                | "loop"
+                | "time"
+                | "mix"
+                | "max"
+                | "animation"
+                | "bone"
+                | "property"
+                | "from"
+                | "to"
+                | "scale"
+                | "local"
+        ),
+    }
+}
+
+struct SingleConstraintSeed<'a> {
+    state: &'a mut JsonBudget,
+    expect: ConstraintExpect,
+}
+
+impl<'de> DeserializeSeed<'de> for SingleConstraintSeed<'_> {
+    type Value = ConstraintDef;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ConstraintVisitor<'a> {
+            state: &'a mut JsonBudget,
+            expect: ConstraintExpect,
+        }
+
+        impl<'de> Visitor<'de> for ConstraintVisitor<'_> {
+            type Value = ConstraintDef;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a Spine constraint JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let ctx = match self.expect {
+                    ConstraintExpect::Unified => "json constraints",
+                    ConstraintExpect::Ik => "ik constraints",
+                    ConstraintExpect::Transform => "transform constraints",
+                    ConstraintExpect::Path => "path constraints",
+                    ConstraintExpect::Physics => "physics constraints",
+                    ConstraintExpect::Slider => "slider constraints",
+                };
+                match self.expect {
+                    ConstraintExpect::Ik => self
+                        .state
+                        .charge_elements::<IkConstraintData, A::Error>(1, ctx)?,
+                    ConstraintExpect::Transform => self
+                        .state
+                        .charge_elements::<TransformConstraintData, A::Error>(1, ctx)?,
+                    ConstraintExpect::Path => self
+                        .state
+                        .charge_elements::<PathConstraintData, A::Error>(1, ctx)?,
+                    ConstraintExpect::Physics => self
+                        .state
+                        .charge_elements::<PhysicsConstraintData, A::Error>(1, ctx)?,
+                    ConstraintExpect::Slider => self
+                        .state
+                        .charge_elements::<SliderConstraintData, A::Error>(1, ctx)?,
+                    ConstraintExpect::Unified => {
+                        // Charge a baseline constraint struct size up front; specialized fields
+                        // (bones/properties/strings) are charged incrementally as they stream.
+                        self.state
+                            .charge_elements::<TransformConstraintData, A::Error>(1, ctx)?;
+                    }
+                }
+
+                let mut kind: Option<String> = None;
+                let mut name: Option<String> = None;
+                let mut order: i32 = 0;
+                let mut skin_required = false;
+                let mut bones: Option<Vec<String>> = None;
+                let mut target: Option<String> = None;
+                let mut source: Option<String> = None;
+                let mut slot: Option<String> = None;
+                let mut bone: Option<String> = None;
+                let mut mix: Option<f32> = None;
+                let mut softness: f32 = 0.0;
+                let mut compress = false;
+                let mut stretch = false;
+                let mut scale_y_str: Option<String> = None;
+                let mut scale_y_num: Option<f32> = None;
+                let mut bend_positive = default_true();
+
+                let mut local_source = false;
+                let mut local_target = false;
+                let mut additive = false;
+                let mut clamp = false;
+                let mut x: f32 = 0.0;
+                let mut y: f32 = 0.0;
+                let mut rotation: f32 = 0.0;
+                let mut scale_x: f32 = 0.0;
+                let mut shear_x: f32 = 0.0;
+                let mut shear_y: f32 = 0.0;
+                let mut properties: Option<IndexMap<String, TransformFromDef>> = None;
+                let mut mix_rotate: Option<f32> = None;
+                let mut mix_x: Option<f32> = None;
+                let mut mix_y: Option<f32> = None;
+                let mut mix_scale_x: Option<f32> = None;
+                let mut mix_scale_y: Option<f32> = None;
+                let mut mix_shear_y: Option<f32> = None;
+
+                let mut position_mode: Option<String> = None;
+                let mut spacing_mode: Option<String> = None;
+                let mut rotate_mode: Option<String> = None;
+                let mut position: f32 = 0.0;
+                let mut spacing: f32 = 0.0;
+
+                let mut rotate: f32 = 0.0;
+                let mut limit: Option<f32> = None;
+                let mut fps: Option<i32> = None;
+                let mut inertia: Option<f32> = None;
+                let mut strength: Option<f32> = None;
+                let mut damping: Option<f32> = None;
+                let mut mass: Option<f32> = None;
+                let mut wind: Option<f32> = None;
+                let mut gravity: Option<f32> = None;
+                let mut inertia_global = false;
+                let mut strength_global = false;
+                let mut damping_global = false;
+                let mut mass_global = false;
+                let mut wind_global = false;
+                let mut gravity_global = false;
+                let mut mix_global = false;
+
+                let mut looped = false;
+                let mut time: f32 = 0.0;
+                let mut max: f32 = 0.0;
+                let mut animation: Option<String> = None;
+                let mut property: Option<String> = None;
+                let mut from: f32 = 0.0;
+                let mut to: f32 = 0.0;
+                let mut scale: f32 = default_one();
+                let mut local = false;
+
+                while let Some(field) = map.next_key::<Cow<'de, str>>()? {
+                    if !constraint_accepts_field(self.expect, field.as_ref()) {
+                        let _ = map.next_value::<IgnoredAny>()?;
+                        continue;
+                    }
+                    match field.as_ref() {
+                        "type" => {
+                            kind = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "name" => {
+                            name = Some(map.next_value_seed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            })?);
+                        }
+                        "order" => order = map.next_value()?,
+                        "skin" => skin_required = map.next_value()?,
+                        "bones" => {
+                            bones = map.next_value_seed(OptSeed(
+                                BoundedStringVecSeed::<usize>::new(self.state, ctx),
+                            ))?;
+                        }
+                        "target" => {
+                            target = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "source" => {
+                            source = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "slot" => {
+                            slot = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "bone" => {
+                            bone = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "mix" => mix = map.next_value()?,
+                        "softness" => softness = map.next_value()?,
+                        "compress" => compress = map.next_value()?,
+                        "stretch" => stretch = map.next_value()?,
+                        "scaleY" => {
+                            // `scaleY` is a string mode (`"uniform"`/`"volume"`) on IK & physics
+                            // constraints, and a float offset on transform constraints.
+                            struct ScaleYFieldVisitor;
+                            enum ScaleYField {
+                                Str(String),
+                                Num(f32),
+                                Null,
+                            }
+                            impl<'de> Visitor<'de> for ScaleYFieldVisitor {
+                                type Value = ScaleYField;
+                                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                                    f.write_str("a scaleY mode string or float offset")
+                                }
+                                fn visit_str<E: de::Error>(
+                                    self,
+                                    v: &str,
+                                ) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Str(v.to_owned()))
+                                }
+                                fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Num(v as f32))
+                                }
+                                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Num(v as f32))
+                                }
+                                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Num(v as f32))
+                                }
+                                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Null)
+                                }
+                                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                                    Ok(ScaleYField::Null)
+                                }
+                            }
+                            struct ScaleYFieldSeed;
+                            impl<'de> DeserializeSeed<'de> for ScaleYFieldSeed {
+                                type Value = ScaleYField;
+                                fn deserialize<D: Deserializer<'de>>(
+                                    self,
+                                    d: D,
+                                ) -> Result<Self::Value, D::Error> {
+                                    d.deserialize_any(ScaleYFieldVisitor)
+                                }
+                            }
+                            match map.next_value_seed(ScaleYFieldSeed)? {
+                                ScaleYField::Str(s) => {
+                                    self.state.charge_str(&s, ctx)?;
+                                    scale_y_str = Some(s);
+                                    scale_y_num = None;
+                                }
+                                ScaleYField::Num(n) => {
+                                    scale_y_num = Some(n);
+                                    scale_y_str = None;
+                                }
+                                ScaleYField::Null => {
+                                    scale_y_str = None;
+                                    scale_y_num = None;
+                                }
+                            }
+                        }
+                        "bendPositive" => bend_positive = map.next_value()?,
+                        "localSource" => local_source = map.next_value()?,
+                        "localTarget" => local_target = map.next_value()?,
+                        "additive" => additive = map.next_value()?,
+                        "clamp" => clamp = map.next_value()?,
+                        "x" => x = map.next_value()?,
+                        "y" => y = map.next_value()?,
+                        "rotation" => rotation = map.next_value()?,
+                        "scaleX" => scale_x = map.next_value()?,
+                        "shearX" => shear_x = map.next_value()?,
+                        "shearY" => shear_y = map.next_value()?,
+                        "properties" => {
+                            properties =
+                                map.next_value_seed(OptSeed(TransformPropertiesMapSeed {
+                                    state: self.state,
+                                }))?;
+                        }
+                        "mixRotate" => mix_rotate = map.next_value()?,
+                        "mixX" => mix_x = map.next_value()?,
+                        "mixY" => mix_y = map.next_value()?,
+                        "mixScaleX" => mix_scale_x = map.next_value()?,
+                        "mixScaleY" => mix_scale_y = map.next_value()?,
+                        "mixShearY" => mix_shear_y = map.next_value()?,
+                        "positionMode" => {
+                            position_mode = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "spacingMode" => {
+                            spacing_mode = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "rotateMode" => {
+                            rotate_mode = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "position" => position = map.next_value()?,
+                        "spacing" => spacing = map.next_value()?,
+                        "rotate" => rotate = map.next_value()?,
+                        "limit" => limit = map.next_value()?,
+                        "fps" => fps = map.next_value()?,
+                        "inertia" => inertia = map.next_value()?,
+                        "strength" => strength = map.next_value()?,
+                        "damping" => damping = map.next_value()?,
+                        "mass" => mass = map.next_value()?,
+                        "wind" => wind = map.next_value()?,
+                        "gravity" => gravity = map.next_value()?,
+                        "inertiaGlobal" => inertia_global = map.next_value()?,
+                        "strengthGlobal" => strength_global = map.next_value()?,
+                        "dampingGlobal" => damping_global = map.next_value()?,
+                        "massGlobal" => mass_global = map.next_value()?,
+                        "windGlobal" => wind_global = map.next_value()?,
+                        "gravityGlobal" => gravity_global = map.next_value()?,
+                        "mixGlobal" => mix_global = map.next_value()?,
+                        "loop" => looped = map.next_value()?,
+                        "time" => time = map.next_value()?,
+                        "max" => max = map.next_value()?,
+                        "animation" => {
+                            animation = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "property" => {
+                            property = map.next_value_seed(OptSeed(BudgetedStringSeed {
+                                state: self.state,
+                                context: ctx,
+                            }))?;
+                        }
+                        "from" => from = map.next_value()?,
+                        "to" => to = map.next_value()?,
+                        "scale" => scale = map.next_value()?,
+                        "local" => local = map.next_value()?,
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                let resolved_kind = match self.expect {
+                    ConstraintExpect::Ik => ConstraintExpect::Ik,
+                    ConstraintExpect::Transform => ConstraintExpect::Transform,
+                    ConstraintExpect::Path => ConstraintExpect::Path,
+                    ConstraintExpect::Physics => ConstraintExpect::Physics,
+                    ConstraintExpect::Slider => ConstraintExpect::Slider,
+                    ConstraintExpect::Unified => match kind.as_deref() {
+                        Some("ik") => ConstraintExpect::Ik,
+                        Some("transform") => ConstraintExpect::Transform,
+                        Some("path") => ConstraintExpect::Path,
+                        Some("physics") => ConstraintExpect::Physics,
+                        Some("slider") => ConstraintExpect::Slider,
+                        Some(other) => {
+                            return Err(de::Error::custom(format!(
+                                "unsupported constraint type '{other}'"
+                            )));
+                        }
+                        None => return Err(de::Error::missing_field("type")),
+                    },
+                };
+
+                let name = name.ok_or_else(|| de::Error::missing_field("name"))?;
+                match resolved_kind {
+                    ConstraintExpect::Ik => {
+                        if scale_y_num.is_some() {
+                            return Err(de::Error::custom(
+                                "invalid type: number, expected scaleY mode string",
+                            ));
+                        }
+                        let bones = bones.ok_or_else(|| de::Error::missing_field("bones"))?;
+                        let target = target.ok_or_else(|| de::Error::missing_field("target"))?;
+                        Ok(ConstraintDef::Ik(IkConstraintDef {
+                            name,
+                            order,
+                            skin_required,
+                            bones,
+                            target,
+                            mix: mix.unwrap_or_else(default_one),
+                            softness,
+                            compress,
+                            stretch,
+                            scale_y: scale_y_str,
+                            bend_positive,
+                        }))
+                    }
+                    ConstraintExpect::Transform => {
+                        if scale_y_str.is_some() {
+                            return Err(de::Error::custom(
+                                "invalid type: string, expected f32 for transform scaleY",
+                            ));
+                        }
+                        let bones = bones.ok_or_else(|| de::Error::missing_field("bones"))?;
+                        Ok(ConstraintDef::Transform(TransformConstraintDef {
+                            name,
+                            order,
+                            skin_required,
+                            bones,
+                            source: source.unwrap_or_default(),
+                            local_source,
+                            local_target,
+                            additive,
+                            clamp,
+                            x,
+                            y,
+                            rotation,
+                            scale_x,
+                            scale_y: scale_y_num.unwrap_or(0.0),
+                            shear_y,
+                            properties,
+                            mix_rotate,
+                            mix_x,
+                            mix_y,
+                            mix_scale_x,
+                            mix_scale_y,
+                            mix_shear_y,
+                        }))
+                    }
+                    ConstraintExpect::Path => {
+                        let bones = bones.ok_or_else(|| de::Error::missing_field("bones"))?;
+                        let slot = slot.ok_or_else(|| de::Error::missing_field("slot"))?;
+                        Ok(ConstraintDef::Path(PathConstraintDef {
+                            name,
+                            order,
+                            skin_required,
+                            bones,
+                            slot,
+                            position_mode,
+                            spacing_mode,
+                            rotate_mode,
+                            offset_rotation: rotation,
+                            position,
+                            spacing,
+                            mix_rotate: mix_rotate.unwrap_or_else(default_one),
+                            mix_x: mix_x.unwrap_or_else(default_one),
+                            mix_y,
+                        }))
+                    }
+                    ConstraintExpect::Physics => {
+                        if scale_y_num.is_some() {
+                            return Err(de::Error::custom(
+                                "invalid type: number, expected scaleY mode string",
+                            ));
+                        }
+                        let bone = bone.ok_or_else(|| de::Error::missing_field("bone"))?;
+                        Ok(ConstraintDef::Physics(PhysicsConstraintDef {
+                            name,
+                            order,
+                            skin_required,
+                            bone,
+                            x,
+                            y,
+                            rotate,
+                            scale_x,
+                            scale_y: scale_y_str,
+                            shear_x,
+                            limit,
+                            fps,
+                            inertia,
+                            strength,
+                            damping,
+                            mass,
+                            wind,
+                            gravity,
+                            mix,
+                            inertia_global,
+                            strength_global,
+                            damping_global,
+                            mass_global,
+                            wind_global,
+                            gravity_global,
+                            mix_global,
+                        }))
+                    }
+                    ConstraintExpect::Slider => Ok(ConstraintDef::Slider(SliderConstraintDef {
+                        name,
+                        order,
+                        skin_required,
+                        additive,
+                        looped,
+                        time,
+                        mix: mix.unwrap_or_else(default_one),
+                        max,
+                        animation,
+                        bone,
+                        property,
+                        from,
+                        to,
+                        scale,
+                        local,
+                    })),
+                    ConstraintExpect::Unified => unreachable!(),
+                }
+            }
+        }
+
+        deserializer.deserialize_map(ConstraintVisitor {
+            state: self.state,
+            expect: self.expect,
+        })
+    }
+}
+
+pub(crate) struct UnifiedConstraintsSeed<'a> {
+    pub(crate) state: &'a mut JsonBudget,
+}
+
+impl<'de> DeserializeSeed<'de> for UnifiedConstraintsSeed<'_> {
+    type Value = Vec<ConstraintDef>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct SeqVisitor<'a>(&'a mut JsonBudget);
+        impl<'de> Visitor<'de> for SeqVisitor<'_> {
+            type Value = Vec<ConstraintDef>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON array of Spine 4.3 constraints")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(item) = seq.next_element_seed(SingleConstraintSeed {
+                    state: self.0,
+                    expect: ConstraintExpect::Unified,
+                })? {
+                    out.push(item);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(SeqVisitor(self.state))
+    }
+}
+
+macro_rules! impl_legacy_constraint_vec_seed {
+    ($seed_name:ident, $item_ty:ty, $expect:expr, $variant:ident) => {
+        pub(crate) struct $seed_name<'a> {
+            pub(crate) state: &'a mut JsonBudget,
+        }
+
+        impl<'de> DeserializeSeed<'de> for $seed_name<'_> {
+            type Value = Vec<$item_ty>;
+
+            fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: Deserializer<'de>,
+            {
+                struct SeqVisitor<'a>(&'a mut JsonBudget);
+                impl<'de> Visitor<'de> for SeqVisitor<'_> {
+                    type Value = Vec<$item_ty>;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("a JSON array of constraints")
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut out = Vec::new();
+                        while let Some(item) = seq.next_element_seed(SingleConstraintSeed {
+                            state: self.0,
+                            expect: $expect,
+                        })? {
+                            if let ConstraintDef::$variant(v) = item {
+                                out.push(v);
+                            }
+                        }
+                        Ok(out)
+                    }
+                }
+                deserializer.deserialize_seq(SeqVisitor(self.state))
+            }
+        }
+    };
+}
+
+impl_legacy_constraint_vec_seed!(IkConstraintsSeed, IkConstraintDef, ConstraintExpect::Ik, Ik);
+impl_legacy_constraint_vec_seed!(
+    TransformConstraintsSeed,
+    TransformConstraintDef,
+    ConstraintExpect::Transform,
+    Transform
+);
+impl_legacy_constraint_vec_seed!(
+    PathConstraintsSeed,
+    PathConstraintDef,
+    ConstraintExpect::Path,
+    Path
+);
+impl_legacy_constraint_vec_seed!(
+    PhysicsConstraintsSeed,
+    PhysicsConstraintDef,
+    ConstraintExpect::Physics,
+    Physics
+);
+impl_legacy_constraint_vec_seed!(
+    SliderConstraintsSeed,
+    SliderConstraintDef,
+    ConstraintExpect::Slider,
+    Slider
+);
+
+// ---------------------------------------------------------------------------
+// Resolution into validated SkeletonData constraint tables
+// ---------------------------------------------------------------------------
 
 pub(crate) struct ParsedConstraints {
     pub ik_constraints: Vec<IkConstraintData>,
@@ -257,7 +1030,6 @@ pub(crate) fn parse_constraints(
     bone_index: &HashMap<String, usize>,
     slot_index: &HashMap<String, usize>,
     scale: f32,
-    budget: &mut LoadBudget,
 ) -> Result<ParsedConstraints, Error> {
     let (ik_defs, transform_defs, path_defs, physics_defs, slider_defs) =
         if let Some(constraints) = unified {
@@ -302,10 +1074,8 @@ pub(crate) fn parse_constraints(
             )
         };
 
-    budget.charge_elements::<IkConstraintData>(ik_defs.len(), "ik constraints")?;
     let mut ik_constraints = Vec::with_capacity(ik_defs.len());
     for ik in ik_defs {
-        budget.charge_elements::<usize>(ik.bones.len(), "ik constraint bones")?;
         let mut bones_indices = Vec::with_capacity(ik.bones.len());
         for bone_name in ik.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -342,13 +1112,8 @@ pub(crate) fn parse_constraints(
         ik_index.entry(c.name.clone()).or_insert(i);
     }
 
-    budget.charge_elements::<TransformConstraintData>(
-        transform_defs.len(),
-        "transform constraints",
-    )?;
     let mut transform_constraints = Vec::with_capacity(transform_defs.len());
     for c in transform_defs {
-        budget.charge_elements::<usize>(c.bones.len(), "transform constraint bones")?;
         let mut bones_indices = Vec::with_capacity(c.bones.len());
         for bone_name in c.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -479,10 +1244,8 @@ pub(crate) fn parse_constraints(
         transform_index.entry(c.name.clone()).or_insert(i);
     }
 
-    budget.charge_elements::<PathConstraintData>(path_defs.len(), "path constraints")?;
     let mut path_constraints = Vec::with_capacity(path_defs.len());
     for c in path_defs {
-        budget.charge_elements::<usize>(c.bones.len(), "path constraint bones")?;
         let mut bones_indices = Vec::with_capacity(c.bones.len());
         for bone_name in c.bones {
             let idx = *bone_index.get(&bone_name).ok_or_else(|| Error::JsonParse {
@@ -568,7 +1331,6 @@ pub(crate) fn parse_constraints(
         path_index.entry(c.name.clone()).or_insert(i);
     }
 
-    budget.charge_elements::<PhysicsConstraintData>(physics_defs.len(), "physics constraints")?;
     let mut physics_constraints = Vec::with_capacity(physics_defs.len());
     for c in physics_defs {
         let bone = *bone_index.get(&c.bone).ok_or_else(|| Error::JsonParse {
@@ -639,7 +1401,6 @@ pub(crate) fn parse_constraints(
         physics_index.entry(c.name.clone()).or_insert(i);
     }
 
-    budget.charge_elements::<SliderConstraintData>(slider_defs.len(), "slider constraints")?;
     let mut pending_slider_animations = Vec::new();
     let mut slider_constraints = Vec::with_capacity(slider_defs.len());
     for c in slider_defs {

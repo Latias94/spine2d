@@ -164,6 +164,354 @@ mod json {
     }
 
     #[test]
+    fn json_streaming_limits_fail_fast_before_parsing_trailing_payload() {
+        // Because streaming DeserializeSeed aborts on the first token of item `max + 1`,
+        // malformed/truncated trailing JSON never reaches serde's parser or allocates a Root tree.
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"bones":[{"name":"root"}, UNREACHABLE_MALFORMED"#,
+                1.0,
+                LoadLimits {
+                    max_bones: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_bones",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"bones":[{"name":"root"}],"slots":[{"name":"s0","bone":"root"}, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_slots: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_slots",
+        );
+
+        // Both array and legacy map skin formats fail fast without untagged buffering.
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default"}, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_skins: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_skins",
+        );
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":{"default":{}, "extra": BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_skins: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_skins",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default","attachments":{"art":{"a":{},"b": BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_attachments_per_skin: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_attachments_per_skin",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default","attachments":{"art":{"m":{"type":"mesh","uvs":[0,0,1,0,0,1, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_vertices_per_attachment: 2,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_vertices_per_attachment",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"animations":{"a":{}, "b": BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_animations: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_animations",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"animations":{"a":{"bones":{"root":{"rotate":[{"time":0}],"translatex":[BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_timelines_per_animation: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_timelines_per_animation",
+        );
+
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"animations":{"a":{"bones":{"root":{"rotate":[{"time":0},{"time":1}, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_frames_per_timeline: 2,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_frames_per_timeline",
+        );
+
+        // Oversized deform vertex payload aborts mid-array against max_decoded_bytes.
+        let mut deform = String::from(
+            r#"{"animations":{"a":{"attachments":{"default":{"art":{"m":{"deform":[{"vertices":[0"#,
+        );
+        for _ in 0..512 {
+            deform.push_str(",0");
+        }
+        deform.push_str(", BROKEN");
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                &deform,
+                1.0,
+                LoadLimits {
+                    max_decoded_bytes: 1024,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_decoded_bytes",
+        );
+
+        // Massive empty-object map amplification is bounded by max_decoded_bytes during streaming.
+        let mut many_slots = String::from(r#"{"animations":{"a":{"slots":{"s0":{}"#);
+        for i in 1..200 {
+            many_slots.push_str(&format!(r#","s{i}":{{}}"#));
+        }
+        many_slots.push_str(", BROKEN");
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                &many_slots,
+                1.0,
+                LoadLimits {
+                    max_decoded_bytes: 1024,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_decoded_bytes",
+        );
+
+        // Oversized curve array drains in O(1) memory and surfaces structured JsonInvalidCurve.
+        let mut big_curve = String::from(
+            r#"{"skeleton":{"spine":"4.3.00"},"bones":[{"name":"root"}],"animations":{"a":{"bones":{"root":{"rotate":[{"time":0,"curve":[0"#,
+        );
+        for _ in 0..200 {
+            big_curve.push_str(",0");
+        }
+        big_curve.push_str(r#"]},{"time":1,"value":10}]}}}}}"#);
+        assert!(matches!(
+            SkeletonData::from_json_str(&big_curve),
+            Err(Error::JsonInvalidCurve { message, .. }) if message.contains("expected 4 numbers, got 201")
+        ));
+    }
+
+    #[test]
+    fn json_streaming_handles_key_order_version_duplicates_and_nested_budgets() {
+        // 1. Arbitrary top-level key order (animations/skins/slots/bones/skeleton reversed).
+        let reversed = r#"{
+            "animations": {"move": {"bones": {"child": {"rotate": [{"time":0,"value":15}]}}}},
+            "skins": [{"name":"default","attachments":{"art":{"r":{"width":2,"height":3}}}}],
+            "slots": [{"name":"art","bone":"child"}],
+            "bones": [{"name":"root"},{"name":"child","parent":"root"}],
+            "skeleton": {"spine":"4.3.00"}
+        }"#;
+        let data = SkeletonData::from_json_str(reversed).unwrap();
+        assert_eq!(data.bones().len(), 2);
+        assert_eq!(data.slots().len(), 1);
+        assert_eq!(data.animations().len(), 1);
+
+        // 2. Incompatible Spine version fails fast with `Error::JsonSpineVersion` before parsing
+        //    later legacy sections that do not conform to Spine 4.3.
+        let spine38 = r#"{
+            "skeleton": {"spine": "3.8.99"},
+            "bones": [{"name":"root"}],
+            "animations": {"a": {"bones": {"root": {"rotate": [{"time":0,"angle":10,"curve":0.5}]}}}}
+        }"#;
+        assert!(matches!(
+            SkeletonData::from_json_str(spine38),
+            Err(Error::JsonSpineVersion { value }) if value == "3.8.99"
+        ));
+
+        // 3. Fail-fast sequence count/digits, vertexCount, and odd UVs JsonParse parity.
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default","attachments":{"s":{"r":{"sequence":{"count":5,"digits":1}, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_sequence_count: 2,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_sequence_count",
+        );
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default","attachments":{"s":{"r":{"sequence":{"count":1,"digits":5}, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_sequence_digits: 2,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_sequence_digits",
+        );
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"skins":[{"name":"default","attachments":{"s":{"p":{"type":"path","vertexCount":10, BROKEN"#,
+                1.0,
+                LoadLimits {
+                    max_vertices_per_attachment: 4,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_vertices_per_attachment",
+        );
+        // Odd UVs array of length `2 * max + 1` must preserve `JsonParse` (not `LimitExceeded`).
+        assert!(matches!(
+            SkeletonData::from_json_str_with_limits(
+                r#"{"bones":[{"name":"root"}],"slots":[{"name":"s","bone":"root"}],"skins":[{"name":"default","attachments":{"s":{"m":{"type":"mesh","uvs":[0,0, 1,0, 0],"vertices":[0,0, 1,0],"triangles":[]}}}}]}"#,
+                1.0,
+                LoadLimits {
+                    max_vertices_per_attachment: 2,
+                    ..LoadLimits::default()
+                },
+            ),
+            Err(Error::JsonParse { message }) if message.contains("odd")
+        ));
+
+        // 4. Oversized string fields, Bezier curve arrays, and nested animation maps hit `max_decoded_bytes`.
+        let big = "a".repeat(2048);
+        let tight = LoadLimits {
+            max_decoded_bytes: 1024,
+            ..LoadLimits::default()
+        };
+        for payload in [
+            format!(r#"{{"bones":[{{"name":"r","parent":"{big}"}}]}}"#),
+            format!(
+                r#"{{"bones":[{{"name":"r"}}],"slots":[{{"name":"s","bone":"r","color":"{big}"}}]}}"#
+            ),
+            format!(r#"{{"skins":[{{"name":"default","color":"{big}"}}]}}"#),
+            format!(
+                r#"{{"skins":[{{"name":"default","attachments":{{"s":{{"a":{{"color":"{big}"}}}}}}}}]}}"#
+            ),
+            format!(r#"{{"constraints":[{{"type":"slider","name":"s","property":"{big}"}}]}}"#),
+            format!(
+                r#"{{"bones":[{{"name":"r"}}],"slots":[{{"name":"s","bone":"r"}}],"animations":{{"a":{{"slots":{{"s":{{"rgba":[{{"color":"{big}"}}]}}}}}}}}}}"#
+            ),
+        ] {
+            assert_limit(
+                SkeletonData::from_json_str_with_limits(&payload, 1.0, tight),
+                "max_decoded_bytes",
+            );
+        }
+
+        // Bezier curve heap allocations are charged against `max_decoded_bytes`.
+        let mut many_curves = String::from(
+            r#"{"bones":[{"name":"r"}],"slots":[{"name":"s","bone":"r"}],"animations":{"a":{"slots":{"s":{"rgba2":["#,
+        );
+        for i in 0..32 {
+            if i > 0 {
+                many_curves.push(',');
+            }
+            many_curves.push_str(
+                r#"{"time":0,"light":"ffffffff","dark":"000000","curve":[0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0,0,1,1]}"#,
+            );
+        }
+        many_curves.push_str("]}}}}}}");
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                &many_curves,
+                1.0,
+                LoadLimits {
+                    max_decoded_bytes: 3500,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_decoded_bytes",
+        );
+
+        // 5. Duplicate skin key in legacy map skins uses last-wins AND counts duplicates against `max_skins`.
+        let dup_skin = r#"{
+            "bones": [{"name":"root"}],
+            "slots": [{"name":"s","bone":"root"}],
+            "skins": {
+                "default": {"s": {"first": {"width":1,"height":1}}},
+                "default": {"s": {"second": {"width":2,"height":2}}}
+            }
+        }"#;
+        let loaded = SkeletonData::from_json_str(dup_skin).unwrap();
+        assert_eq!(loaded.skins().len(), 1);
+        let skin = loaded.default_skin().unwrap();
+        assert!(skin.attachment(0, "first").is_none());
+        assert!(skin.attachment(0, "second").is_some());
+        assert_limit(
+            SkeletonData::from_json_str_with_limits(
+                dup_skin,
+                1.0,
+                LoadLimits {
+                    max_skins: 1,
+                    ..LoadLimits::default()
+                },
+            ),
+            "max_skins",
+        );
+
+        // 6. Duplicate timeline key overwritten by `[]` or `null` clears the earlier timeline.
+        let cleared_tl = r#"{
+            "bones": [{"name":"root"}],
+            "animations": {
+                "a": {"bones": {"root": {"rotate": [{"time":0,"value":30}], "rotate": []}}},
+                "b": {"bones": {"root": {"rotate": [{"time":0,"value":30}], "rotate": null}}}
+            }
+        }"#;
+        let loaded = SkeletonData::from_json_str(cleared_tl).unwrap();
+        assert!(loaded.find_animation("a").unwrap().timelines().is_empty());
+        assert!(loaded.find_animation("b").unwrap().timelines().is_empty());
+
+        // 7. Legacy constraint arrays ignore unrelated constraint fields; duplicate `scaleY` resets cleanly.
+        let legacy_ik = r#"{
+            "bones": [{"name":"root"},{"name":"t"}],
+            "ik": [{"name":"ik0","bones":["root"],"target":"t","properties":123,"loop":"ignored"}]
+        }"#;
+        let loaded = SkeletonData::from_json_str(legacy_ik).unwrap();
+        assert_eq!(loaded.ik_constraints().len(), 1);
+
+        let dup_scale_y = r#"{
+            "bones": [{"name":"root"},{"name":"t"}],
+            "constraints": [
+                {"type":"ik","name":"ik0","bones":["root"],"target":"t","scaleY":1.5,"scaleY":"uniform"},
+                {"type":"transform","name":"tr0","bones":["root"],"source":"t","scaleY":"uniform","scaleY":2.0}
+            ]
+        }"#;
+        let loaded = SkeletonData::from_json_str(dup_scale_y).unwrap();
+        assert_eq!(loaded.ik_constraints().len(), 1);
+        assert_eq!(loaded.transform_constraints().len(), 1);
+        assert_eq!(loaded.transform_constraints()[0].offsets()[4], 2.0);
+    }
+
+    #[test]
     fn json_nesting_limit_counts_structure_and_ignores_escaped_string_contents() {
         let limits = LoadLimits {
             max_json_depth: 3,
