@@ -1152,3 +1152,44 @@ fn nan_in_mix_config_does_not_clobber_commands_on_subsequent_frames() {
         0.8,
     );
 }
+
+#[test]
+fn bounds_preserve_precision_at_large_coordinates_with_flip_y() {
+    let mut app = app();
+    let handles = assets(&mut app, true);
+    // Asymmetric range `[-1e8, +2.0]`: computing `min + (max - min)` in `f32` loses the `+2.0`
+    // endpoint completely because 1 ULP at `1e8` is `8.0`; `DrawList::bounds_min_max` keeps it exact.
+    let data = SkeletonData::from_json_str(
+        r#"{
+          "skeleton": { "spine": "4.3.00" },
+          "bones": [
+            { "name": "far", "x": -100000000.0, "y": -100000000.0 },
+            { "name": "near", "x": 1.0, "y": 1.0 }
+          ],
+          "slots": [
+            { "name": "s0", "bone": "far", "attachment": "r0" },
+            { "name": "s1", "bone": "near", "attachment": "r1" }
+          ],
+          "skins": { "default": {
+            "s0": { "r0": { "type": "region", "path": "unmapped_a", "width": 2, "height": 2 } },
+            "s1": { "r1": { "type": "region", "path": "unmapped_b", "width": 2, "height": 2 } }
+          } },
+          "animations": {}
+        }"#,
+    )
+    .unwrap();
+    let skeleton = app
+        .world_mut()
+        .resource_mut::<Assets<SpineSkeletonAsset>>()
+        .add(SpineSkeletonAsset::new(data));
+    let entity = app
+        .world_mut()
+        .spawn((Spine::new(skeleton, handles.atlas), SpineFlipY::new(true)))
+        .id();
+    step(&mut app, 0.0);
+    let bounds = app.world().get::<SpineBounds>(entity).unwrap();
+    assert_eq!(bounds.min().x, -100_000_000.0);
+    assert_eq!(bounds.max().x, 2.0);
+    assert_eq!(bounds.min().y, -2.0);
+    assert_eq!(bounds.max().y, 100_000_000.0);
+}

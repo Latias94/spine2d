@@ -27,8 +27,8 @@ fn cook(json: &str, limits: LoadLimits) -> Result<Vec<u8>, Error> {
 
 `compact()` strips nonessential metadata. Use `data.to_skel_bytes()?` to preserve the source's nonessential flag. Package the atlas text and page images alongside the skeleton.
 
-- Start from `LoadLimits::default()` and tune `max_input_bytes`, `max_decoded_bytes` and table limits to your content. Cap reads before buffering files or browser responses. Budget decoded image pixels separately.
-- Parse with `Atlas::parse_with_limits(text, &limits)?`. For pages with missing or incorrect dimensions, call `atlas.set_page_size(page_index, width, height)?` with the decoded image's nonzero pixel dimensions. This recomputes region UVs. Finish before sharing the atlas or building GPU bindings.
+- Start from `LoadLimits::default()` and tune `max_input_bytes`, `max_decoded_bytes` and table limits to your content. Both JSON (`from_json_str_with_limits`) and binary (`from_skel_bytes_with_limits`) loaders enforce limits while streaming. Re-check cached, edited or hot-reloaded assets against stricter scene budgets with `data.check_limits(&limits)?` and `atlas.check_limits(&limits)?`, or inspect timelines and attachments uniformly via `Timeline::frame_count()`, `Timeline::duration()`, and `AttachmentData::{path, sequence, vertices}`. Cap reads before buffering files or browser responses and budget decoded image pixels separately.
+- Parse with `Atlas::parse_with_limits(text, &limits)?`. Check `atlas.has_unresolved_page_sizes()` and call `atlas.set_page_size(page_index, width, height)?` with each decoded image's nonzero pixel dimensions before sharing the atlas or building GPU bindings.
 
 ## 2. Frame loop and panic-safe command capture
 
@@ -77,7 +77,7 @@ impl Actor {
 
 **Zero delta.** A tick with `dt == 0.0` can still start tracks, process due transitions and apply the initial pose. Run the sequence above when commands need to take effect. For a frozen redraw reuse the draw list. To recompute transforms with existing physics offsets and no simulation step, use `Physics::Pose` and skip movement injection.
 
-**Dispatch and recovery.** `capture_events` wraps `defer_events()` and flushes on normal return, including a returned `Err`. For a batch, issue commands through the returned `EventQueueGuard` and consume it with `guard.flush_events(events)`. Dropping the guard only restores the nesting depth. If a command unwinds, already executed commands remain effective and pending events stay queued. After recovery, call `state.flush_events(events)` before another dispatching operation. An outer guard, manual queue disable or active listener delays draining. Consume records in FIFO order and use `record.animation_name()` and `record.track_index` even if disposal has invalidated `record.entry`.
+**Dispatch and recovery.** `capture_events` wraps `defer_events()` and flushes on normal return, including a returned `Err`. For a batch, issue commands through the returned `EventQueueGuard` and consume it with `guard.flush_events(events)`. Dropping the guard only restores the nesting depth. If a command unwinds, already executed commands remain effective and pending events stay queued; check `state.pending_event_count()` or `state.is_queue_deferred()`, and after recovery call `state.flush_events(events)` before another dispatching operation. An outer guard, manual queue disable or active listener delays draining. Consume records in FIFO order and use `record.animation_name()` and `record.track_index` even if disposal has invalidated `record.entry`.
 
 **Bevy ECS.** `Spine2dPlugin` drives this lifecycle for each `SpineRuntime`. Write controls in `SpineSystemSet::Config` and read bounds and `SpineAnimationEvent` messages after `SpineSystemSet::Render`. Avoid ticking the same entity twice. The loader recognizes `.spine.json` and `.skel` by default. Plain `.json` requires `register_plain_json_extension`.
 
@@ -148,6 +148,51 @@ PMA RGB      = T.rgb * L.rgb + ((T.a - 1) * D.a + 1 - T.rgb) * D.rgb
 
 For an sRGB attachment expecting linear fragment output, convert straight RGB with `srgb_to_linear(RGB)` and PMA RGB with `srgb_to_linear(RGB / A) * A`. For an encoded UNORM pass retain encoded RGB. **Straight Multiply and Screen require one extra step** after conversion and before blending. Multiply RGB by `A`. PMA already includes that factor.
 
+### Custom vertex layouts, 2D normal maps and per-region UV clamp
+
+Keep the default 48-byte `Vertex` + `DrawList` path for standard shaders. When a custom 2D pipeline needs per-region UV clamp bounds (for companion normal maps, outlines or bilinear filtering on multi-region atlas pages), packing rotation (`AtlasRegion::degrees()`), or per-slot material hooks without splitting a single atlas page into one draw call per slot, stream clipped geometry directly through `SkeletonRenderer::emit`:
+
+```rust
+use spine2d::{Atlas, Skeleton, SkeletonRenderer};
+
+#[repr(C)]
+struct LitVertex {
+    position: [f32; 2],
+    uv: [f32; 2],
+    color: [f32; 4],
+    dark_color: [f32; 4],
+    uv_bounds: [f32; 4], // [u_min, v_min, u_max, v_max] in the atlas's current V convention.
+}
+
+fn build_lit_vertices(
+    renderer: &mut SkeletonRenderer,
+    skeleton: &Skeleton,
+    atlas: &Atlas,
+    out_vertices: &mut Vec<LitVertex>,
+    out_indices: &mut Vec<u32>,
+) {
+    out_vertices.clear();
+    out_indices.clear();
+    renderer.emit(skeleton, Some(atlas), |part| {
+        // Half-texel inset stays ordered (min <= max) after `Atlas::flip_v()` and on 1x1 regions.
+        let uv_bounds = part.uv_bounds_inset(0.5).unwrap_or([0.0, 0.0, 1.0, 1.0]);
+        let base = out_vertices.len() as u32;
+        out_vertices.extend(part.positions.iter().zip(part.uvs).map(|(&position, &uv)| {
+            LitVertex {
+                position,
+                uv,
+                color: part.color,
+                dark_color: part.dark_color,
+                uv_bounds,
+            }
+        }));
+        out_indices.extend(part.indices.iter().map(|&i| base + i));
+    });
+}
+```
+
+Alternatively, once `!atlas.has_unresolved_page_sizes()` (and rebuilt after any `set_page_size` or `flip_v` call), upload `atlas.regions()` once into a static GPU storage buffer (keyed by `part.region_index`, storing `region.uv_bounds_inset(page, 0.5)` and `region.degrees()`) and write only a compact `u32` region index per vertex. Pack companion normal maps without PMA and disable packer rotation unless your shader rotates tangent vectors using `region.degrees()` or screen-space derivatives (`dpdx`/`dpdy`).
+
 ### Blend factors and sampling
 
 Use Add for both equations. Each cell lists (source, destination). `Dst` and `Src` in the RGB columns mean destination and source color. Alpha factors are identical for straight and PMA inputs.
@@ -169,7 +214,7 @@ After world transforms, choose the query that matches the question.
 | --- | --- |
 | Which authored hitbox did the pointer hit? | `bounds.update(&skeleton, true)` on a reusable `SkeletonBounds`, then `aabb_contains_point(x, y)` for early rejection and `contains_point(&skeleton, x, y)` for the polygon. Use `intersects_segment` for a segment. |
 | What is the approximate extent of the artwork? | `skeleton.estimate_bounds()` covers active regions and meshes without atlas trim or clipping. |
-| What geometry remains after trim and clipping? | `skeleton.render_bounds(Some(&atlas), &mut clipper)` with a reusable `SkeletonClipper`. This measures geometry, including transparent pixels inside triangles. |
+| What geometry remains after trim and clipping? | `renderer.render_bounds(&skeleton, Some(&atlas))` (zero steady-state allocations reusing the renderer's scratch buffers), or `draws.bounds()` / `draws.bounds_min_max()` scanning indexed triangles in `O(I)` straight from an already built `DrawList` (matching `render_bounds`). For one-shot queries without a renderer, use `skeleton.render_bounds(Some(&atlas), &mut clipper)`. For vertex-bearing attachment queries in a hot loop, reuse a buffer with `attachment.compute_world_vertices_into(&skeleton, slot_index, &mut buf)`. |
 
 Use the same pose and skeleton-space world coordinates for both the query and the cached polygons. Refresh after skin or attachment changes. `bounds.aabb()` and both artwork queries return an optional `(min_x, min_y, width, height)`. Handle `None` explicitly.
 

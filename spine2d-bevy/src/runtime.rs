@@ -405,15 +405,14 @@ impl SpineRuntime {
     }
 
     pub(crate) fn bounds(&self) -> SpineBounds {
-        let mut positions = self.draw_list.vertices.iter().map(|vertex| {
-            let [x, y] = vertex.position;
-            Vec2::new(x, if self.flip_y { -y } else { y })
-        });
-        let first = positions.next().unwrap_or(Vec2::ZERO);
-        let (min, max) = positions.fold((first, first), |(min, max), point| {
-            (min.min(point), max.max(point))
-        });
-        SpineBounds::new(min, max)
+        let Some(([min_x, min_y], [max_x, max_y])) = self.draw_list.bounds_min_max() else {
+            return SpineBounds::new(Vec2::ZERO, Vec2::ZERO);
+        };
+        if self.flip_y {
+            SpineBounds::new(Vec2::new(min_x, -max_y), Vec2::new(max_x, -min_y))
+        } else {
+            SpineBounds::new(Vec2::new(min_x, min_y), Vec2::new(max_x, max_y))
+        }
     }
 }
 
