@@ -3,6 +3,26 @@
 This project follows a pragmatic changelog format during early development.
 Version numbers follow SemVer, but the public API is expected to change rapidly until `1.0`.
 
+## [0.7.1]
+
+Version 0.7.1 is a backward-compatible release that adds streaming bounded Spine 4.3 JSON deserialization, per-region atlas UV bounds and a zero-allocation `SkeletonRenderer::emit` custom-vertex pipeline, uniform model inspection and standalone `LoadLimits` re-checking, and two atlas/bounds correctness fixes. All four workspace crates stay `#![forbid(unsafe_code)]`, add zero new dependencies, and preserve the 48-byte `Vertex` layout.
+
+### Added
+
+- **Streaming bounded JSON deserialization (`json` feature)**: Rebuilt the Spine 4.3 JSON loader on streaming `DeserializeSeed` visitors that enforce `LoadLimits` (bones, slots, skins, attachments, vertices, sequences, animations, timelines, frames, and cumulative `max_decoded_bytes`) and Spine version checks fail-fast during deserialization with zero `serde_json::Value` or untagged/tagged serde content buffering, while dropping the unused `indexmap/serde` and `serde_json/preserve_order` features (removing transitive `foldhash` from the `json` dependency tree).
+- **Custom vertex & 2D normal-map rendering pipeline**: Added `#[non_exhaustive] RenderPart<'a>` (`vertex_count()`, `uv_bounds()`, `uv_bounds_inset()`) and `SkeletonRenderer::emit(&mut self, skeleton, atlas, impl FnMut(RenderPart<'_>))` sharing the single authoritative clipping, UV, and sequence pipeline with `append()`, paired with `Atlas::{find_region_index, region, page_region_indices, has_unresolved_page_sizes}` and `AtlasRegion::{uv_bounds, uv_bounds_inset}` so custom shaders and 2D normal-map hosts can clamp UVs per region or index a static GPU storage buffer without bloating the default 48-byte `Vertex` or splitting single-page draw calls.
+- **Uniform model inspection & standalone limit re-checking**: Added `Timeline::{frame_count, duration}`, `BoneTimeline::{frame_count, duration}`, `PathConstraintTimeline::{frame_count, duration}`, and `PhysicsConstraintTimeline::{frame_count, duration}` across all 19 top-level / 37 leaf variants; added `AttachmentData::{path, vertices, vertex_count, compute_world_vertices_into}`, made `AttachmentData::sequence()` unconditional, added `SkeletonData::is_nonessential()`, and added `SkeletonData::check_limits(&LoadLimits)` and `Atlas::check_limits(&LoadLimits)` for re-checking cached, edited, or hot-reloaded assets against stricter scene budgets.
+- **Zero-allocation render bounds, indexed draw-list bounds & queue observability**: Added `SkeletonRenderer::render_bounds()` reusing the renderer's scratch buffers for zero steady-state allocations, `DrawList::{bounds, bounds_min_max}` scanning indexed triangles in `O(I)` time (adopted by `spine2d-bevy`'s `SpineRuntime::bounds()`), and `AnimationState::{pending_event_count, is_queue_deferred}` for command-phase deferral and unwind-recovery diagnostics.
+
+### Fixed
+
+- **180°/270° rotated atlas regions and `Region` UVs**: Fixed `Atlas` packed dimensions (`packed_width`/`packed_height` swap for `270°`), `Region` attachment local trim dimensions for `270°`, and `Region` attachment page UV mapping for `180°` and `270°` so `Region` and `Mesh` attachments match identically across all four packing angles (`0°`, `90°`, `180°`, `270°`) with and without `Atlas::flip_v()`.
+- **Non-finite vertex handling in bounds queries**: Fixed `Skeleton::render_bounds()` and `Skeleton::estimate_bounds()` so a mixture of finite and `NaN`/infinite contributing vertices consistently returns `None` instead of silently ignoring `NaN` via IEEE `f32::min`/`max`, matching `DrawList::{bounds, bounds_min_max}`.
+
+### Documentation
+
+- **Host Integration Best Practices**: Updated [docs/host-integration.md](https://github.com/Latias94/spine2d/blob/main/docs/host-integration.md) with standalone `check_limits` & uniform inspection guidance, `Atlas::has_unresolved_page_sizes()`, `AnimationState` queue diagnostics, custom 2D normal-map `LitVertex` + `SkeletonRenderer::emit` + static GPU storage buffer patterns, and zero-allocation `render_bounds()` / `DrawList::bounds_min_max()` / `compute_world_vertices_into()` workflows.
+
 ## [0.7.0]
 
 Version 0.7.0 adds a zero-extra-dependency Spine 4.3 `.skel` binary encoder, panic-safe RAII command-phase event capture on `AnimationState`, a comprehensive Host Integration Best Practices guide, `#![forbid(unsafe_code)]` across all four workspace crates, and broad runtime/codec/host hardening. Upgrade `spine2d`, `spine2d-wgpu`, and `spine2d-bevy` together to `0.7`.
